@@ -13,9 +13,11 @@ $uid = (int)($_SESSION['uid'] ?? 1);
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>有医帮 - 接诊工作台</title>
 <link rel="stylesheet" href="assets/style.css?v=2">
-<script src="assets/speech.js?v=3"></script>
+<link rel="preload" href="assets/speech.js?v=3" as="script">
+<link rel="preload" href="assets/recorder.js?v=13" as="script">
 <script>var YYB_ASR = <?= empty($ASR_ENDPOINTS) ? 'false' : 'true' ?>;</script>
-<script src="assets/recorder.js?v=13"></script>
+<script defer src="assets/speech.js?v=3"></script>
+<script defer src="assets/recorder.js?v=13"></script>
 <style>
 :root {
   --nav-blue: #33538f; --primary: #2b7de1; --green: #00b578; --warn: #d48806;
@@ -1528,12 +1530,16 @@ function appendField(id, text, peSpecial) {
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-/* ---------- 初始化 ---------- */
-tcmCount();
-speechInit();
-recorderInit();
-if (window.matchMedia('(max-width: 768px)').matches) document.querySelector('.mview').style.display = 'flex';
-loadQueue(); setInterval(loadQueue, 30000);
+/* ---------- 初始化（defer 脚本在 DOMContentLoaded 前执行，需等其就绪） ---------- */
+function _initAll() {
+  tcmCount();
+  speechInit();
+  recorderInit();
+  if (window.matchMedia('(max-width: 768px)').matches) document.querySelector('.mview').style.display = 'flex';
+  loadQueue(); setInterval(loadQueue, 30000);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _initAll);
+else _initAll();
 </script>
 </body>
 </html>
