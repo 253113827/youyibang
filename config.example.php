@@ -19,10 +19,12 @@ define('ADMIN_PASS', 'youyibang2026');
 // EMR 哈希链初始种子（全表首条 emr_records 的 prev_hash）
 define('EMR_SEED', 'youyibang-emr-genesis-2026');
 
-// OpenAI 兼容接口（按顺序故障切换）
+/* 模型服务实况（2026-11-27）：网关只提供 DeepSeek-V4.1-Flash-1017-TensorFold-Zig；
+   旧名 glm-5.3-flash 仅作别名兼容。端点须为「服务器可达」的地址——局域网网关只有
+   私有 IPv6(ULA)，云端无法直连，故生产走 SSH 反向隧道（见 bin/yyb_llm_tunnel.sh）。 */
 $LLM_ENDPOINTS = [
-    ['base' => 'http://beiheng.heiyu.space:1314/v1', 'key' => '<你的API-Key>', 'model' => 'glm-5.3-flash'],
-    ['base' => 'http://10.0.0.128:19170/v1',        'key' => '<你的API-Key>', 'model' => 'glm-5.3-flash'],
+    ['base' => 'http://127.0.0.1:18771/v1', 'key' => '<你的API-Key>', 'model' => 'DeepSeek-V4.1-Flash-1017-TensorFold-Zig'],
+    ['base' => 'http://beiheng.heiyu.space:1314/v1', 'key' => '<你的API-Key>', 'model' => 'DeepSeek-V4.1-Flash-1017-TensorFold-Zig'],
 ];
 
 function db(): PDO {
