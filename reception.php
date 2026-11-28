@@ -101,7 +101,8 @@ textarea { resize: vertical; }
 .histitem { padding:8px 14px; font-size:12px; border-bottom:1px solid #f5f5f5; }
 .histitem b { color:#333; }
 /* 小工具 */
-.tools { border-top:1px solid var(--line); margin-top:10px; padding:8px 0 0; }
+/* 三个入口吸底常驻可见（DOM 仍在左栏末尾，不改变位置）；底部余量避免滚动时遮住最后几条历史记录 */
+.tools { border-top:1px solid var(--line); margin-top:10px; padding:8px 0 8px; position:sticky; bottom:0; background:#fff; z-index:5; box-shadow:0 -1px 6px rgba(0,0,0,.07); }
 .tools .tt { padding:6px 14px; font-size:13px; color:#333; cursor:pointer; display:flex; align-items:center; gap:8px; }
 .tools .tt:hover { background:#f7f9fc; }
 .tools .tt .sub { margin-left:auto; font-size:11px; color:#bbb; }
@@ -564,7 +565,7 @@ table.rx .rowdel:hover { color:var(--danger); }
     <div class="sec">今日待诊队列</div>
     <div id="callBody"><div class="empty">加载中…</div></div>
     <div class="foot">
-      <span class="hint">叫号后状态变为「已叫号」；完成/过号会记录时间</span>
+      <span class="hint">流程：叫号 → 接诊（关闭本面板并打开该患者病历）→ 就诊完成后点「完成」；完成/过号会记录时间</span>
       <button class="btn gray" onclick="closePanel('mCall')">关闭</button>
     </div>
   </div>
@@ -710,6 +711,11 @@ async function apptWalkin(id) {
   if (j.ok) { await loadQueue(); openVisit(j.visit_id); }
   else alert('❌ ' + (j.error || '接诊失败'));
 }
+/* 叫号面板/看板里的一键接诊：先关闭当前面板（否则病历被弹窗遮住），再复用上面的 apptWalkin 走接诊流程 */
+async function apptAdopt(id, panelId) {
+  if (panelId) closePanel(panelId);
+  await apptWalkin(id);
+}
 
 /* ---------- 门诊工具面板：叫号 / 工作汇总 / 预约看板（数据全部来自接口，无写死值） ---------- */
 const APPT_ST = { pending: '待诊', called: '已叫号', in_visit: '就诊中', done: '已完成', cancelled: '已取消', noshow: '过号' };
@@ -758,8 +764,9 @@ async function refreshCallPanel() {
       '<td>' + esc(a.source || '未记录') + '</td>' +
       '<td class="ops">' +
         '<button class="btn primary sm"' + (a.status === 'pending' ? '' : ' disabled') + ' onclick="apptCall(' + a.id + ')">📢 叫号</button>' +
+        '<button class="btn green sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptAdopt(' + a.id + ',&#39;mCall&#39;)">🩺 接诊</button>' +
         '<button class="btn outline sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;noshow&#39;)">过号</button>' +
-        '<button class="btn green sm"' + (['called', 'in_visit'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">完成</button>' +
+        '<button class="btn green sm"' + (a.status === 'in_visit' ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">✅ 完成</button>' +
       '</td></tr>').join('') + '</tbody></table>')
     : '<div class="empty">今日暂无待诊患者。<br>现场登记请到「预约管理」，患者也可通过预约页自助预约。</div>';
 }
@@ -849,7 +856,8 @@ async function refreshBoard() {
       '<td>' + esc(a.source || '未记录') + '</td>' +
       '<td class="ops">' +
         '<button class="btn primary sm"' + (a.status === 'pending' ? '' : ' disabled') + ' onclick="apptCall(' + a.id + ')">📢 叫号</button>' +
-        '<button class="btn green sm"' + (['called', 'in_visit'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">完成</button>' +
+        '<button class="btn green sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptAdopt(' + a.id + ',&#39;mBoard&#39;)">🩺 接诊</button>' +
+        '<button class="btn green sm"' + (a.status === 'in_visit' ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">✅ 完成</button>' +
       '</td></tr>').join('') + '</tbody></table>').join('');
 }
 
