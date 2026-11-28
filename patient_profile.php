@@ -99,6 +99,7 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
   <a href="index.php">医案问诊</a>
   <a class="act" href="patients.php">患者管理</a>
   <a href="analytics.php">数据分析</a>
+  <a href="upload.php">数据导入</a>
   <span class="right"><a href="logout.php">退出</a></span>
 </nav>
 
