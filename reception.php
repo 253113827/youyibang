@@ -217,6 +217,44 @@ table.rx .rowdel:hover { color:var(--danger); }
 .modal label.fl { display:block; margin-bottom:10px; font-size:13px; color:#555; }
 .modal label.fl input, .modal label.fl select, .modal label.fl textarea { width:100%; box-sizing:border-box; margin-top:3px; padding:6px 8px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; }
 
+/* ===== 叫号 / 工作汇总 / 预约看板 面板（保持蓝色系视觉） ===== */
+.pnl .sec { font-size:12px; color:#66707a; font-weight:700; margin:12px 0 5px; }
+.pnl .sec:first-child { margin-top:0; }
+.pnl .empty { font-size:12px; color:#99a1ad; padding:8px 0; line-height:1.7; }
+.pnl .nowbar { background:#4a90d9; color:#fff; border-radius:6px; padding:10px 12px; display:flex; align-items:center; gap:12px; }
+.pnl .nowbar .no { font-size:24px; font-weight:700; line-height:1.1; }
+.pnl .nowbar .meta { font-size:12px; opacity:.92; }
+.pnl .nowbar.idle { background:#f2f4f7; color:#66707a; }
+.pnl table { width:100%; border-collapse:collapse; }
+.pnl th, .pnl td { padding:6px 8px; border-bottom:1px solid #f0f2f5; font-size:13px; text-align:left; }
+.pnl th { background:#fafbfc; color:#66707a; font-weight:600; font-size:12px; }
+.pnl td .no { font-weight:700; color:#4a90d9; }
+.pnl .ast { font-size:12px; padding:1px 7px; border-radius:4px; background:#f0f1f2; color:#99a1ad; }
+.pnl .ast.pending { background:#fff3e0; color:#ef6c00; }
+.pnl .ast.called { background:#ffebee; color:#e53935; font-weight:700; }
+.pnl .ast.in_visit { background:#e3f2fd; color:#1565c0; }
+.pnl .ast.done { background:#e8f5e9; color:#00b578; }
+.pnl .ops { white-space:nowrap; }
+.pnl .ops .btn { margin-right:4px; }
+.pnl .btn[disabled] { opacity:.45; cursor:not-allowed; }
+.pnl .kpi2 { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+.pnl .kpi2 div { background:#f7f9fc; border:1px solid #e8f1fd; border-radius:6px; padding:8px 10px; }
+.pnl .kpi2 b { display:block; font-size:17px; color:#1f2d3d; line-height:1.3; }
+.pnl .kpi2 span { font-size:11px; color:#8a929b; }
+.pnl .trend { display:flex; gap:6px; align-items:flex-end; height:112px; margin:6px 0 2px; }
+.pnl .trend .col { flex:1; text-align:center; font-size:10px; color:#8a929b; display:flex; flex-direction:column; justify-content:flex-end; height:100%; }
+.pnl .trend .bar { background:#4a90d9; border-radius:2px 2px 0 0; min-height:2px; }
+.pnl .trend .vl { font-size:10px; color:#4a90d9; font-weight:700; }
+.pnl .row2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+.pnl .dist { display:flex; align-items:center; gap:6px; font-size:12px; margin:4px 0; }
+.pnl .dist .lbl { width:88px; flex:none; color:#66707a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pnl .dist .track { flex:1 1 auto; height:12px; background:#f1f3f5; border-radius:2px; overflow:hidden; }
+.pnl .dist .bar { display:block; height:12px; background:#4a90d9; }
+.pnl .dist .val { flex:none; color:#1f2d3d; }
+.pnl .foot { display:flex; gap:8px; align-items:center; margin-top:12px; }
+.pnl .foot .btn { margin-left:auto; }
+.pnl a.lnk { color:#4a90d9; text-decoration:none; font-size:13px; }
+
 /* ===== 移动端 ===== */
 .mview { display:none; gap:6px; margin:6px; position:sticky; top:46px; z-index:45; }
 .mview button { flex:1; padding:9px 0; font-size:14px; }
@@ -320,9 +358,9 @@ table.rx .rowdel:hover { color:var(--danger); }
   <div class="qsec" style="margin-top:8px">历史就诊</div>
   <div id="histList"></div>
   <div class="tools desk-only">
-    <div class="tt"><span class="ticon b1">📢</span>叫号<span class="sub">下一位：王莹 ›</span></div>
-    <div class="tt"><span class="ticon b2">📊</span>工作汇总<span class="sub">汇总工作报表 ›</span></div>
-    <div class="tt"><span class="ticon b3">📅</span>预约看板<span class="sub">患者预约一览 ›</span></div>
+    <div class="tt" onclick="openCallPanel()"><span class="ticon b1">📢</span>叫号<span class="sub" id="callSub">加载中… ›</span></div>
+    <div class="tt" onclick="openSummaryPanel()"><span class="ticon b2">📊</span>工作汇总<span class="sub" id="sumSub">加载中… ›</span></div>
+    <div class="tt" onclick="openApptBoard()"><span class="ticon b3">📅</span>预约看板<span class="sub" id="boardSub">加载中… ›</span></div>
   </div>
 </div>
 
@@ -518,6 +556,49 @@ table.rx .rowdel:hover { color:var(--danger); }
   </div>
 </div>
 
+<!-- 叫号面板 -->
+<div class="modal" id="mCall">
+  <div class="box pnl" style="width:680px">
+    <h3>📢 叫号台（今日）</h3>
+    <div id="callNow"><div class="empty">加载中…</div></div>
+    <div class="sec">今日待诊队列</div>
+    <div id="callBody"><div class="empty">加载中…</div></div>
+    <div class="foot">
+      <span class="hint">叫号后状态变为「已叫号」；完成/过号会记录时间</span>
+      <button class="btn gray" onclick="closePanel('mCall')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 工作汇总面板 -->
+<div class="modal" id="mSummary">
+  <div class="box pnl" style="width:760px">
+    <h3>📊 工作汇总</h3>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+      <label style="font-size:12px;color:#66707a">日期
+        <input type="date" id="sumDate" onchange="loadSummary()" style="margin-left:4px;padding:4px 6px;border:1px solid #d9d9d9;border-radius:4px;font:inherit;font-size:12px"></label>
+      <span class="hint">收入口径＝就诊 total_fee 合计（与数据分析一致）</span>
+    </div>
+    <div id="sumBody"><div class="empty">加载中…</div></div>
+    <div class="foot">
+      <span class="hint">数据实时取自门诊库，无写死数值</span>
+      <button class="btn gray" onclick="closePanel('mSummary')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 预约看板 -->
+<div class="modal" id="mBoard">
+  <div class="box pnl" style="width:680px">
+    <h3>📅 预约看板（今日）</h3>
+    <div id="boardBody"><div class="empty">加载中…</div></div>
+    <div class="foot">
+      <a class="lnk" href="appointment_admin.php">进入预约管理 ›</a>
+      <button class="btn gray" onclick="closePanel('mBoard')">关闭</button>
+    </div>
+  </div>
+</div>
+
 <script>
 var YYB_ASR = <?= empty($ASR_ENDPOINTS) ? 'false' : 'true' ?>;
 function logout(){ location.href='logout.php'; }
@@ -628,6 +709,148 @@ async function apptWalkin(id) {
   const r = await fetch(A + 'appt_walkin', { method: 'POST', body: fd }); const j = await r.json();
   if (j.ok) { await loadQueue(); openVisit(j.visit_id); }
   else alert('❌ ' + (j.error || '接诊失败'));
+}
+
+/* ---------- 门诊工具面板：叫号 / 工作汇总 / 预约看板（数据全部来自接口，无写死值） ---------- */
+const APPT_ST = { pending: '待诊', called: '已叫号', in_visit: '就诊中', done: '已完成', cancelled: '已取消', noshow: '过号' };
+/* 时段排序权重：上午 → 下午 → 其他 */
+const periodRank = p => (p === '上午' ? 0 : (p === '下午' ? 1 : 2));
+const money = v => '¥' + Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function closePanel(id) { const el = $(id); if (el) el.classList.remove('show'); }
+/* 卡片副标题：由接口实时数据生成（叫号显示下一位，汇总显示今日接诊/收入，看板显示预约条数） */
+async function refreshHomeSubs() {
+  try {
+    const [ja, jw] = await Promise.all([
+      fetch(A + 'appt_admin_list').then(r => r.json()),
+      fetch(A + 'work_summary').then(r => r.json()),
+    ]);
+    const list = (ja && ja.ok && ja.list) ? ja.list : [];
+    const pend = list.filter(a => a.status === 'pending')
+      .sort((x, y) => periodRank(x.time_period) - periodRank(y.time_period) || (x.queue_no || 0) - (y.queue_no || 0));
+    if ($('callSub')) $('callSub').textContent = pend.length ? ('下一位：' + pend[0].name + '（' + pend[0].queue_no + '号） ›') : '今日暂无待诊 ›';
+    if ($('boardSub')) $('boardSub').textContent = list.length ? ('今日预约 ' + list.length + ' 条 ›') : '今日暂无预约 ›';
+    if ($('sumSub')) $('sumSub').textContent = (jw && jw.ok)
+      ? ('今日接诊 ' + jw.visits.total + ' 人次 · ' + money(jw.visits.revenue) + ' ›') : '点击查看工作汇总 ›';
+  } catch (e) {
+    if ($('callSub')) $('callSub').textContent = '点击查看 ›';
+    if ($('boardSub')) $('boardSub').textContent = '点击查看 ›';
+    if ($('sumSub')) $('sumSub').textContent = '点击查看 ›';
+  }
+}
+/* 叫号面板 */
+async function openCallPanel() { $('mCall').classList.add('show'); await refreshCallPanel(); }
+async function refreshCallPanel() {
+  const j = await fetch(A + 'appt_admin_list').then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { $('callBody').innerHTML = '<div class="empty">加载失败：' + esc((j && j.error) || '接口异常') + '</div>'; return; }
+  const jn = await fetch(A + 'appt_now').then(r => r.json()).catch(() => null);
+  const cur = (jn && jn.ok) ? jn.current : null;
+  $('callNow').innerHTML = cur
+    ? '<div class="nowbar"><span class="no">' + esc(cur.queue_no) + ' 号</span><span class="meta">' + esc(cur.name) + ' · ' + esc(cur.time_period) + ' · ' + esc(APPT_ST[cur.status] || cur.status) + '<br>当前叫号/就诊中，请据此安排下一位</span></div>'
+    : '<div class="nowbar idle">当前无叫号 / 就诊中的患者</div>';
+  const wait = (j.list || []).filter(a => ['pending', 'called', 'in_visit'].includes(a.status))
+    .sort((x, y) => periodRank(x.time_period) - periodRank(y.time_period) || (x.queue_no || 0) - (y.queue_no || 0));
+  $('callBody').innerHTML = wait.length ? ('<table><thead><tr><th>号</th><th>时段</th><th>姓名</th><th>状态</th><th>预约来源</th><th>操作</th></tr></thead><tbody>' +
+    wait.map(a => '<tr>' +
+      '<td><span class="no">' + esc(a.queue_no) + '</span></td>' +
+      '<td>' + esc(a.time_period) + (a.time_slot ? ' ' + esc(a.time_slot) : '') + '</td>' +
+      '<td>' + esc(a.name) + '</td>' +
+      '<td><span class="ast ' + esc(a.status) + '">' + esc(APPT_ST[a.status] || a.status) + '</span></td>' +
+      '<td>' + esc(a.source || '未记录') + '</td>' +
+      '<td class="ops">' +
+        '<button class="btn primary sm"' + (a.status === 'pending' ? '' : ' disabled') + ' onclick="apptCall(' + a.id + ')">📢 叫号</button>' +
+        '<button class="btn outline sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;noshow&#39;)">过号</button>' +
+        '<button class="btn green sm"' + (['called', 'in_visit'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">完成</button>' +
+      '</td></tr>').join('') + '</tbody></table>')
+    : '<div class="empty">今日暂无待诊患者。<br>现场登记请到「预约管理」，患者也可通过预约页自助预约。</div>';
+}
+/* 叫号 / 改状态；动作后刷新当前打开的面板与卡片副标题 */
+async function afterApptChange() {
+  if ($('mCall').classList.contains('show')) await refreshCallPanel();
+  if ($('mBoard').classList.contains('show')) await refreshBoard();
+  await refreshHomeSubs();
+  loadQueue();
+}
+async function apptCall(id) {
+  const fd = new FormData(); fd.append('id', id);
+  const j = await fetch(A + 'appt_call', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '叫号失败')); return; }
+  await afterApptChange();
+}
+async function apptSetStatus(id, status) {
+  if (status === 'noshow' && !confirm('标记为过号？')) return;
+  const fd = new FormData(); fd.append('id', id); fd.append('status', status);
+  const j = await fetch(A + 'appt_set_status', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '操作失败')); return; }
+  await afterApptChange();
+}
+/* 工作汇总面板 */
+async function openSummaryPanel() { $('mSummary').classList.add('show'); await loadSummary(); }
+async function loadSummary() {
+  const dv = $('sumDate').value;
+  const j = await fetch(A + 'work_summary' + (dv ? ('&date=' + encodeURIComponent(dv)) : '')).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { $('sumBody').innerHTML = '<div class="empty">加载失败：' + esc((j && j.error) || '接口异常') + '</div>'; return; }
+  if (!dv) $('sumDate').value = j.date; /* 用服务端日期回填，避免前端时区偏差 */
+  const v = j.visits || {}, ap = j.appts || {};
+  const kpi = [
+    ['接诊人次', (v.total || 0) + ' 人次'],
+    ['已完成人次', (v.done || 0) + ' 人次'],
+    ['收入合计', money(v.revenue)],
+    ['新增患者', (v.new_patients || 0) + ' 人'],
+    ['预约总数', (ap.total || 0) + ' 条'],
+    ['待诊预约', (ap.pending || 0) + ' 条'],
+    ['已叫号', (ap.called || 0) + ' 条'],
+    ['已完成预约', (ap.done || 0) + ' 条'],
+  ];
+  const tr = j.trend7 || [];
+  const mx = Math.max.apply(null, tr.map(x => Number(x.revenue) || 0).concat([1]));
+  const trendHtml = tr.length ? tr.map(x => '<div class="col" title="' + esc(x.date) + '：' + (x.visits || 0) + ' 人次 · ' + money(x.revenue) + '">' +
+    '<span class="vl">' + (x.visits || 0) + '</span>' +
+    '<span class="bar" style="height:' + Math.max(2, Math.round((Number(x.revenue) || 0) / mx * 70)) + 'px"></span>' +
+    '<span>' + esc(String(x.date || '').slice(5)) + '</span></div>').join('') : '<div class="empty">无数据</div>';
+  const distHtml = (arr, labelKey, valKey) => {
+    if (!arr.length) return '<div class="empty">当日无记录</div>';
+    const m0 = Math.max.apply(null, arr.map(x => Number(x[valKey]) || 0).concat([1]));
+    return arr.map(x => '<div class="dist"><span class="lbl" title="' + esc(x[labelKey]) + '">' + esc(x[labelKey]) + '</span>' +
+      '<span class="track"><span class="bar" style="width:' + Math.max(1, Math.round((Number(x[valKey]) || 0) / m0 * 100)) + '%"></span></span>' +
+      '<span class="val">' + (x[valKey] || 0) + '</span></div>').join('');
+  };
+  $('sumBody').innerHTML =
+    '<div class="sec">' + esc(j.date) + ' 核心数据</div>' +
+    '<div class="kpi2">' + kpi.map(k => '<div><b>' + k[1] + '</b><span>' + k[0] + '</span></div>').join('') + '</div>' +
+    '<div class="sec">预约状态明细</div>' +
+    '<div style="font-size:12px;color:#66707a;line-height:1.9">取消 ' + (ap.cancelled || 0) + ' 条 · 过号 ' + (ap.noshow || 0) + ' 条 · 就诊中 ' + (ap.in_visit || 0) + ' 条</div>' +
+    '<div class="sec">近 7 日趋势（柱高＝收入，数字＝人次）</div>' +
+    '<div class="trend">' + trendHtml + '</div>' +
+    '<div class="row2"><div><div class="sec">按医生分布（当日就诊人次）</div>' + distHtml(j.by_doctor || [], 'doctor', 'visits') + '</div>' +
+    '<div><div class="sec">按时段分布（人次 / 预约条数）</div>' + (j.by_period || []).map(x =>
+      '<div class="dist"><span class="lbl">' + esc(x.period) + '</span><span class="track"><span class="bar" style="width:' +
+      Math.max(1, Math.round((Number(x.visits) || 0) / Math.max.apply(null, (j.by_period || []).map(y => Number(y.visits) || 0).concat([1])) * 100)) +
+      '%"></span></span><span class="val">' + (x.visits || 0) + ' / ' + (x.appts || 0) + '</span></div>').join('') + '</div></div>';
+}
+/* 预约看板：今日预约按上午/下午分组 */
+async function openApptBoard() { $('mBoard').classList.add('show'); await refreshBoard(); }
+async function refreshBoard() {
+  const j = await fetch(A + 'appt_admin_list').then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { $('boardBody').innerHTML = '<div class="empty">加载失败：' + esc((j && j.error) || '接口异常') + '</div>'; return; }
+  const list = j.list || [];
+  if (!list.length) {
+    $('boardBody').innerHTML = '<div class="empty">今日暂无预约。<br>可在「预约管理」登记现场/电话预约，或由患者通过预约页自助预约。</div>';
+    return;
+  }
+  const groups = {};
+  list.forEach(a => { const k = a.time_period || '未标注时段'; (groups[k] = groups[k] || []).push(a); });
+  $('boardBody').innerHTML = Object.keys(groups).map(k => '<div class="sec">' + esc(k) + ' · ' + groups[k].length + ' 条</div>' +
+    '<table><thead><tr><th>号</th><th>时段</th><th>姓名</th><th>状态</th><th>来源</th><th>操作</th></tr></thead><tbody>' +
+    groups[k].sort((x, y) => (x.queue_no || 0) - (y.queue_no || 0)).map(a => '<tr>' +
+      '<td><span class="no">' + esc(a.queue_no) + '</span></td>' +
+      '<td>' + esc(a.time_slot || '未标注') + '</td>' +
+      '<td>' + esc(a.name) + '</td>' +
+      '<td><span class="ast ' + esc(a.status) + '">' + esc(APPT_ST[a.status] || a.status) + '</span></td>' +
+      '<td>' + esc(a.source || '未记录') + '</td>' +
+      '<td class="ops">' +
+        '<button class="btn primary sm"' + (a.status === 'pending' ? '' : ' disabled') + ' onclick="apptCall(' + a.id + ')">📢 叫号</button>' +
+        '<button class="btn green sm"' + (['called', 'in_visit'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">完成</button>' +
+      '</td></tr>').join('') + '</tbody></table>').join('');
 }
 
 /* ---------- 打开接诊 ---------- */
@@ -1537,6 +1760,7 @@ function _initAll() {
   recorderInit();
   if (window.matchMedia('(max-width: 768px)').matches) document.querySelector('.mview').style.display = 'flex';
   loadQueue(); setInterval(loadQueue, 30000);
+  refreshHomeSubs(); setInterval(refreshHomeSubs, 60000);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _initAll);
 else _initAll();

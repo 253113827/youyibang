@@ -866,6 +866,86 @@ case 'appt_set_status': {
     $pdo->prepare("UPDATE appointments SET status=?, finished_at=IF(? IN ('done','noshow','cancelled'), NOW(), finished_at) WHERE id=?")->execute([$s, $s, $id]);
     ok(['updated' => $id, 'status' => $s]);
 }
+/* 工作汇总：门诊当日经营/接诊真实数据（口径与 analytics_overview 一致：收入=visits.total_fee；全部数字来自库，无写死值） */
+case 'work_summary': {
+    $d = trim($_GET['date'] ?? '');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) $d = (string)$pdo->query("SELECT CURDATE()")->fetchColumn();
+    $d0 = $d . ' 00:00:00'; $d1 = $d . ' 23:59:59';
+
+    /* 就诊：人次 / 已完成 / 收入合计 / 挂号时段（按挂号小时切分上午下午） */
+    $st = $pdo->prepare("SELECT COUNT(*) total, SUM(status='done') done_cnt, COALESCE(SUM(total_fee),0) revenue,
+        SUM(HOUR(registered_at)<12) am_cnt, SUM(HOUR(registered_at)>=12) pm_cnt
+        FROM visits WHERE registered_at BETWEEN ? AND ?");
+    $st->execute([$d0, $d1]); $v = $st->fetch() ?: [];
+
+    /* 预约：当日各状态计数 */
+    $st = $pdo->prepare("SELECT COUNT(*) total, SUM(status='pending') pending, SUM(status='called') called,
+        SUM(status='in_visit') in_visit, SUM(status='done') done_cnt, SUM(status='cancelled') cancelled,
+        SUM(status='noshow') noshow FROM appointments WHERE visit_date=?");
+    $st->execute([$d]); $a = $st->fetch() ?: [];
+
+    /* 当日新增患者（未删除档案） */
+    $st = $pdo->prepare("SELECT COUNT(*) FROM patients WHERE created_at BETWEEN ? AND ? AND is_deleted=0");
+    $st->execute([$d0, $d1]); $newPts = (int)$st->fetchColumn();
+
+    /* 近7日趋势（截至所选日期，按日人次/收入）：骨架日期用数据库日期函数生成，避免 PHP/MySQL 时区不一致 */
+    $st = $pdo->prepare("SELECT DATE(registered_at) d, COUNT(*) c, COALESCE(SUM(total_fee),0) f
+        FROM visits WHERE registered_at >= DATE_SUB(?, INTERVAL 6 DAY) AND registered_at <= ? GROUP BY DATE(registered_at)");
+    $st->execute([$d, $d1]);
+    $map = [];
+    foreach ($st->fetchAll() as $r) $map[(string)$r['d']] = $r;
+    $st = $pdo->prepare("SELECT DATE_SUB(?, INTERVAL n DAY) d FROM (SELECT 6 n UNION SELECT 5 UNION SELECT 4 UNION SELECT 3 UNION SELECT 2 UNION SELECT 1 UNION SELECT 0) t ORDER BY d");
+    $st->execute([$d]);
+    $trend = [];
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $dd) {
+        $r = $map[(string)$dd] ?? null;
+        $trend[] = ['date' => (string)$dd, 'visits' => (int)($r['c'] ?? 0), 'revenue' => round((float)($r['f'] ?? 0), 2)];
+    }
+
+    /* 按医生分布（当日就诊）：users 表只有 username 无 name，取 username；
+       若就诊仅一个医生且预约表仅一个医生名（单医生诊所），用该名；否则回退「医生#id」，不编造姓名 */
+    $names = [];
+    foreach ($pdo->query("SELECT id, username FROM users") as $u) {
+        $u = trim((string)$u['username']);
+        if ($u !== '') $names[(int)$u['id']] = $u;
+    }
+    $apptDocs = $pdo->query("SELECT DISTINCT doctor FROM appointments WHERE doctor IS NOT NULL AND doctor<>''")->fetchAll(PDO::FETCH_COLUMN);
+    $st = $pdo->prepare("SELECT doctor_id, COUNT(*) c, COALESCE(SUM(total_fee),0) f
+        FROM visits WHERE registered_at BETWEEN ? AND ? GROUP BY doctor_id ORDER BY c DESC");
+    $st->execute([$d0, $d1]);
+    $byDoctor = [];
+    foreach ($st->fetchAll() as $r) {
+        $uid = (int)$r['doctor_id'];
+        $nm = $names[$uid] ?? (count($apptDocs) === 1 ? (string)$apptDocs[0] : '医生#' . $uid);
+        $byDoctor[] = ['doctor' => $nm, 'visits' => (int)$r['c'], 'revenue' => round((float)$r['f'], 2)];
+    }
+
+    /* 时段分布：就诊按挂号时间（上午<12:00 / 下午≥12:00）+ 预约按 time_period */
+    $period = ['上午' => ['visits' => 0, 'appts' => 0], '下午' => ['visits' => 0, 'appts' => 0]];
+    $period['上午']['visits'] = (int)($v['am_cnt'] ?? 0);
+    $period['下午']['visits'] = (int)($v['pm_cnt'] ?? 0);
+    $st = $pdo->prepare("SELECT time_period, COUNT(*) c FROM appointments WHERE visit_date=? GROUP BY time_period");
+    $st->execute([$d]);
+    foreach ($st->fetchAll() as $r) {
+        $p0 = trim((string)$r['time_period']) ?: '未知';
+        if (!isset($period[$p0])) $period[$p0] = ['visits' => 0, 'appts' => 0];
+        $period[$p0]['appts'] = (int)$r['c'];
+    }
+    $byPeriod = [];
+    foreach ($period as $k => $x) $byPeriod[] = ['period' => $k, 'visits' => (int)$x['visits'], 'appts' => (int)$x['appts']];
+
+    ok([
+        'date' => $d,
+        'visits' => ['total' => (int)($v['total'] ?? 0), 'done' => (int)($v['done_cnt'] ?? 0),
+            'revenue' => round((float)($v['revenue'] ?? 0), 2), 'new_patients' => $newPts],
+        'appts' => ['total' => (int)($a['total'] ?? 0), 'pending' => (int)($a['pending'] ?? 0), 'called' => (int)($a['called'] ?? 0),
+            'in_visit' => (int)($a['in_visit'] ?? 0), 'done' => (int)($a['done_cnt'] ?? 0),
+            'cancelled' => (int)($a['cancelled'] ?? 0), 'noshow' => (int)($a['noshow'] ?? 0)],
+        'trend7' => $trend,
+        'by_doctor' => $byDoctor,
+        'by_period' => $byPeriod,
+    ]);
+}
 /* 诊前提醒：某日期的预约清单（默认明天），供短信/微信提醒 */
 case 'appt_remind_list': {
     $d = $_GET['date'] ?? date('Y-m-d', strtotime('+1 day'));
