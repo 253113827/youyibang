@@ -424,6 +424,30 @@ case 'create_patient': {
     ok(['patient_id' => $pid, 'visit_id' => $vid, 'archive_no' => $arc]);
 }
 
+/* 为已有患者开一次就诊（老患者复诊挂号）。今日已有待诊/就诊中的就诊则复用，避免重复开单 */
+case 'visit_start': {
+    $pid = (int)($_POST['patient_id'] ?? $_GET['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者 ID');
+    $st = $pdo->prepare('SELECT id, name FROM patients WHERE id=? AND is_deleted=0'); $st->execute([$pid]);
+    $p = $st->fetch(); if (!$p) fail('患者不存在', 404);
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $reuse = $pdo->prepare("SELECT id FROM visits WHERE patient_id=? AND DATE(registered_at)=CURDATE() AND status IN ('waiting','in_visit') ORDER BY id DESC LIMIT 1");
+    $reuse->execute([$pid]);
+    $vid = (int)$reuse->fetchColumn();
+    $created = false;
+    if (!$vid) {
+        $cnt = $pdo->prepare('SELECT COUNT(*) FROM visits WHERE patient_id=?'); $cnt->execute([$pid]);
+        $vt = ((int)$cnt->fetchColumn() > 0) ? '复诊' : '初诊';
+        $regFee = (float)($_POST['reg_fee'] ?? 10);
+        if ($regFee <= 0) $regFee = 10;
+        $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type) VALUES (?,?,?,?,?)')
+            ->execute([$pid, $uid, 'waiting', $regFee, $vt]);
+        $vid = (int)$pdo->lastInsertId();
+        $created = true;
+    }
+    ok(['visit_id' => $vid, 'patient_id' => $pid, 'name' => $p['name'], 'created' => $created]);
+}
+
 /* 编辑患者档案（经 visit 归属校验，仅本人接诊中的患者可改） */
 case 'update_patient': {
     /* 校验患者是否属于当前医生的就诊 */

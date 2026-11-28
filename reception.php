@@ -84,6 +84,18 @@ textarea { resize: vertical; }
 .qsearch-row { display:flex; gap:6px; padding:0 12px 10px; }
 .qsearch-row input { flex:1; min-width:0; padding:6px 9px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; outline:none; }
 .qsearch-row input:focus { border-color:var(--primary); }
+/* 患者库搜索下拉：命中患者库（不限今日），点选可看历史就诊 */
+.qsearch-wrap { position:relative; flex:1; min-width:0; }
+.qsearch-wrap input { width:100%; box-sizing:border-box; }
+.ptdrop { position:absolute; top:100%; left:0; right:0; margin-top:4px; background:#fff; border:1px solid #e3e8ee; border-radius:6px; box-shadow:0 8px 20px rgba(0,0,0,.14); max-height:320px; overflow:auto; z-index:30; }
+.ptdrop .row { padding:7px 10px; cursor:pointer; border-bottom:1px solid #f3f5f7; }
+.ptdrop .row:last-child { border-bottom:none; }
+.ptdrop .row.on, .ptdrop .row:hover { background:#eef6f1; }
+.ptdrop .nm { font-size:13px; font-weight:600; color:#1f2d3d; }
+.ptdrop .mt { font-size:11px; color:#7a8590; margin-top:2px; }
+.ptdrop .none { padding:10px; font-size:12px; color:#99a1ad; }
+.ptinfo { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:13px; color:#1f2d3d; padding:8px 10px; background:#f6f8fa; border-radius:6px; }
+.ptalg { margin-top:8px; font-size:12px; color:#b45309; background:#fff7ed; border:1px solid #fed7aa; border-radius:6px; padding:6px 10px; }
 .qsec { padding:6px 12px 2px; font-size:12px; color:#999; }
 .qitem { display:flex; align-items:center; gap:8px; padding:9px 12px; cursor:pointer; border-left:2px solid transparent; }
 .qitem:hover { background:#f7f9fc; }
@@ -349,7 +361,11 @@ table.rx .rowdel:hover { color:var(--danger); }
 <div class="col left">
   <div class="qhead"><b>门诊</b><span class="qtoday" id="qCount">0</span></div>
   <div class="qsearch-row">
-    <input id="qsearch2" placeholder="搜索患者…" oninput="document.getElementById('qsearch').value=this.value;renderQueue()">
+    <div class="qsearch-wrap">
+      <input id="qsearch2" placeholder="搜索患者姓名/手机/身份证…" autocomplete="off"
+             oninput="onPtSearch(this.value)" onkeydown="ptDropKey(event)" onfocus="onPtSearch(this.value)">
+      <div id="ptDrop" class="ptdrop" hidden></div>
+    </div>
     <button class="btn green sm" onclick="openNewPt()">快速接诊</button>
   </div>
   <div class="qsec">今天 · 全部</div>
@@ -558,6 +574,15 @@ table.rx .rowdel:hover { color:var(--danger); }
 </div>
 
 <!-- 叫号面板 -->
+<!-- 患者速览面板（搜索命中后打开：基本信息 + 历史就诊） -->
+<div class="modal" id="mPt">
+  <div class="box pnl" style="width:620px">
+    <h3 id="ptTitle">👤 患者</h3>
+    <div id="ptBody"><div class="empty">加载中…</div></div>
+    <div class="foot" id="ptFoot"></div>
+  </div>
+</div>
+
 <div class="modal" id="mCall">
   <div class="box pnl" style="width:680px">
     <h3>📢 叫号台（今日）</h3>
@@ -699,9 +724,99 @@ function renderQueue() {
       <span class="avic m">⏱</span>
       <span class="qmain"><b>${esc(v.name)}</b><span class="qdoc">预约 ${esc(v.time_period)} ${esc(v.time_slot)} · ${v.queue_no}号</span></span>
       <span class="qright"><span class="st waiting">接诊 ›</span></span></div>`).join('');
-  $('histList').innerHTML = Q.history.map(v =>
+  $('histList').innerHTML = Q.history.filter(v => !kw || v.name.includes(kw)).map(v =>
     `<div class="histitem" style="cursor:pointer" onclick="openVisit(${v.id})"><b>${esc(v.name)}</b> · ${esc(v.diagnosis || '未记录诊断')}<br><span class="hint">${esc(v.finished_at)} · 医生#${v.uid} · 点击重新打开本次就诊</span></div>`).join('')
     || '<p class="hint">无历史就诊。</p>';
+}
+
+/* ---------- 患者库搜索：命中库内患者（不限今日），点选打开「患者速览」看历史就诊 ---------- */
+let PT_DROP = [], PT_DROP_I = -1, ptTimer = null;
+function onPtSearch(v) {
+  document.getElementById('qsearch').value = v; renderQueue();   /* 输入同时过滤今日队列，保留原行为 */
+  clearTimeout(ptTimer);
+  const kw = (v || '').trim();
+  if (!kw) { hidePtDrop(); return; }
+  ptTimer = setTimeout(() => ptSearch(kw), 260);
+}
+async function ptSearch(kw) {
+  try {
+    const r = await fetch(A + 'patient_list&q=' + encodeURIComponent(kw)); const j = await r.json();
+    if (!j.ok) { hidePtDrop(); return; }
+    if (($('qsearch2').value || '').trim() !== kw) return;   /* 输入已变，丢弃过期结果 */
+    renderPtDrop((j.patients || []).slice(0, 12));
+  } catch (e) { hidePtDrop(); }
+}
+function renderPtDrop(list) {
+  PT_DROP = list; PT_DROP_I = -1;
+  const el = $('ptDrop'); if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '<div class="none">患者库无匹配，可点右侧「快速接诊」新建患者</div>';
+  } else {
+    el.innerHTML = list.map((p, i) => `<div class="row" data-i="${i}" onclick="openPtCard(${p.id})">
+      <div class="nm">${esc(p.name)}<span class="mt" style="display:inline;margin-left:6px">${esc(p.gender)}/${esc(p.age || '-')}岁</span></div>
+      <div class="mt">${esc(p.phone || '无手机')} · 就诊 ${p.visit_cnt || 0} 次 · 最近 ${esc((p.last_visit || '无就诊').slice(0, 10))}</div>
+    </div>`).join('');
+  }
+  el.hidden = false;
+}
+function hidePtDrop() { const el = $('ptDrop'); if (el) { el.hidden = true; el.innerHTML = ''; } PT_DROP = []; PT_DROP_I = -1; }
+function ptDropKey(e) {
+  if (e.key === 'Escape') { hidePtDrop(); return; }
+  if (!PT_DROP.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    PT_DROP_I = e.key === 'ArrowDown' ? Math.min(PT_DROP_I + 1, PT_DROP.length - 1) : Math.max(PT_DROP_I - 1, 0);
+    document.querySelectorAll('#ptDrop .row').forEach((r, i) => r.classList.toggle('on', i === PT_DROP_I));
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const p = PT_DROP[PT_DROP_I >= 0 ? PT_DROP_I : 0];
+    if (p) openPtCard(p.id);
+  }
+}
+/* 患者速览：基本信息 + 全部历史就诊（点任一条直接打开该次病历）；今日有就诊则一键进入 */
+async function openPtCard(pid) {
+  hidePtDrop();
+  const box = $('ptBody'); box.innerHTML = '<div class="empty">加载中…</div>';
+  $('ptTitle').textContent = '👤 患者'; $('ptFoot').innerHTML = '';
+  $('mPt').classList.add('show');
+  try {
+    const [jp, jv] = await Promise.all([
+      fetch(A + 'patient_get&patient_id=' + pid).then(r => r.json()),
+      fetch(A + 'patient_visits&patient_id=' + pid).then(r => r.json()),
+    ]);
+    const p = (jp && jp.ok && jp.patient) ? jp.patient : null;
+    if (!p) { box.innerHTML = '<div class="empty">患者不存在</div>'; return; }
+    const vs = (jv && jv.ok && jv.visits) ? jv.visits : [];
+    const todayStr = new Date().toLocaleDateString('sv-SE');   /* 本地 YYYY-MM-DD */
+    const today = vs.find(v => String(v.registered_at || '').slice(0, 10) === todayStr);
+    $('ptTitle').textContent = '👤 ' + p.name;
+    box.innerHTML = `
+      <div class="ptinfo">
+        <span>${esc(p.gender)} · ${esc(p.age || '-')}岁</span>
+        <span>${esc(p.phone || '无手机')}</span>
+        <span>建档号 ${esc(p.archive_no || '-')}</span>
+        <span>就诊 ${vs.length} 次</span>
+      </div>
+      ${p.allergy ? `<div class="ptalg">⚠️ 过敏史：${esc(p.allergy)}</div>` : ''}
+      <div class="sec">历史就诊（${vs.length} 次 · 点击任一条打开该次病历）</div>
+      ${vs.length ? vs.map(v => `<div class="histitem" style="cursor:pointer" onclick="openPtVisit(${v.id})">
+        <b>${esc(String(v.registered_at || '').slice(0, 16))}</b> · ${esc(v.diagnosis || '未记录诊断')}
+        <br><span class="hint">${esc(v.chief_complaint || '无主诉')} · ${esc(({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[v.status] || v.status)}${v.finished_at ? ' · 完成 ' + esc(String(v.finished_at).slice(0, 16)) : ''}</span></div>`).join('')
+        : '<div class="empty">暂无就诊记录</div>'}`;
+    $('ptFoot').innerHTML = `
+      ${today
+        ? `<button class="btn primary sm" onclick="openPtVisit(${today.id})">进入今日就诊（${({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[today.status] || '就诊中'}）</button>`
+        : `<button class="btn primary sm" onclick="newVisitForPt(${pid})">＋ 为 TA 开今日就诊</button>`}
+      <a class="lnk" href="patient_profile.php?id=${pid}">📂 完整档案 ›</a>
+      <button class="btn gray" onclick="closePanel('mPt')">关闭</button>`;
+  } catch (e) { box.innerHTML = '<div class="empty">加载失败，请重试</div>'; }
+}
+function openPtVisit(vid) { closePanel('mPt'); openVisit(vid); }
+async function newVisitForPt(pid) {
+  const fd = new FormData(); fd.append('patient_id', pid);
+  const r = await fetch(A + 'visit_start', { method: 'POST', body: fd }); const j = await r.json();
+  if (!j.ok) return alert('❌ ' + (j.error || '开单失败'));
+  closePanel('mPt'); await loadQueue(); openVisit(j.visit_id);
 }
 
 /* ---------- 预约一键接诊 ---------- */
