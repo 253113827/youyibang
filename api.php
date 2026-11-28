@@ -1165,6 +1165,10 @@ case 'save_opd': {
                 ->execute([$vid, $t, json_encode($items, JSON_UNESCAPED_UNICODE), $doses, $t_total]);
         }
     }
+    /* 费用合计写回就诊记录：口径与历史导入一致（挂号费 + 药品/检查/治疗），
+       否则实时接诊的 visits.total_fee 恒为 0，工作汇总/数据分析的收入统计对实时接诊全部失效 */
+    $regFee = (float)($pdo->query('SELECT reg_fee FROM visits WHERE id=' . (int)$vid)->fetchColumn() ?: 0);
+    $pdo->prepare('UPDATE visits SET total_fee = ? WHERE id = ?')->execute([round($regFee + $total, 2), $vid]);
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
     ok(['visit_id' => $vid, 'total' => round($total, 2)]);
 }
