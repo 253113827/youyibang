@@ -902,19 +902,56 @@ case 'del_patient': {
 case 'patient_list': {
     $q = trim($_GET['q'] ?? $_POST['q'] ?? '');
     $showDel = ($_GET['show_deleted'] ?? $_POST['show_deleted'] ?? '') === '1';
+    $gender = trim($_GET['gender'] ?? '');
+    $ageMin = (int)($_GET['age_min'] ?? 0);
+    $ageMax = (int)($_GET['age_max'] ?? 0);
+    $vmin = (int)($_GET['vmin'] ?? 0);
+    $days = (int)($_GET['days'] ?? 0);
+    $sort = trim($_GET['sort'] ?? '');
     $sql = "SELECT p.*, (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visit_cnt,
-            (SELECT MAX(v.registered_at) FROM visits v WHERE v.patient_id = p.id) AS last_visit
+            (SELECT MAX(v.registered_at) FROM visits v WHERE v.patient_id = p.id) AS last_visit,
+            (SELECT COALESCE(SUM(v.total_fee),0) FROM visits v WHERE v.patient_id = p.id) AS total_fee
             FROM patients p WHERE 1";
     $params = [];
     if (!$showDel) { $sql .= ' AND p.is_deleted = 0'; }
     if ($q !== '') {
-        $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ?)';
+        $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?)';
         $like = '%' . $q . '%';
-        array_push($params, $like, $like, $like, $like);
+        array_push($params, $like, $like, $like, $like, $like);
     }
-    $sql .= ' ORDER BY p.id DESC LIMIT 300';
+    if (in_array($gender, ['男','女','未知'], true)) { $sql .= ' AND p.gender=?'; $params[] = $gender; }
+    if ($ageMin > 0) { $sql .= ' AND CAST(p.age AS UNSIGNED)>=?'; $params[] = $ageMin; }
+    if ($ageMax > 0) { $sql .= ' AND CAST(p.age AS UNSIGNED)<=?'; $params[] = $ageMax; }
+    if ($vmin > 0) {
+        $sql .= ' AND (SELECT COUNT(*) FROM visits v2 WHERE v2.patient_id=p.id)>=?'; $params[] = $vmin;
+    }
+    if ($days > 0) {
+        $sql .= ' AND EXISTS (SELECT 1 FROM visits v3 WHERE v3.patient_id=p.id AND v3.registered_at>=DATE_SUB(NOW(), INTERVAL ? DAY))';
+        $params[] = $days;
+    }
+    switch ($sort) {
+        case 'fee':   $sql .= ' ORDER BY total_fee DESC'; break;
+        case 'visits':$sql .= ' ORDER BY visit_cnt DESC'; break;
+        case 'last':  $sql .= ' ORDER BY last_visit DESC'; break;
+        case 'name':  $sql .= ' ORDER BY p.name ASC'; break;
+        default:      $sql .= ' ORDER BY p.id DESC';
+    }
+    $sql .= ' LIMIT 1000';
     $st = $pdo->prepare($sql); $st->execute($params);
-    ok(['patients' => $st->fetchAll()]);
+    $patients = $st->fetchAll();
+
+    /* 头部统计：患者总数 / 30日活跃 / 30日新增 / 复诊率 */
+    $stat = $pdo->query("SELECT
+        (SELECT COUNT(*) FROM patients WHERE is_deleted=0) AS total,
+        (SELECT COUNT(DISTINCT v.patient_id) FROM visits v JOIN patients px ON px.id=v.patient_id WHERE px.is_deleted=0 AND v.registered_at>=DATE_SUB(NOW(), INTERVAL 30 DAY)) AS active30,
+        (SELECT COUNT(*) FROM patients WHERE is_deleted=0 AND created_at>=DATE_SUB(NOW(), INTERVAL 30 DAY)) AS new30,
+        (SELECT COUNT(*) FROM visits WHERE visit_type='复诊') AS revisit_cnt,
+        (SELECT COUNT(*) FROM visits WHERE visit_type IN ('初诊','复诊')) AS typed_cnt")->fetch();
+    $revisitRate = ((int)$stat['typed_cnt'] > 0) ? round((int)$stat['revisit_cnt'] / (int)$stat['typed_cnt'] * 100, 1) : 0;
+    ok(['patients' => $patients, 'stat' => [
+        'total' => (int)$stat['total'], 'active30' => (int)$stat['active30'],
+        'new30' => (int)$stat['new30'], 'revisit_rate' => $revisitRate,
+    ]]);
 }
 case 'patient_get': {
     $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
@@ -1378,6 +1415,166 @@ case 'patient_visits': {
         WHERE v.patient_id = ? ORDER BY v.id DESC LIMIT 30");
     $st->execute([$pid]);
     ok(['visits' => $st->fetchAll()]);
+}
+/* ===== 门诊用户管理（患者 360 档案） ===== */
+case 'patient_profile': {
+    $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者 ID');
+    $st = $pdo->prepare('SELECT * FROM patients WHERE id=?'); $st->execute([$pid]);
+    $p = $st->fetch(); if (!$p) fail('患者不存在', 404);
+
+    $st = $pdo->prepare("SELECT COUNT(*) cnt, COALESCE(SUM(total_fee),0) total_fee,
+        COALESCE(AVG(NULLIF(total_fee,0)),0) avg_fee,
+        MIN(registered_at) first_at, MAX(registered_at) last_at,
+        SUM(visit_type='复诊') revisit_cnt, SUM(visit_type='初诊') first_cnt,
+        SUM(reg_fee) reg_sum, SUM(herb_fee) herb_sum, SUM(treat_fee) treat_sum, SUM(drug_fee) drug_sum
+        FROM visits WHERE patient_id=?");
+    $st->execute([$pid]); $s = $st->fetch();
+    $cnt = (int)$s['cnt'];
+    $stats = [
+        'visit_cnt' => $cnt,
+        'total_fee' => round((float)$s['total_fee'], 2),
+        'avg_fee' => round((float)$s['avg_fee'], 2),
+        'first_at' => $s['first_at'], 'last_at' => $s['last_at'],
+        'revisit_cnt' => (int)$s['revisit_cnt'], 'first_cnt' => (int)$s['first_cnt'],
+        'revisit_rate' => $cnt > 0 ? round((int)$s['revisit_cnt'] / $cnt * 100, 1) : 0,
+        'fee_breakdown' => [
+            'reg' => round((float)$s['reg_sum'], 2), 'herb' => round((float)$s['herb_sum'], 2),
+            'treat' => round((float)$s['treat_sum'], 2), 'drug' => round((float)$s['drug_sum'], 2),
+        ],
+        'days_since_last' => $s['last_at'] ? (int)floor((time() - strtotime($s['last_at'])) / 86400) : null,
+        'span_days' => ($s['first_at'] && $s['last_at']) ? (int)floor((strtotime($s['last_at']) - strtotime($s['first_at'])) / 86400) : 0,
+    ];
+
+    $st = $pdo->prepare("SELECT DATE_FORMAT(registered_at,'%Y-%m') m, COUNT(*) c, COALESCE(SUM(total_fee),0) f
+        FROM visits WHERE patient_id=? GROUP BY m ORDER BY m");
+    $st->execute([$pid]); $monthly = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(r.diagnosis,'\\r',''),'\\n',1),'（',1)) d, COUNT(*) c FROM opd_records r JOIN visits v ON v.id=r.visit_id
+        WHERE v.patient_id=? AND r.diagnosis IS NOT NULL AND r.diagnosis<>'' GROUP BY d ORDER BY c DESC LIMIT 15");
+    $st->execute([$pid]); $diag = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT v.id, v.registered_at, v.visit_type, v.status, v.reg_fee, v.herb_fee, v.treat_fee, v.drug_fee,
+        v.total_fee, v.source, r.diagnosis, r.chief_complaint, r.present_illness, r.tcm_checklist
+        FROM visits v LEFT JOIN opd_records r ON r.visit_id=v.id
+        WHERE v.patient_id=? ORDER BY v.registered_at DESC, v.id DESC LIMIT 100");
+    $st->execute([$pid]); $visits = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT i.id, i.visit_id, i.path, i.type, i.created_at, v.registered_at
+        FROM visit_images i JOIN visits v ON v.id=i.visit_id WHERE v.patient_id=? ORDER BY i.id DESC LIMIT 40");
+    $st->execute([$pid]); $images = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT vr.id, vr.visit_id, vr.file_path, vr.duration_sec, vr.created_at,
+        LEFT(COALESCE(vr.transcript,''), 120) tx, v.registered_at
+        FROM visit_recordings vr JOIN visits v ON v.id=vr.visit_id WHERE v.patient_id=? ORDER BY vr.id DESC LIMIT 40");
+    $st->execute([$pid]); $recs = $st->fetchAll();
+    $recCnt = count($recs);
+
+    ok(['patient' => $p, 'stats' => $stats, 'monthly' => $monthly, 'diagnosis' => $diag,
+        'visits' => $visits, 'images' => $images, 'recording_cnt' => $recCnt, 'recordings' => $recs]);
+}
+case 'patient_ext_save': {
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者 ID');
+    $st = $pdo->prepare('SELECT id FROM patients WHERE id=?'); $st->execute([$pid]);
+    if (!$st->fetch()) fail('患者不存在', 404);
+    $marital = in_array($_POST['marital'] ?? '', ['未婚','已婚','离异','丧偶','未知'], true) ? $_POST['marital'] : '未知';
+    $gender = in_array($_POST['gender'] ?? '', ['男','女','未知'], true) ? $_POST['gender'] : '未知';
+    $num = function ($v) { $v = trim((string)$v); return ($v === '' || !is_numeric($v)) ? null : (float)$v; };
+    $sql = "UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, id_card=?, address=?,
+        allergy=?, note=?, occupation=?, marital=?, contact_name=?, contact_phone=?, height=?, weight=?,
+        blood_pressure=?, past_history=?, family_history=?, source=?, tags=?, member_level=?, member_card=?
+        WHERE id=?";
+    $pdo->prepare($sql)->execute([
+        trim($_POST['name'] ?? ''), $gender, trim($_POST['age'] ?? ''),
+        ($_POST['birthdate'] ?? '') ?: null, trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''),
+        trim($_POST['address'] ?? ''), trim($_POST['allergy'] ?? ''), trim($_POST['note'] ?? ''),
+        trim($_POST['occupation'] ?? ''), $marital, trim($_POST['contact_name'] ?? ''),
+        trim($_POST['contact_phone'] ?? ''), $num($_POST['height'] ?? ''), $num($_POST['weight'] ?? ''),
+        trim($_POST['blood_pressure'] ?? ''), trim($_POST['past_history'] ?? ''), trim($_POST['family_history'] ?? ''),
+        trim($_POST['source'] ?? ''), trim($_POST['tags'] ?? ''), trim($_POST['member_level'] ?? '') ?: '普通',
+        trim($_POST['member_card'] ?? ''), $pid,
+    ]);
+    ok(['patient_id' => $pid]);
+}
+case 'patient_visit_detail': {
+    $vid = (int)($_GET['visit_id'] ?? $_POST['visit_id'] ?? 0);
+    if ($vid <= 0) fail('缺少就诊 ID');
+    $st = $pdo->prepare("SELECT v.id, v.patient_id, v.doctor_id, v.status, v.visit_type, v.reg_fee, v.herb_fee,
+        v.treat_fee, v.drug_fee, v.total_fee, v.clinic_name, v.registered_at, v.finished_at, v.source
+        FROM visits v WHERE v.id=?"); $st->execute([$vid]);
+    $v = $st->fetch(); if (!$v) fail('就诊记录不存在', 404);
+    $st = $pdo->prepare("SELECT chief_complaint, present_illness, allergy_history, physical_exam, inspection,
+        diagnosis, auxiliary_exam, treatments, notes, tcm_checklist FROM opd_records WHERE visit_id=?");
+    $st->execute([$vid]); $r = $st->fetch(); if (!$r) { $r = new stdClass(); }
+    $st = $pdo->prepare("SELECT id, type, items, doses, total, created_at FROM prescriptions WHERE visit_id=? ORDER BY id");
+    $st->execute([$vid]); $rx = $st->fetchAll();
+    $st = $pdo->prepare("SELECT id, path, type, created_at FROM visit_images WHERE visit_id=? ORDER BY id");
+    $st->execute([$vid]); $imgs = $st->fetchAll();
+    ok(['visit' => $v, 'record' => $r, 'prescriptions' => $rx, 'images' => $imgs]);
+}
+case 'analytics_overview': {
+    $from = trim($_GET['from'] ?? '');
+    $to = trim($_GET['to'] ?? '');
+    $where = '1';
+    $params = [];
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $from)) { $where .= ' AND v.registered_at>=?'; $params[] = $from . ' 00:00:00'; }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) { $where .= ' AND v.registered_at<=?'; $params[] = $to . ' 23:59:59'; }
+
+    $st = $pdo->prepare("SELECT COUNT(*) visits, COUNT(DISTINCT v.patient_id) patients,
+        COALESCE(SUM(v.total_fee),0) revenue, COALESCE(AVG(NULLIF(v.total_fee,0)),0) avg_fee,
+        SUM(v.visit_type='复诊') revisit_cnt, SUM(v.visit_type='初诊') first_cnt
+        FROM visits v WHERE $where"); $st->execute($params); $core = $st->fetch();
+
+    $st = $pdo->prepare("SELECT DATE_FORMAT(v.registered_at,'%Y-%m') m, COUNT(*) c, COALESCE(SUM(v.total_fee),0) f
+        FROM visits v WHERE $where GROUP BY m ORDER BY m"); $st->execute($params); $monthly = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT SUM(v.reg_fee) reg, SUM(v.herb_fee) herb, SUM(v.treat_fee) treat, SUM(v.drug_fee) drug
+        FROM visits v WHERE $where"); $st->execute($params); $fees = $st->fetch();
+
+    $st = $pdo->prepare("SELECT TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(r.diagnosis,'\\r',''),'\\n',1),'（',1)) d, COUNT(*) c, COALESCE(SUM(v.total_fee),0) f
+        FROM opd_records r JOIN visits v ON v.id=r.visit_id WHERE $where AND r.diagnosis IS NOT NULL AND r.diagnosis<>''
+        GROUP BY d ORDER BY c DESC LIMIT 20"); $st->execute($params); $diag = $st->fetchAll();
+
+    $st = $pdo->prepare("SELECT p.gender, COUNT(*) c FROM patients p WHERE p.is_deleted=0 GROUP BY p.gender"); $st->execute();
+    $gender = $st->fetchAll();
+
+    $ageRows = $pdo->query("SELECT age FROM patients WHERE is_deleted=0 AND age IS NOT NULL AND age<>''")->fetchAll(PDO::FETCH_COLUMN);
+    $buckets = ['0-17' => 0, '18-29' => 0, '30-39' => 0, '40-49' => 0, '50-59' => 0, '60-69' => 0, '70-79' => 0, '80+' => 0, '未知' => 0];
+    foreach ($ageRows as $a) {
+        if (!is_numeric($a)) { $buckets['未知']++; continue; }
+        $n = (int)$a;
+        if ($n < 18) $buckets['0-17']++; elseif ($n < 30) $buckets['18-29']++; elseif ($n < 40) $buckets['30-39']++;
+        elseif ($n < 50) $buckets['40-49']++; elseif ($n < 60) $buckets['50-59']++; elseif ($n < 70) $buckets['60-69']++;
+        elseif ($n < 80) $buckets['70-79']++; else $buckets['80+']++;
+    }
+    $ageDist = [];
+    foreach ($buckets as $k => $v) { $ageDist[] = ['bucket' => $k, 'c' => $v]; }
+
+    $top = $pdo->query("SELECT p.id, p.name, p.archive_no, p.gender, p.age,
+        COUNT(v.id) cnt, COALESCE(SUM(v.total_fee),0) fee, MAX(v.registered_at) last_at
+        FROM patients p JOIN visits v ON v.patient_id=p.id WHERE p.is_deleted=0
+        GROUP BY p.id ORDER BY fee DESC LIMIT 15")->fetchAll();
+
+    $dormant = $pdo->query("SELECT p.id, p.name, p.archive_no, p.phone, MAX(v.registered_at) last_at,
+        DATEDIFF(NOW(), MAX(v.registered_at)) days_gap, COUNT(v.id) cnt
+        FROM patients p JOIN visits v ON v.patient_id=p.id WHERE p.is_deleted=0
+        GROUP BY p.id HAVING days_gap>=180 ORDER BY days_gap DESC LIMIT 20")->fetchAll();
+
+    $newMonthly = $pdo->query("SELECT DATE_FORMAT(created_at,'%Y-%m') m, COUNT(*) c FROM patients
+        WHERE is_deleted=0 GROUP BY m ORDER BY m")->fetchAll();
+
+    $vt = $pdo->query("SELECT visit_type, COUNT(*) c FROM visits GROUP BY visit_type")->fetchAll();
+
+    ok(['core' => [
+        'visits' => (int)$core['visits'], 'patients' => (int)$core['patients'],
+        'revenue' => round((float)$core['revenue'], 2), 'avg_fee' => round((float)$core['avg_fee'], 2),
+        'revisit_cnt' => (int)$core['revisit_cnt'], 'first_cnt' => (int)$core['first_cnt'],
+        'revisit_rate' => ((int)$core['visits'] > 0) ? round((int)$core['revisit_cnt'] / (int)$core['visits'] * 100, 1) : 0,
+        'total_patients' => (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE is_deleted=0")->fetchColumn(),
+    ], 'monthly' => $monthly, 'fee_breakdown' => $fees, 'diagnosis' => $diag,
+        'gender' => $gender, 'age_dist' => $ageDist, 'top_patients' => $top,
+        'dormant' => $dormant, 'new_monthly' => $newMonthly, 'visit_types' => $vt]);
 }
 case 'visit_images': {
     $vid = (int)($_GET['visit_id'] ?? $_POST['visit_id'] ?? 0);

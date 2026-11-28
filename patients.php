@@ -21,6 +21,16 @@ header('Content-Type: text/html; charset=utf-8');
 body { background:#f5f6f7; }
 .pwrap { max-width:1100px; margin:0 auto; padding:14px; }
 .ptop { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.stats { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:12px; }
+.stats .s { background:#fff; border-radius:10px; padding:10px 12px; box-shadow:0 1px 4px rgba(0,0,0,.05); }
+.stats .s b { display:block; font-size:18px; color:#1f2d3d; }
+.stats .s span { font-size:11px; color:#8a929b; }
+.filters { display:flex; gap:6px; flex-wrap:wrap; align-items:center; background:#fff; border-radius:10px; padding:8px 10px; margin-bottom:12px; box-shadow:0 1px 4px rgba(0,0,0,.05); }
+.filters select, .filters input { padding:6px 8px; border:1px solid #dde1e6; border-radius:6px; font:inherit; font-size:12px; width:auto; min-width:110px; max-width:170px; box-sizing:border-box; }
+.filters input[type=number] { width:80px; min-width:80px; }
+.filters button { width:auto; }
+.filters .lbl { font-size:12px; color:#66707a; }
+@media (max-width:640px){ .stats { grid-template-columns:repeat(2,1fr); } }
 .ptop h1 { font-size:18px; margin-right:auto; }
 .ptop input[type=search] { flex:1; min-width:200px; max-width:340px; padding:8px 12px; border:1px solid #ddd; border-radius:6px; font:inherit; }
 .ptable { width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden; box-shadow:0 1px 4px rgba(0,0,0,.05); }
@@ -53,6 +63,7 @@ body { background:#f5f6f7; }
   <a href="reception.php">门诊</a>
   <a href="index.php">医案问诊</a>
   <a class="act" href="patients.php">患者管理</a>
+  <a href="analytics.php">数据分析</a>
   <span class="right"><a href="logout.php">退出</a></span>
 </nav>
 
@@ -63,8 +74,19 @@ body { background:#f5f6f7; }
     <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="showDel" onchange="load()" style="width:auto">含已删除</label>
     <button class="btn primary sm" onclick="openEdit(0)">＋ 新增患者</button>
   </div>
+  <div class="stats" id="stats"></div>
+  <div class="filters">
+    <span class="lbl">筛选</span>
+    <select id="fGender"><option value="">性别不限</option><option>男</option><option>女</option></select>
+    <input id="fAgeMin" placeholder="年龄≥" inputmode="numeric" style="width:74px">
+    <input id="fAgeMax" placeholder="年龄≤" inputmode="numeric" style="width:74px">
+    <select id="fVmin"><option value="">就诊次数不限</option><option value="1">≥1次</option><option value="5">≥5次</option><option value="10">≥10次</option><option value="20">≥20次</option></select>
+    <select id="fDays"><option value="">最近就诊不限</option><option value="30">近30天</option><option value="90">近90天</option><option value="180">近半年</option><option value="365">近一年</option></select>
+    <select id="fSort"><option value="">默认排序</option><option value="fee">按累计消费</option><option value="visits">按就诊次数</option><option value="last">按最近就诊</option><option value="name">按姓名</option></select>
+    <button class="btn sm" onclick="load()">应用</button>
+  </div>
   <table class="ptable">
-    <thead><tr><th>姓名</th><th>性别/年龄</th><th>电话</th><th>身份证号</th><th>建档号</th><th>过敏史</th><th>就诊次数</th><th>最近就诊</th><th>操作</th></tr></thead>
+    <thead><tr><th>姓名</th><th>性别/年龄</th><th>电话</th><th>建档号</th><th>就诊次数</th><th>累计消费</th><th>最近就诊</th><th>过敏史</th><th>操作</th></tr></thead>
     <tbody id="tbody"><tr><td colspan="9" style="color:#99a1ad">加载中…</td></tr></tbody>
   </table>
 </div>
@@ -95,19 +117,33 @@ const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
 async function load() {
-  const r = await fetch(A + 'patient_list&q=' + encodeURIComponent($('q').value) + ($('showDel').checked ? '&show_deleted=1' : ''));
+  const qs = 'patient_list&q=' + encodeURIComponent($('q').value)
+    + ($('showDel').checked ? '&show_deleted=1' : '')
+    + '&gender=' + encodeURIComponent($('fGender').value)
+    + '&age_min=' + encodeURIComponent($('fAgeMin').value)
+    + '&age_max=' + encodeURIComponent($('fAgeMax').value)
+    + '&vmin=' + encodeURIComponent($('fVmin').value)
+    + '&days=' + encodeURIComponent($('fDays').value)
+    + '&sort=' + encodeURIComponent($('fSort').value);
+  const r = await fetch(A + qs);
   const j = await r.json();
   if (!j.ok) return;
+  const st = j.stat || {};
+  $('stats').innerHTML = [
+    ['患者总数', st.total || 0], ['近30天活跃', st.active30 || 0],
+    ['近30天新增', st.new30 || 0], ['复诊占比', (st.revisit_rate || 0) + '%'],
+  ].map(([k, v]) => `<div class="s"><b>${v}</b><span>${k}</span></div>`).join('');
   $('tbody').innerHTML = (j.patients || []).map(p => `<tr${p.is_deleted ? ' style="opacity:.55"' : ''}>
     <td class="name" data-l="姓名"><b>${esc(p.name)}</b>${p.is_deleted ? ' <span class="tag-del">已删除</span>' : ''}</td>
-    <td data-l="性别/年龄">${esc(p.gender)} / ${esc(p.age)}岁</td>
+    <td data-l="性别/年龄">${esc(p.gender)} / ${esc(p.age || '-')}岁</td>
     <td data-l="电话">${esc(p.phone || '-')}</td>
-    <td data-l="身份证">${esc(p.id_card || '-')}</td>
     <td data-l="建档号">${esc(p.archive_no || '-')}</td>
-    <td data-l="过敏史">${esc((p.allergy || '-').slice(0, 14))}</td>
     <td data-l="就诊次数">${p.visit_cnt || 0} 次</td>
+    <td data-l="累计消费"><b>¥${Number(p.total_fee || 0).toFixed(2)}</b></td>
     <td data-l="最近就诊">${esc((p.last_visit || '-').slice(0, 10))}</td>
+    <td data-l="过敏史">${esc((p.allergy || '-').slice(0, 14))}</td>
     <td class="ops" data-l="操作">
+      <a href="patient_profile.php?id=${p.id}" style="color:#1f6f43">📂 档案</a> ·
       <a href="javascript:void(0)" onclick="openEdit(${p.id})">✏️ 编辑</a> ·
       ${p.is_deleted
         ? `<a href="javascript:void(0)" style="color:#00b578" onclick="restore(${p.id})">♻️ 恢复</a>`
