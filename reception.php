@@ -783,8 +783,23 @@ async function apptCall(id) {
   if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '叫号失败')); return; }
   await afterApptChange();
 }
+/* 改预约状态；「完成」优先走 finish_visit（同时结束 visits 与 appointments，不留悬空就诊）。
+ * 历史预约没有 visit_id（未走过接诊流程）→ 退回原 appt_set_status，仅置预约状态。 */
 async function apptSetStatus(id, status) {
   if (status === 'noshow' && !confirm('标记为过号？')) return;
+  if (status === 'done') {
+    /* 实时取该预约的 visit_id（接口 SELECT * 已含此字段），避免用缓存里的过期值 */
+    const ja = await fetch(A + 'appt_admin_list').then(r => r.json()).catch(() => null);
+    const row = ((ja && ja.ok && ja.list) || []).find(a => Number(a.id) === Number(id));
+    const vid = (row && row.visit_id) ? Number(row.visit_id) : 0;
+    if (vid) {
+      const fv = new FormData(); fv.append('visit_id', vid);
+      const jv = await fetch(A + 'finish_visit', { method: 'POST', body: fv }).then(r => r.json()).catch(() => null);
+      if (!jv || !jv.ok) { alert('❌ ' + ((jv && jv.error) || '完成就诊失败')); return; }
+      await afterApptChange();
+      return;
+    }
+  }
   const fd = new FormData(); fd.append('id', id); fd.append('status', status);
   const j = await fetch(A + 'appt_set_status', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
   if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '操作失败')); return; }

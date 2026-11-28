@@ -791,7 +791,8 @@ case 'appt_walkin': {
     $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee) VALUES (?,?,?,?)')
         ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10))]); /* 沿用预约上的挂号费 */
     $vid = (int)$pdo->lastInsertId();
-    $pdo->prepare("UPDATE appointments SET status='in_visit' WHERE id=?")->execute([$id]);
+    /* 写回 visit_id：面板「完成」据此走 finish_visit，避免只改预约留下悬空 waiting 就诊 */
+    $pdo->prepare("UPDATE appointments SET status='in_visit', visit_id=? WHERE id=?")->execute([$vid, $id]);
     $pdo->commit();
     ok(['visit_id' => $vid, 'patient_id' => $pid]);
 }
