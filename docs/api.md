@@ -110,3 +110,31 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 
 ### 文案统一
 全站"AI 服务暂时不可用/请稍后重试"类提示统一为："AI 服务暂不可用（上游模型离线中，数据已保留；恢复后功能自动生效）"（api.php send/record/ask/ai_dx/ai_rx_review 降级分支与 reception.php 前端兜底文案）。降级行为本身不变。
+
+## 收费结算基础（2026-11-29）
+
+阶段一第 1 项。数据表 `charge_orders` / `charge_items` / `cashier_days`，`visits.pay_status`（unpaid|paid|refunded）。迁移脚本 `sql/migrate_charge.sql`（可重复执行）。前端页面 `charge.php`。
+
+### 金额口径（服务端重算，不信任前端传入）
+- 挂号费：`visits.reg_fee`
+- 中药：`每克价 × 克数 × 剂数`（剂数取 `prescriptions.doses`）
+- 西药/输液：`单价 × 数量`
+- 检查/治疗：`单价 × 次数`
+- `save_opd` 同步按分类写回 `visits.herb_fee/drug_fee/treat_fee`，`total_fee` = 挂号 + 三类合计。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `charge_queue` | GET | `date`（YYYY-MM-DD） | `{"rows":[{id,status,pay_status,reg_fee,total_fee,name,gender,age,phone,...}],"cnt":{unpaid,paid,refunded},"amt":{...}}`；仅含当日已接诊（in_visit/done）就诊 |
+| `charge_preview` | GET/POST | `visit_id` | `{"patient":{...},"items":[{kind,ref_id,name,spec,qty,unit_price,amount}],"total":<应收>,"order":<该就诊最新单据或null>}`；不落库 |
+| `charge_create` | POST | `visit_id` | `{"order_id","order_no","total","created":bool}`；同就诊已有待收费单则按当前处方重算覆盖（`created:false`），已收款拒绝 |
+| `charge_pay` | POST | `order_id` `pay_method`（cash\|wechat\|alipay\|card\|insurance\|other）`paid`（实收） | `{"order_id","order_no","total","paid","change","pay_method_cn","paid_at"}`；行锁防重复收款，实收<应收拒绝，找零服务端计算 |
+| `charge_refund` | POST | `order_id` `reason` | `{"order_id","order_no","refund_amount","reason"}`；仅整单全额退，仅已收款单 |
+| `charge_void` | POST | `order_id` | `{"order_id","order_no","status":"void"}`；仅待收费单，作废后可重新建单 |
+| `charge_get` | GET | `order_id` | `{"order":{...含患者与就诊字段},"items":[...]}` |
+| `charge_list` | GET | `date` `status`（可选）`kw`（患者姓名/手机/单号）`limit`≤200 | `{"rows":[...],"sum":{pending,paid,refunded,void}}`；按建单日 |
+| `cashier_day` | GET/POST | `date` | `{"orders_cnt","amount","by_method":{method:{cnt,amount}},"refund_cnt","refund_amount","pending_cnt","pending_amount","net_amount","closed":<关账记录或null>}` |
+| `cashier_close` | POST | `date` | 同上 + `closed_at`；写入 `cashier_days`，重复关账覆盖当日数字 |
+
+### 日结口径（审计要求）
+收款按 `paid_at` 归日，**包含当日已退费的单**（钱确实收过，发生过即记）；退费按 `refund_at` 归日单列；`net_amount = 收款 − 退费`；待收费按建单日统计。关账后可补收款并重新关账。

@@ -123,6 +123,115 @@ function check_visit(int $vid): array {
     return $v;
 }
 
+/* ==================== 收费结算（阶段一第 1 项） ====================
+ * 口径：金额一律由服务端按库内价格重算，不信任前端传入；
+ *      中药按「每克价 × 克数 × 剂数」，西药/输液按「单价 × 数量」，检查/治疗按「单价 × 次数」。
+ */
+function charge_operator(): string {
+    if (defined('ADMIN_USER')) return (string)ADMIN_USER;
+    return 'uid' . (int)($_SESSION['uid'] ?? 1);
+}
+
+function charge_build_items(int $vid): array {
+    global $pdo;
+    $items = [];
+    $st = $pdo->prepare('SELECT reg_fee, pay_status FROM visits WHERE id=?');
+    $st->execute([$vid]);
+    $v = $st->fetch();
+    if (!$v) fail('就诊不存在', 404);
+    $reg = round((float)$v['reg_fee'], 2);
+    if ($reg > 0) $items[] = ['kind' => 'reg', 'ref_id' => null, 'name' => '挂号费', 'spec' => '',
+                              'qty' => 1, 'unit_price' => $reg, 'amount' => $reg];
+
+    $st = $pdo->prepare('SELECT id, type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([$vid]);
+    $cat = ['western' => ['drug', '西药'], 'chinese' => ['herb', '中药'], 'infusion' => ['infusion', '输液']];
+    $num = fn($x) => rtrim(rtrim(number_format((float)$x, 2, '.', ''), '0'), '.');
+    foreach ($st->fetchAll() as $rx) {
+        $arr = json_decode((string)$rx['items'], true);
+        if (!is_array($arr)) continue;
+        [$kind, $cn] = $cat[$rx['type']] ?? ['other', (string)$rx['type']];
+        $doses = $rx['type'] === 'chinese' ? max(1, (int)($rx['doses'] ?: 1)) : 1;
+        foreach ($arr as $it) {
+            $name = trim((string)($it['name'] ?? ''));
+            if ($name === '') continue;
+            $qty = (float)($it['qty'] ?? 0);
+            $up  = round((float)($it['price'] ?? 0), 4);
+            $amt = round($up * $qty * ($rx['type'] === 'chinese' ? $doses : 1), 2);
+            $unit = (string)($it['qty_unit'] ?? ($rx['type'] === 'chinese' ? 'g' : ''));
+            $spec = $rx['type'] === 'chinese'
+                ? $cn . ' · 每剂' . $num($qty) . $unit . ' × ' . $doses . '剂'
+                : $cn . (($it['spec'] ?? '') !== '' ? ' · ' . $it['spec'] : '') . ' × ' . $num($qty) . $unit;
+            $items[] = ['kind' => $kind, 'ref_id' => !empty($it['drug_id']) ? (int)$it['drug_id'] : null,
+                        'name' => $name, 'spec' => $spec, 'qty' => $qty, 'unit_price' => $up, 'amount' => $amt];
+        }
+    }
+
+    $st = $pdo->prepare('SELECT auxiliary_exam, treatments FROM opd_records WHERE visit_id=?');
+    $st->execute([$vid]);
+    $r = $st->fetch() ?: [];
+    $pairs = [['exam', '检查费', $r['auxiliary_exam'] ?? ''], ['treat', '治疗费', $r['treatments'] ?? '']];
+    foreach ($pairs as [$kind, $cn, $raw]) {
+        $arr = json_decode((string)$raw, true);
+        foreach (is_array($arr) ? $arr : [] as $it) {
+            $name = trim((string)($it['name'] ?? ''));
+            if ($name === '') continue;
+            $times = (float)($it['times'] ?? 1);
+            if ($times <= 0) $times = 1;
+            $up = round((float)($it['price'] ?? 0), 2);
+            $items[] = ['kind' => $kind, 'ref_id' => !empty($it['id']) ? (int)$it['id'] : null,
+                        'name' => $name, 'spec' => $cn . ' × ' . $num($times) . '次',
+                        'qty' => $times, 'unit_price' => $up, 'amount' => round($up * $times, 2)];
+        }
+    }
+
+    $total = 0.0;
+    foreach ($items as $x) $total += $x['amount'];
+    return ['items' => $items, 'total' => round($total, 2)];
+}
+
+/* 单号：C + 日期 + 4 位当日流水；冲突时顺延 */
+function charge_order_no(): string {
+    global $pdo;
+    $pre = 'C' . date('Ymd');
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM charge_orders WHERE order_no LIKE '{$pre}%'")->fetchColumn();
+    for ($i = 1; $i <= 50; $i++) {
+        $no = $pre . sprintf('%04d', $n + $i);
+        $st = $pdo->prepare('SELECT 1 FROM charge_orders WHERE order_no=?');
+        $st->execute([$no]);
+        if (!$st->fetchColumn()) return $no;
+    }
+    return $pre . sprintf('%04d', random_int(1000, 9999));
+}
+
+/* 日结口径：收款按 paid_at 归日（含已退费的单——钱确实收过，审计要求发生过即记），
+   退费按 refund_at 归日单列，净额 = 收款 − 退费；待收费按建单日统计。 */
+function cashier_summary(string $day): array {
+    global $pdo;
+    $st = $pdo->prepare("SELECT pay_method, COUNT(*) c, COALESCE(SUM(total),0) amt FROM charge_orders
+        WHERE status IN ('paid','refunded') AND DATE(paid_at)=? GROUP BY pay_method");
+    $st->execute([$day]);
+    $by = [];
+    $cnt = 0;
+    $amt = 0.0;
+    foreach ($st->fetchAll() as $r) {
+        $by[$r['pay_method']] = ['cnt' => (int)$r['c'], 'amount' => round((float)$r['amt'], 2)];
+        $cnt += (int)$r['c'];
+        $amt += (float)$r['amt'];
+    }
+    $st = $pdo->prepare("SELECT COUNT(*) c, COALESCE(SUM(total),0) amt FROM charge_orders WHERE status='refunded' AND DATE(refund_at)=?");
+    $st->execute([$day]);
+    $rf = $st->fetch() ?: ['c' => 0, 'amt' => 0];
+    $st = $pdo->prepare("SELECT COUNT(*) c, COALESCE(SUM(total),0) amt FROM charge_orders WHERE status='pending' AND DATE(created_at)=?");
+    $st->execute([$day]);
+    $pd = $st->fetch() ?: ['c' => 0, 'amt' => 0];
+    return ['orders_cnt' => $cnt, 'amount' => round($amt, 2), 'by_method' => $by,
+            'refund_cnt' => (int)$rf['c'], 'refund_amount' => round((float)$rf['amt'], 2),
+            'pending_cnt' => (int)$pd['c'], 'pending_amount' => round((float)$pd['amt'], 2),
+            'net_amount' => round($amt - (float)$rf['amt'], 2)];
+}
+
+
 /* 患者历史：该患者既往就诊（含诊断摘要） */
 function patient_history(int $patient_id, int $exclude_vid = 0): array {
     $st = db()->prepare('SELECT v.id, v.status, v.registered_at, v.finished_at, v.reg_fee, r.diagnosis
@@ -1139,23 +1248,37 @@ case 'save_opd': {
     $aux = $_POST['auxiliary_exam'] ?? '[]';
     $trt = $_POST['treatments'] ?? '[]';
     foreach ([$aux, $trt] as $raw) { json_decode($raw); if (json_last_error() !== JSON_ERROR_NONE) fail('JSON 格式错误'); }
+    /* 费用分类累计：中药按「每克价×克数×剂数」、西药/输液按「单价×数量」、检查治疗按「单价×次数」
+       分类写回 visits.herb_fee/drug_fee/treat_fee，使收费明细与库内口径一致 */
+    $fee = ['herb' => 0.0, 'drug' => 0.0, 'treat' => 0.0];
     $total = 0.0;
     if (!empty($_POST['rx_items'])) {
         $rx = json_decode($_POST['rx_items'], true);
         if (!is_array($rx)) fail('处方 JSON 格式错误');
         foreach ($rx as $it) {
             if (!isset($it['name'])) fail('处方条目缺药名');
-            $total += (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
+            $line = (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
+            if (($it['type'] ?? 'western') === 'chinese') {
+                $line *= max(1, (int)($it['doses'] ?? 1));
+                $fee['herb'] += $line;
+            } else {
+                $fee['drug'] += $line;
+            }
+            $total += $line;
         }
     }
     /* 计费口径：总额 = 药品 + 辅助检查(单价×次数) + 治疗项目(单价×次数)；字段缺失/非法按 0 计 */
     $auxArr = json_decode($aux, true);
     $trtArr = json_decode($trt, true);
     foreach (is_array($auxArr) ? $auxArr : [] as $a) {
-        $total += (float)($a['price'] ?? 0) * (float)($a['times'] ?? 1);
+        $line = (float)($a['price'] ?? 0) * (float)($a['times'] ?? 1);
+        $total += $line;
+        $fee['treat'] += $line;
     }
     foreach (is_array($trtArr) ? $trtArr : [] as $t) {
-        $total += (float)($t['price'] ?? 0) * (float)($t['times'] ?? 1);
+        $line = (float)($t['price'] ?? 0) * (float)($t['times'] ?? 1);
+        $total += $line;
+        $fee['treat'] += $line;
     }
     /* 中医四诊勾选（JSON，可选；非法 JSON 存 NULL 不阻断保存） */
     $tcmRaw = trim($_POST['tcm_checklist'] ?? '');
@@ -1185,17 +1308,22 @@ case 'save_opd': {
                 unset($it);
             }
             $t_total = 0.0;
-            foreach ($items as $it) $t_total += (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
+            foreach ($items as $it) {
+                $line = (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
+                if ($t === 'chinese') $line *= max(1, (int)($doses ?: 1));
+                $t_total += $line;
+            }
             $pdo->prepare('INSERT INTO prescriptions (visit_id, type, items, doses, total) VALUES (?,?,?,?,?)')
                 ->execute([$vid, $t, json_encode($items, JSON_UNESCAPED_UNICODE), $doses, $t_total]);
         }
     }
-    /* 费用合计写回就诊记录：口径与历史导入一致（挂号费 + 药品/检查/治疗），
+    /* 费用合计写回就诊记录：口径与历史导入一致（挂号费 + 药品/检查/治疗），并分类写回三列，
        否则实时接诊的 visits.total_fee 恒为 0，工作汇总/数据分析的收入统计对实时接诊全部失效 */
     $regFee = (float)($pdo->query('SELECT reg_fee FROM visits WHERE id=' . (int)$vid)->fetchColumn() ?: 0);
-    $pdo->prepare('UPDATE visits SET total_fee = ? WHERE id = ?')->execute([round($regFee + $total, 2), $vid]);
+    $pdo->prepare('UPDATE visits SET total_fee = ?, herb_fee = ?, drug_fee = ?, treat_fee = ? WHERE id = ?')
+        ->execute([round($regFee + $total, 2), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
-    ok(['visit_id' => $vid, 'total' => round($total, 2)]);
+    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)]]);
 }
 
 /* 读取接诊数据：患者 + 病历 + 处方 + 历史就诊 */
@@ -1873,6 +2001,200 @@ case 'finish_visit': {
         WHERE a.phone = p.phone AND a.visit_date = CURDATE() AND a.status IN ('pending','called','in_visit')")
         ->execute([$vid]);
     ok(['visit_id' => $vid, 'status' => 'done']);
+}
+
+/* ============ 收费结算：预览 / 建单 / 收款 / 退费 / 作废 / 查询 / 日结 ============ */
+/* 收费预览：按就诊当前处方、检查、治疗生成应收明细（不落库，供收费台展示） */
+case 'charge_preview': {
+    $vid = (int)($_POST['visit_id'] ?? $_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $b = charge_build_items($vid);
+    $st = $pdo->prepare('SELECT id, order_no, status, total, paid, change_amt, pay_method, paid_at, refund_at, refund_reason FROM charge_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1');
+    $st->execute([$vid]);
+    $order = $st->fetch() ?: null;
+    $st = $pdo->prepare('SELECT p.name, p.gender, p.age, p.phone, p.archive_no, v.registered_at, v.status AS visit_status, v.pay_status
+                         FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+    $st->execute([$vid]);
+    ok(['visit_id' => $vid, 'patient' => $st->fetch() ?: [], 'items' => $b['items'], 'total' => $b['total'], 'order' => $order]);
+}
+
+/* 建待收费单：同一就诊存在待收费单则按当前处方重算覆盖（幂等），已收款则拒绝 */
+case 'charge_create': {
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    check_visit($vid);
+    $pdo->beginTransaction();
+    $abort = function (string $m, int $code = 400) use ($pdo) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        fail($m, $code);
+    };
+    $st = $pdo->prepare('SELECT * FROM charge_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE');
+    $st->execute([$vid]);
+    $o = $st->fetch();
+    if ($o && $o['status'] === 'paid') $abort('该就诊已收款（单号 ' . $o['order_no'] . '），如需改动请先退费');
+    $b = charge_build_items($vid);
+    if (!$b['items']) $abort('该就诊没有可收费项目（无挂号费、无处方、无检查治疗）');
+    $ins = $pdo->prepare('INSERT INTO charge_items (order_id, kind, ref_id, name, spec, qty, unit_price, amount) VALUES (?,?,?,?,?,?,?,?)');
+    if ($o && $o['status'] === 'pending') {
+        $pdo->prepare('DELETE FROM charge_items WHERE order_id=?')->execute([$o['id']]);
+        $pdo->prepare('UPDATE charge_orders SET total=? WHERE id=?')->execute([$b['total'], $o['id']]);
+        foreach ($b['items'] as $it) $ins->execute([$o['id'], $it['kind'], $it['ref_id'], $it['name'], $it['spec'], $it['qty'], $it['unit_price'], $it['amount']]);
+        $pdo->commit();
+        ok(['order_id' => (int)$o['id'], 'order_no' => $o['order_no'], 'total' => $b['total'], 'created' => false]);
+    }
+    $st = $pdo->prepare('SELECT patient_id FROM visits WHERE id=?');
+    $st->execute([$vid]);
+    $no = charge_order_no();
+    $pdo->prepare('INSERT INTO charge_orders (order_no, visit_id, patient_id, total, status, operator) VALUES (?,?,?,?,?,?)')
+        ->execute([$no, $vid, (int)$st->fetchColumn(), $b['total'], 'pending', charge_operator()]);
+    $oid = (int)$pdo->lastInsertId();
+    foreach ($b['items'] as $it) $ins->execute([$oid, $it['kind'], $it['ref_id'], $it['name'], $it['spec'], $it['qty'], $it['unit_price'], $it['amount']]);
+    $pdo->commit();
+    ok(['order_id' => $oid, 'order_no' => $no, 'total' => $b['total'], 'created' => true]);
+}
+
+/* 收款：行锁防重复收款，实收不足直接拒绝，找零服务端计算 */
+case 'charge_pay': {
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $method = (string)($_POST['pay_method'] ?? '');
+    $paidIn = round((float)($_POST['paid'] ?? 0), 2);
+    $allowed = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    if (!isset($allowed[$method])) fail('支付方式非法');
+    $pdo->beginTransaction();
+    $abort = function (string $m, int $code = 400) use ($pdo) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        fail($m, $code);
+    };
+    $st = $pdo->prepare('SELECT * FROM charge_orders WHERE id=? FOR UPDATE');
+    $st->execute([$oid]);
+    $o = $st->fetch();
+    if (!$o) $abort('收费单不存在', 404);
+    if ($o['status'] !== 'pending') $abort('单据当前状态为「' . $o['status'] . '」，不能收款');
+    $total = round((float)$o['total'], 2);
+    if ($total <= 0) $abort('应收金额为 0，无需收款');
+    if ($paidIn < $total) $abort('实收 ' . $paidIn . ' 少于应收 ' . $total);
+    $change = round($paidIn - $total, 2);
+    $pdo->prepare('UPDATE charge_orders SET status=?, paid=?, change_amt=?, pay_method=?, operator=?, paid_at=NOW() WHERE id=?')
+        ->execute(['paid', $paidIn, $change, $method, charge_operator(), $oid]);
+    $pdo->prepare("UPDATE visits SET pay_status='paid' WHERE id=?")->execute([(int)$o['visit_id']]);
+    $pdo->commit();
+    ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'total' => $total, 'paid' => $paidIn,
+        'change' => $change, 'pay_method' => $method, 'pay_method_cn' => $allowed[$method], 'paid_at' => date('Y-m-d H:i:s')]);
+}
+
+/* 退费：仅整单全额退（不做部分退），须已收款 */
+case 'charge_refund': {
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    $pdo->beginTransaction();
+    $abort = function (string $m, int $code = 400) use ($pdo) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        fail($m, $code);
+    };
+    $st = $pdo->prepare('SELECT * FROM charge_orders WHERE id=? FOR UPDATE');
+    $st->execute([$oid]);
+    $o = $st->fetch();
+    if (!$o) $abort('收费单不存在', 404);
+    if ($o['status'] !== 'paid') $abort('仅已收款单据可退费，当前状态「' . $o['status'] . '」');
+    $pdo->prepare("UPDATE charge_orders SET status='refunded', refund_at=NOW(), refund_reason=? WHERE id=?")
+        ->execute([mb_substr($reason, 0, 200), $oid]);
+    $pdo->prepare("UPDATE visits SET pay_status='refunded' WHERE id=?")->execute([(int)$o['visit_id']]);
+    $pdo->commit();
+    ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'refund_amount' => round((float)$o['total'], 2), 'reason' => $reason]);
+}
+
+/* 作废：仅未收款单可作废，作废后该就诊可重新建单 */
+case 'charge_void': {
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $st = $pdo->prepare('SELECT * FROM charge_orders WHERE id=?');
+    $st->execute([$oid]);
+    $o = $st->fetch();
+    if (!$o) fail('收费单不存在', 404);
+    if ($o['status'] !== 'pending') fail('仅待收费单据可作废，当前「' . $o['status'] . '」');
+    $pdo->prepare("UPDATE charge_orders SET status='void' WHERE id=?")->execute([$oid]);
+    ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'status' => 'void']);
+}
+
+/* 收费单详情（含明细） */
+case 'charge_get': {
+    $oid = (int)($_GET['order_id'] ?? $_POST['order_id'] ?? 0);
+    $st = $pdo->prepare('SELECT o.*, p.name, p.gender, p.age, p.phone, p.archive_no, v.registered_at, v.finished_at
+        FROM charge_orders o JOIN patients p ON p.id=o.patient_id LEFT JOIN visits v ON v.id=o.visit_id WHERE o.id=?');
+    $st->execute([$oid]);
+    $o = $st->fetch();
+    if (!$o) fail('收费单不存在', 404);
+    $st = $pdo->prepare('SELECT * FROM charge_items WHERE order_id=? ORDER BY id');
+    $st->execute([$oid]);
+    ok(['order' => $o, 'items' => $st->fetchAll()]);
+}
+
+/* 收费队列：某日已接诊（就诊中/已完诊）的就诊，带收费状态与应收金额，供收费台左栏 */
+case 'charge_queue': {
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $st = $pdo->prepare("SELECT v.id, v.status, v.pay_status, v.reg_fee, v.total_fee, v.registered_at, v.finished_at,
+            p.name, p.gender, p.age, p.phone, p.archive_no,
+            (SELECT o.id FROM charge_orders o WHERE o.visit_id=v.id ORDER BY o.id DESC LIMIT 1) last_order_id,
+            (SELECT o.status FROM charge_orders o WHERE o.visit_id=v.id ORDER BY o.id DESC LIMIT 1) last_order_status
+        FROM visits v JOIN patients p ON p.id=v.patient_id
+        WHERE DATE(v.registered_at)=? AND v.status IN ('in_visit','done')
+        ORDER BY v.id DESC LIMIT 200");
+    $st->execute([$date]);
+    $rows = $st->fetchAll();
+    $cnt = ['unpaid' => 0, 'paid' => 0, 'refunded' => 0];
+    $amt = ['unpaid' => 0.0, 'paid' => 0.0, 'refunded' => 0.0];
+    foreach ($rows as $r) {
+        $k = $r['pay_status'] ?: 'unpaid';
+        $cnt[$k]++;
+        $amt[$k] += (float)$r['total_fee'];
+    }
+    ok(['date' => $date, 'rows' => $rows, 'cnt' => $cnt,
+        'amt' => ['unpaid' => round($amt['unpaid'], 2), 'paid' => round($amt['paid'], 2), 'refunded' => round($amt['refunded'], 2)]]);
+}
+
+/* 收费单列表：按建单日 + 状态 + 关键词 */
+case 'charge_list': {
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $status = (string)($_GET['status'] ?? '');
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $limit = min(200, max(1, (int)($_GET['limit'] ?? 100)));
+    $w = 'DATE(o.created_at)=?';
+    $args = [$date];
+    if ($status !== '' && in_array($status, ['pending', 'paid', 'refunded', 'void'], true)) { $w .= ' AND o.status=?'; $args[] = $status; }
+    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR o.order_no LIKE ?)'; $like = '%' . $kw . '%'; array_push($args, $like, $like, $like); }
+    $sql = "SELECT o.id, o.order_no, o.visit_id, o.patient_id, o.total, o.status, o.pay_method, o.paid_at, o.created_at,
+                   p.name, p.gender, p.age, p.phone
+            FROM charge_orders o JOIN patients p ON p.id=o.patient_id WHERE $w ORDER BY o.id DESC LIMIT $limit";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    $rows = $st->fetchAll();
+    $sum = ['pending' => 0.0, 'paid' => 0.0, 'refunded' => 0.0, 'void' => 0.0];
+    foreach ($rows as $r) $sum[$r['status']] = round($sum[$r['status']] + (float)$r['total'], 2);
+    ok(['date' => $date, 'rows' => $rows, 'sum' => $sum]);
+}
+
+/* 日结汇总（不关账，只看数） */
+case 'cashier_day': {
+    $day = trim((string)($_GET['date'] ?? $_POST['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) fail('日期格式错误');
+    $s = cashier_summary($day);
+    $st = $pdo->prepare('SELECT * FROM cashier_days WHERE day=?');
+    $st->execute([$day]);
+    ok($s + ['date' => $day, 'closed' => $st->fetch() ?: null]);
+}
+
+/* 关账：写入日结台账，重复关账覆盖当日数字（补收款后可重关），closed_at 每次刷新 */
+case 'cashier_close': {
+    $day = trim((string)($_POST['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) fail('日期格式错误');
+    $s = cashier_summary($day);
+    $pdo->prepare('INSERT INTO cashier_days (day, orders_cnt, amount, refund_cnt, refund_amount, by_method, operator, closed_at)
+        VALUES (?,?,?,?,?,?,?,NOW())
+        ON DUPLICATE KEY UPDATE orders_cnt=VALUES(orders_cnt), amount=VALUES(amount), refund_cnt=VALUES(refund_cnt),
+        refund_amount=VALUES(refund_amount), by_method=VALUES(by_method), operator=VALUES(operator), closed_at=NOW()')
+        ->execute([$day, $s['orders_cnt'], $s['amount'], $s['refund_cnt'], $s['refund_amount'],
+                   json_encode($s['by_method'], JSON_UNESCAPED_UNICODE), charge_operator()]);
+    ok($s + ['date' => $day, 'closed_at' => date('Y-m-d H:i:s')]);
 }
 
 /* 修改接诊挂号费 */
