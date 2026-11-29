@@ -167,6 +167,34 @@ details.tcm .body { padding:4px 10px 10px; }
 .chip.on { background:var(--primary); border-color:var(--primary); color:#fff; }
 .chip.sym { border-color:#bcd9c8; background:#eefaf4; color:var(--green); cursor:pointer; }
 
+/* ===== 牙科牙位图（FDI） ===== */
+.drow { display:flex; align-items:flex-start; gap:4px; margin:6px 0; }
+.drowlab { font-size:11px; color:#99a1ad; width:28px; flex:none; padding-top:8px; }
+.dquad { flex:1; min-width:0; }
+.teeth { display:grid; grid-template-columns:repeat(8,1fr); gap:3px; }
+.tooth { display:flex; flex-direction:column; align-items:center; justify-content:center; height:30px; font-size:10px; line-height:1.1;
+  border:1px solid #d3dce6; border-radius:3px; background:#fff; color:#555; cursor:pointer; user-select:none; }
+.tooth::after { content:""; font-size:9px; line-height:1; margin-top:1px; }
+.tooth:hover { border-color:var(--primary); }
+.tooth.sel { outline:2px solid var(--primary); outline-offset:1px; }
+.tooth[data-st] { color:#fff; border-color:transparent; }
+.tooth[data-st="caries"] { background:#e5484d; } .tooth[data-st="caries"]::after { content:"龋"; }
+.tooth[data-st="missing"] { background:#99a1ad; } .tooth[data-st="missing"]::after { content:"缺"; }
+.tooth[data-st="filled"] { background:#2563eb; } .tooth[data-st="filled"]::after { content:"充"; }
+.tooth[data-st="crown"] { background:#7c3aed; } .tooth[data-st="crown"]::after { content:"冠"; }
+.tooth[data-st="rct"] { background:#d48806; } .tooth[data-st="rct"]::after { content:"根"; }
+.tooth[data-st="extracted"] { background:#66707a; } .tooth[data-st="extracted"]::after { content:"拔"; }
+.tooth[data-st="mobile"] { background:#eab308; } .tooth[data-st="mobile"]::after { content:"松"; }
+.tooth[data-st="impacted"] { background:#92400e; } .tooth[data-st="impacted"]::after { content:"阻"; }
+.dsep { width:7px; flex:none; align-self:stretch; background:linear-gradient(#d3dce6,#d3dce6) center/1px 100% no-repeat; }
+.dqlab { display:block; text-align:center; font-size:10px; color:#bbb; margin-top:2px; }
+.dtools { margin-top:10px; padding:8px; background:#f8fafb; border:1px solid #e8eef3; border-radius:4px; font-size:12px; color:#66707a; }
+.dtools .dtbtn { display:inline-block; padding:3px 9px; border-radius:3px; border:1px solid #d3dce6; background:#fff; cursor:pointer; margin:2px; font-size:12px; color:#555; }
+.dtools .dtbtn:hover { border-color:var(--primary); color:var(--primary); }
+.dtools .dtbtn.on { background:var(--primary); border-color:var(--primary); color:#fff; }
+.dlegend { font-size:11px; color:#99a1ad; margin-top:6px; }
+.dlegend i { font-style:normal; padding:1px 5px; border-radius:2px; color:#fff; margin:0 2px 0 8px; }
+
 /* ===== 处方区 ===== */
 .rx-actions { display:flex; gap:8px; align-items:center; margin:12px 0 8px; flex-wrap:wrap; }
 .rx-actions .addsheet { background:#fff; border:1px solid #d9d9d9; border-radius:4px; padding:5px 12px; font-size:13px; cursor:pointer; color:#333; }
@@ -509,6 +537,40 @@ table.rx .rowdel:hover { color:var(--danger); }
     </div>
   </details>
 
+  <!-- 牙科牙位图（FDI 编号，恒牙 32 颗；乳牙 51-85 暂未收录） -->
+  <details class="tcm" id="dentalPanel">
+    <summary>🦷 牙科牙位图（FDI 编号）<span id="dentalCount" class="hint"></span></summary>
+    <div class="body">
+      <?php
+      /* 牙位按 FDI 编号排列；图面视角为「面对患者」，故患者右侧在图的左侧 */
+      $DENTAL_QUADS = [
+        ['label' => '右上', 'row' => 'up',   'pos' => [18, 17, 16, 15, 14, 13, 12, 11]],
+        ['label' => '左上', 'row' => 'up',   'pos' => [21, 22, 23, 24, 25, 26, 27, 28]],
+        ['label' => '右下', 'row' => 'down', 'pos' => [48, 47, 46, 45, 44, 43, 42, 41]],
+        ['label' => '左下', 'row' => 'down', 'pos' => [31, 32, 33, 34, 35, 36, 37, 38]],
+      ];
+      $byRow = ['up' => [], 'down' => []];
+      foreach ($DENTAL_QUADS as $q) $byRow[$q['row']][] = $q;
+      foreach (['up' => '上颌', 'down' => '下颌'] as $rowKey => $rowName) {
+        echo '<div class="drow"><span class="drowlab">' . $rowName . '</span>';
+        foreach ($byRow[$rowKey] as $qi => $q) {
+          if ($qi > 0) echo '<span class="dsep"></span>';
+          echo '<div class="dquad"><div class="teeth">';
+          foreach ($q['pos'] as $p) echo '<span class="tooth" data-pos="' . $p . '" onclick="dentalPick(this)">' . $p . '</span>';
+          echo '</div><span class="dqlab">' . $q['label'] . '</span></div>';
+        }
+        echo '</div>';
+      }
+      ?>
+      <div id="dentalTools" class="dtools"></div>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn primary sm" onclick="dentalInsert()">📋 同步到现病史</button>
+        <button class="btn gray sm" onclick="dentalClearAll()">清空牙位</button>
+        <span class="hint">点牙位后选状态；保存时随病历写入，历史就诊可回读</span>
+      </div>
+    </div>
+  </details>
+
   <div class="rx-actions" id="rxTabs">
     <button class="addsheet" data-t="western">＋ 西药处方</button>
     <button class="addsheet" data-t="infusion">＋ 输液处方</button>
@@ -777,6 +839,72 @@ function tcmRestore(json) {
   try { const j = typeof json === 'string' ? JSON.parse(json) : json; if (j && j.selected) _tcm = j.selected; } catch (e) {}
   document.querySelectorAll('#tcmPanel .chip').forEach(el => el.classList.toggle('on', !!_tcm[el.dataset.k]));
   tcmCount();
+}
+
+/* ---------- 牙科牙位图（FDI 编号） ---------- */
+let _dental = {}; /* pos → status */
+let _dSel = null; /* 当前选中牙位 */
+const DENTAL_ST = [
+  ['caries', '龋齿'], ['missing', '缺失'], ['filled', '充填'], ['crown', '冠修复'],
+  ['rct', '根管'], ['extracted', '拔除'], ['mobile', '松动'], ['impacted', '阻生'],
+];
+function dentalPick(el) {
+  const pos = el.dataset.pos;
+  _dSel = (_dSel === pos) ? null : pos;
+  dentalRender();
+}
+function dentalSet(st) {
+  if (!_dSel) return;
+  if (st === null) delete _dental[_dSel]; else _dental[_dSel] = st;
+  dentalRender();
+}
+function dentalRender() {
+  document.querySelectorAll('#dentalPanel .tooth').forEach(el => {
+    const p = el.dataset.pos;
+    const st = _dental[p];
+    el.classList.toggle('sel', _dSel === p);
+    if (st) el.setAttribute('data-st', st); else el.removeAttribute('data-st');
+  });
+  const cnt = Object.keys(_dental).length;
+  $('dentalCount').textContent = cnt ? '（已标记 ' + cnt + ' 颗）' : '';
+  const tools = $('dentalTools');
+  if (!tools) return;
+  if (!_dSel) { tools.innerHTML = '<span class="hint">点击上方牙位后可选择状态</span>'; return; }
+  tools.innerHTML = '<b>牙位 ' + _dSel + '</b>　' + DENTAL_ST.map(([k, n]) =>
+    '<span class="dtbtn' + (_dental[_dSel] === k ? ' on' : '') + '" onclick="dentalSet(\'' + k + '\')">' + n + '</span>').join('')
+    + '<span class="dtbtn" onclick="dentalSet(null)">清除</span>';
+}
+function dentalClearAll() { _dental = {}; _dSel = null; dentalRender(); }
+function dentalText() {
+  const LAB = Object.fromEntries(DENTAL_ST);
+  const keys = Object.keys(_dental).sort((a, b) => a - b);
+  return keys.length ? keys.map(p => '牙位 ' + p + ' ' + (LAB[_dental[p]] || _dental[p])).join('；') : '';
+}
+const DENTAL_MARK = '【牙位】';
+function dentalInsert() {
+  if (!Object.keys(_dental).length) return alert('请先标记牙位');
+  dentalReplaceBlock();
+}
+/* 牙位摘要块：替换式写入现病史（幂等，多次保存/点击不重复） */
+function dentalReplaceBlock() {
+  const t = dentalText(); if (!t) return;
+  const el = $('f_pi');
+  let v = el.value.replace(/\s*$/, '');
+  const start = v.indexOf(DENTAL_MARK);
+  if (start >= 0) {
+    let end = v.length;
+    const m = v.slice(start + DENTAL_MARK.length).match(/\n【/);
+    if (m) end = start + DENTAL_MARK.length + m.index + 1;
+    v = (v.slice(0, start) + v.slice(end)).replace(/\s+$/, '');
+  }
+  el.value = (v ? v + '\n' : '') + DENTAL_MARK + '\n' + t;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function dentalCollect() { return Object.keys(_dental).length ? { teeth: _dental } : null; }
+function dentalRestore(json) {
+  _dental = {}; _dSel = null;
+  try { const j = typeof json === 'string' ? JSON.parse(json) : json; if (j && j.teeth) _dental = j.teeth; } catch (e) {}
+  dentalRender();
 }
 
 /* ---------- 队列 ---------- */
@@ -1173,6 +1301,7 @@ async function openVisit(vid) {
   $('f_dx').value = rec.diagnosis || ''; $('f_notes').value = rec.notes || '';
   window._aux = JSON.parse(rec.auxiliary_exam || '[]'); window._trt = JSON.parse(rec.treatments || '[]');
   tcmRestore(rec.tcm_checklist || null);
+  dentalRestore(rec.dental_chart || null);
   renderAux(); renderTrt(); renderRx();
   $('aiResult').innerHTML = '<p class="hint">未运行。点击上方按钮生成鉴别诊断。</p>';
   window._aiData = {}; window._aiHtml = {}; window._aiAdopted = {}; window._aiVisit = null;
@@ -1220,6 +1349,7 @@ function opdForm() {
   fd.append('inspection', JSON.stringify(ins));
   fd.append('rx_items', JSON.stringify(collectRx()));
   const tcm = tcmCollect(); if (tcm) fd.append('tcm_checklist', JSON.stringify(tcm));
+  const den = dentalCollect(); if (den) fd.append('dental_chart', JSON.stringify(den));
   return fd;
 }
 async function saveOpd() {
@@ -2279,6 +2409,7 @@ function appendField(id, text, peSpecial) {
 /* ---------- 初始化（defer 脚本在 DOMContentLoaded 前执行，需等其就绪） ---------- */
 function _initAll() {
   tcmCount();
+  dentalRender();
   speechInit();
   recorderInit();
   if (window.matchMedia('(max-width: 768px)').matches) document.querySelector('.mview').style.display = 'flex';

@@ -253,7 +253,7 @@ function audit_write(string $action, string $targetType, string $targetId, array
 /* 病历/处方的当前快照（用于留痕前后值对比） */
 function opd_snapshot(int $vid): array {
     global $pdo;
-    $st = $pdo->prepare('SELECT chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, notes, inspection, tcm_checklist FROM opd_records WHERE visit_id=?');
+    $st = $pdo->prepare('SELECT chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, notes, inspection, tcm_checklist, dental_chart FROM opd_records WHERE visit_id=?');
     $st->execute([$vid]);
     $rec = $st->fetch() ?: [];
     $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
@@ -2246,17 +2246,32 @@ case 'save_opd': {
     $tcmRaw = trim($_POST['tcm_checklist'] ?? '');
     $tcm = null;
     if ($tcmRaw !== '') { $tcmDec = json_decode($tcmRaw, true); if (is_array($tcmDec)) $tcm = json_encode($tcmDec, JSON_UNESCAPED_UNICODE); }
+    /* 牙科牙位图（JSON，可选；只接受 FDI 编号键与已知状态值，脏数据整条丢弃而非写坏） */
+    $dentalRaw = trim($_POST['dental_chart'] ?? '');
+    $dental = null;
+    if ($dentalRaw !== '') {
+        $denDec = json_decode($dentalRaw, true);
+        if (is_array($denDec)) {
+            $VALID_DENTAL = ['caries', 'missing', 'filled', 'crown', 'rct', 'extracted', 'mobile', 'impacted'];
+            $clean = [];
+            foreach ((array)($denDec['teeth'] ?? []) as $pos => $st) {
+                $pos = (string)$pos;
+                if (preg_match('/^[1-4][1-8]$/', $pos) && in_array((string)$st, $VALID_DENTAL, true)) $clean[$pos] = (string)$st;
+            }
+            $dental = $clean ? json_encode(['teeth' => $clean], JSON_UNESCAPED_UNICODE) : null;
+        }
+    }
     /* 望诊（脸色/舌质/舌苔） */
     $insDec = json_decode($_POST['inspection'] ?? '', true);
     $ins = is_array($insDec) ? json_encode($insDec, JSON_UNESCAPED_UNICODE) : null;
-    $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection, dental_chart)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE chief_complaint=VALUES(chief_complaint), present_illness=VALUES(present_illness),
         allergy_history=VALUES(allergy_history), physical_exam=VALUES(physical_exam), diagnosis=VALUES(diagnosis),
-        auxiliary_exam=VALUES(auxiliary_exam), treatments=VALUES(treatments), notes=VALUES(notes), tcm_checklist=VALUES(tcm_checklist), inspection=VALUES(inspection)')
+        auxiliary_exam=VALUES(auxiliary_exam), treatments=VALUES(treatments), notes=VALUES(notes), tcm_checklist=VALUES(tcm_checklist), inspection=VALUES(inspection), dental_chart=VALUES(dental_chart)')
         ->execute([$vid, trim($_POST['chief_complaint'] ?? ''), trim($_POST['present_illness'] ?? ''),
                    trim($_POST['allergy_history'] ?? ''), trim($_POST['physical_exam'] ?? ''),
-                   trim($_POST['diagnosis'] ?? ''), $aux, $trt, trim($_POST['notes'] ?? ''), $tcm, $ins]);
+                   trim($_POST['diagnosis'] ?? ''), $aux, $trt, trim($_POST['notes'] ?? ''), $tcm, $ins, $dental]);
     if (!empty($_POST['rx_items'])) {
         $pdo->prepare('DELETE FROM prescriptions WHERE visit_id=?')->execute([$vid]);
         foreach (['western', 'chinese', 'infusion'] as $i => $t) {
@@ -2719,7 +2734,7 @@ case 'patient_profile': {
     $st->execute([$pid]); $diag = $st->fetchAll();
 
     $st = $pdo->prepare("SELECT v.id, v.registered_at, v.visit_type, v.status, v.reg_fee, v.herb_fee, v.treat_fee, v.drug_fee,
-        v.total_fee, v.source, r.diagnosis, r.chief_complaint, r.present_illness, r.tcm_checklist
+        v.total_fee, v.source, r.diagnosis, r.chief_complaint, r.present_illness, r.tcm_checklist, r.dental_chart
         FROM visits v LEFT JOIN opd_records r ON r.visit_id=v.id
         WHERE v.patient_id=? ORDER BY v.registered_at DESC, v.id DESC LIMIT 100");
     $st->execute([$pid]); $visits = $st->fetchAll();
@@ -2769,7 +2784,7 @@ case 'patient_visit_detail': {
         FROM visits v WHERE v.id=?"); $st->execute([$vid]);
     $v = $st->fetch(); if (!$v) fail('就诊记录不存在', 404);
     $st = $pdo->prepare("SELECT chief_complaint, present_illness, allergy_history, physical_exam, inspection,
-        diagnosis, auxiliary_exam, treatments, notes, tcm_checklist FROM opd_records WHERE visit_id=?");
+        diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, dental_chart FROM opd_records WHERE visit_id=?");
     $st->execute([$vid]); $r = $st->fetch(); if (!$r) { $r = new stdClass(); }
     $st = $pdo->prepare("SELECT id, type, items, doses, total, created_at FROM prescriptions WHERE visit_id=? ORDER BY id");
     $st->execute([$vid]); $rx = $st->fetchAll();
