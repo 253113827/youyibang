@@ -624,6 +624,71 @@ function family_inv(string $rel): string {
     return $m[$rel] ?? '其他';
 }
 
+/* ==================== 打印中心（阶段二第 6 项） ====================
+ * 单据口径：所有单据金额一律按库内数据重算（处方 price×qty×剂数、收费单实收），
+ * 不信任前端传值，保证打印出来的数与收费/发药台账一致。
+ * 版式：A4 用于病历/发药单，A5 用于收费收据，小票尺寸用于药袋标签与挂号条；
+ * 每种单据自带 window.print 按钮，@media print 下隐藏，可直接另存 PDF。
+ */
+function print_shell(string $title, string $body, string $pageCss = ''): string {
+    return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>' . $title . '</title>
+<style>
+@page { ' . ($pageCss ?: 'size: A4; margin: 16mm 14mm;') . ' }
+body { font: 11pt/1.6 "Songti SC","SimSun",serif; color:#111; margin:0 auto; }
+h1 { text-align:center; font-size:16pt; letter-spacing:4px; margin:0 0 2px; }
+.sub { text-align:center; font-size:8.5pt; color:#555; border-bottom:1px solid #333; padding-bottom:6px; margin-bottom:10px; }
+h2 { font-size:11pt; margin:12px 0 6px; border-left:3px solid #333; padding-left:6px; }
+table { width:100%; border-collapse:collapse; margin:4px 0; }
+th,td { border:1px solid #666; padding:3px 6px; font-size:9.5pt; text-align:left; }
+th { background:#f2f2f2; }
+.kv { display:flex; flex-wrap:wrap; gap:4px 18px; font-size:10pt; }
+.kv span { min-width:46%; }
+.tot { text-align:right; font-size:11pt; font-weight:bold; margin-top:6px; }
+.foot { margin-top:14px; border-top:1px dashed #999; padding-top:6px; font-size:8pt; color:#666; }
+.noprint { text-align:center; margin:8px 0; }
+@media print { .noprint { display:none; } }
+.lab { border:1px dashed #333; padding:8px; margin-bottom:8px; page-break-inside:avoid; }
+.lab .nm { font-size:13pt; font-weight:bold; }
+.lab .li { font-size:9pt; line-height:1.5; }
+</style></head><body>
+<div class="noprint"><button onclick="window.print()">🖨 打印 / 另存为 PDF</button></div>
+' . $body . '
+</body></html>';
+}
+function print_esc(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+/* 取就诊与患者基础信息（打印各单据共用） */
+function print_visit_base(int $vid): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT v.id, v.reg_fee, v.registered_at, v.status, v.total_fee, v.pay_status, v.doctor_id, v.visit_type,
+        p.id pid, p.name, p.gender, p.age, p.phone, p.archive_no, p.allergy
+        FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+    $st->execute([$vid]);
+    $r = $st->fetch();
+    if (!$r) fail('就诊不存在', 404);
+    return $r;
+}
+/* 处方明细（打印发药单/标签共用）：返回 [{type,name,spec,usage,freq,qty,unit,price,doses,line}] */
+function print_rx_lines(int $vid): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([$vid]);
+    $out = [];
+    foreach ($st->fetchAll() as $r) {
+        $items = json_decode((string)$r['items'], true) ?: [];
+        $doses = (int)($r['doses'] ?? 0);
+        foreach ($items as $it) {
+            $qty = (float)($it['qty'] ?? 0);
+            $price = (float)($it['price'] ?? 0);
+            $line = $price * $qty * ($r['type'] === 'chinese' ? max(1, $doses) : 1);
+            $out[] = ['type' => (string)$r['type'], 'name' => (string)($it['name'] ?? ''), 'spec' => (string)($it['spec'] ?? ''),
+                'usage' => (string)($it['usage'] ?? ''), 'freq' => (string)($it['freq'] ?? ''),
+                'qty' => $qty, 'unit' => (string)($it['qty_unit'] ?? ''), 'price' => $price,
+                'doses' => $doses, 'note' => (string)($it['note'] ?? ''), 'line' => round($line, 2)];
+        }
+    }
+    return $out;
+}
+
 switch ($act) {
 
 /* ---------- 拉取增量（轮询同步） ---------- */
@@ -3617,6 +3682,134 @@ case 'set_reg_fee': {
 }
 
 /* 打印输出：病历 + 处方单（A4） */
+/* ---------- 打印中心：收费收据（A5） ---------- */
+case 'print_charge': {
+    $vid = (int)($_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $b = print_visit_base($vid);
+    $st = $pdo->prepare("SELECT id, total, paid, change_amt, pay_method, operator, paid_at, status FROM charge_orders
+        WHERE visit_id=? ORDER BY id DESC LIMIT 1");
+    $st->execute([$vid]);
+    $o = $st->fetch();
+    $lines = print_rx_lines($vid);
+    $sum = 0.0; $rows = '';
+    foreach ($lines as $i => $l) {
+        $sum += $l['line'];
+        $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . print_esc($l['name'] . ($l['spec'] !== '' ? '（' . $l['spec'] . '）' : '')) .
+            '</td><td>' . ($l['type'] === 'chinese' ? print_esc($l['qty'] . $l['unit'] . ' ×' . max(1, $l['doses']) . '剂') : print_esc($l['qty'] . ' ' . $l['unit'])) .
+            '</td><td style="text-align:right">' . number_format($l['line'], 2) . '</td></tr>';
+    }
+    /* 挂号费单独成行：收费口径与 charge_build_items 一致 */
+    $reg = (float)$b['reg_fee'];
+    if ($reg > 0) $rows = '<tr><td>0</td><td>挂号费</td><td>—</td><td style="text-align:right">' . number_format($reg, 2) . '</td></tr>' . $rows;
+    $total = $reg + $sum;
+    $paid = $o ? (float)$o['paid'] : 0;
+    $methodCn = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    $body = '<h1>收 款 收 据</h1>
+<div class="sub">有医帮 · 福伦堂国医馆 ｜ 就诊号 #' . (int)$vid . ' ｜ 开单时间 ' . print_esc(date('Y-m-d H:i')) . '</div>
+<div class="kv"><span>患者：' . print_esc($b['name']) . '</span><span>性别：' . print_esc($b['gender']) . '</span>
+<span>年龄：' . print_esc($b['age']) . '</span><span>病历号：' . print_esc($b['archive_no'] ?: '—') . '</span>
+<span>挂号时间：' . print_esc((string)$b['registered_at']) . '</span><span>就诊类型：' . print_esc($b['visit_type'] ?: '—') . '</span></div>
+<h2>收费明细</h2>
+<table><tr><th style="width:36px">#</th><th>项目</th><th>规格/数量</th><th style="width:90px">金额(元)</th></tr>' . ($rows ?: '<tr><td colspan="4">无收费项目</td></tr>') . '</table>
+<div class="tot">应收合计：¥' . number_format($total, 2) . ($o ? '　实收：¥' . number_format($paid, 2) . '　找零：¥' . number_format((float)$o['change_amt'], 2) : '') . '</div>
+<div class="kv" style="margin-top:8px"><span>支付方式：' . print_esc($o ? ($methodCn[$o['pay_method']] ?? $o['pay_method']) : '未收款') . '</span>
+<span>收款人：' . print_esc($o['operator'] ?? '—') . '</span><span>收款时间：' . print_esc($o['paid_at'] ?? '—') . '</span>
+<span>单据状态：' . print_esc($o['status'] ?? '—') . '</span></div>
+<div class="foot">本收据由有医帮门诊系统出具，金额以系统台账为准；退费须持本收据办理。 youyibang.com</div>';
+    header('Content-Type: text/html; charset=utf-8');
+    echo print_shell('收款收据 #' . $vid, $body, 'size: A5; margin: 10mm;');
+    exit;
+}
+
+/* ---------- 打印中心：发药单 / 用药指导 ---------- */
+case 'print_dispense': {
+    $vid = (int)($_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $b = print_visit_base($vid);
+    $lines = print_rx_lines($vid);
+    $rows = '';
+    foreach ($lines as $i => $l) {
+        $usage = $l['usage'] !== '' ? $l['usage'] : ($l['type'] === 'chinese' ? '水煎温服，日一剂分两次' : '遵医嘱');
+        $freq = $l['freq'] !== '' ? $l['freq'] : ($l['type'] === 'chinese' ? '每日 1 剂' : '');
+        $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . print_esc($l['name'] . ($l['spec'] !== '' ? '（' . $l['spec'] . '）' : '')) .
+            '</td><td>' . print_esc($l['type'] === 'chinese' ? ($l['qty'] . $l['unit'] . ' ×' . max(1, $l['doses']) . '剂') : ($l['qty'] . ' ' . $l['unit'])) .
+            '</td><td>' . print_esc($usage) . '</td><td>' . print_esc($freq) . '</td></tr>';
+    }
+    $rec = $pdo->prepare('SELECT notes, allergy_history FROM opd_records WHERE visit_id=?');
+    $rec->execute([$vid]);
+    $rr = $rec->fetch() ?: [];
+    $body = '<h1>发 药 单 · 用 药 指 导</h1>
+<div class="sub">有医帮 · 福伦堂国医馆 ｜ 就诊号 #' . (int)$vid . ' ｜ 打印时间 ' . print_esc(date('Y-m-d H:i')) . '</div>
+<div class="kv"><span>患者：' . print_esc($b['name']) . '</span><span>性别：' . print_esc($b['gender']) . '</span>
+<span>年龄：' . print_esc($b['age']) . '</span><span>电话：' . print_esc($b['phone'] ?: '—') . '</span></div>
+<h2>药品明细与用法</h2>
+<table><tr><th style="width:36px">#</th><th>药品</th><th>数量</th><th>用法</th><th>频次</th></tr>' . ($rows ?: '<tr><td colspan="5">无处方</td></tr>') . '</table>
+<h2>注意事项</h2>
+<p>' . print_esc($rr['notes'] ?? '（无特别医嘱）') . '</p>
+<p>过敏史：' . print_esc($rr['allergy_history'] ?? ($b['allergy'] ?: '未记录')) . '</p>
+<div class="foot">服药前请核对药名与用法；出现不适请及时联系医师。本单不含金额，金额以收款收据为准。 youyibang.com</div>';
+    header('Content-Type: text/html; charset=utf-8');
+    echo print_shell('发药单 #' . $vid, $body);
+    exit;
+}
+
+/* ---------- 打印中心：药袋标签（每袋一张，小票尺寸） ---------- */
+case 'print_label': {
+    $vid = (int)($_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $b = print_visit_base($vid);
+    $lines = print_rx_lines($vid);
+    $labs = '';
+    foreach ($lines as $l) {
+        $usage = $l['usage'] !== '' ? $l['usage'] : ($l['type'] === 'chinese' ? '水煎温服，日一剂分两次' : '遵医嘱');
+        $qty = $l['type'] === 'chinese' ? ($l['qty'] . $l['unit'] . ' ×' . max(1, $l['doses']) . '剂') : ($l['qty'] . ' ' . $l['unit']);
+        $labs .= '<div class="lab"><div class="nm">' . print_esc($l['name']) . '</div>
+<div class="li">患者：' . print_esc($b['name']) . '　' . print_esc($b['gender']) . ' ' . print_esc($b['age']) . '　' . print_esc(date('Y-m-d')) . '</div>
+<div class="li">数量：' . print_esc($qty) . '</div>
+<div class="li">用法：' . print_esc($usage) . '</div>
+<div class="li">频次：' . print_esc($l['freq'] !== '' ? $l['freq'] : '遵医嘱') . '</div>
+<div class="li">就诊号 #' . (int)$vid . '　有医帮</div></div>';
+    }
+    header('Content-Type: text/html; charset=utf-8');
+    echo print_shell('药袋标签 #' . $vid, ($labs ?: '<p>无处方，无标签</p>'), 'size: 90mm 50mm; margin: 4mm;');
+    exit;
+}
+
+/* ---------- 打印中心：挂号条 / 排队号小票 ---------- */
+case 'print_reg': {
+    $vid = (int)($_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $b = print_visit_base($vid);
+    /* 号位取该患者当日预约号（没有预约则用就诊号占位，避免打空白号） */
+    $st = $pdo->prepare("SELECT queue_no, time_period, doctor, status FROM appointments
+        WHERE name=? AND visit_date=DATE(?) ORDER BY id DESC LIMIT 1");
+    $st->execute([$b['name'], $b['registered_at']]);
+    $a = $st->fetch() ?: [];
+    $no = $a ? (int)$a['queue_no'] : (int)$vid;
+    $body = '<h1 style="font-size:20pt">' . $no . ' 号</h1>
+<div class="sub">' . print_esc($b['name']) . '　' . print_esc($b['gender']) . ' ' . print_esc($b['age']) . '</div>
+<div class="kv"><span>科室：中医科</span><span>医生：' . print_esc($a['doctor'] ?? '门诊') . '</span>
+<span>时段：' . print_esc($a['time_period'] ?? '—') . '</span><span>挂号时间：' . print_esc((string)$b['registered_at']) . '</span></div>
+<p style="font-size:9pt;margin-top:8px">请留意屏显叫号，听到播报后到诊室就诊；过号请到前台重新排队。</p>
+<div class="foot">有医帮 · 福伦堂国医馆　就诊号 #' . (int)$vid . '</div>';
+    header('Content-Type: text/html; charset=utf-8');
+    echo print_shell('挂号条 #' . $vid, $body, 'size: 80mm 60mm; margin: 4mm;');
+    exit;
+}
+
+/* ---------- 打印中心：当日可打印清单（批量打印入口） ---------- */
+case 'print_batch_list': {
+    $d = trim((string)($_GET['date'] ?? ''));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) $d = (string)$pdo->query('SELECT CURDATE()')->fetchColumn();
+    $st = $pdo->prepare("SELECT v.id, v.status, v.total_fee, v.registered_at, p.name, p.gender, p.age,
+        (SELECT COUNT(*) FROM prescriptions x WHERE x.visit_id=v.id) rx_cnt
+        FROM visits v JOIN patients p ON p.id=v.patient_id
+        WHERE DATE(v.registered_at)=? AND p.is_deleted=0 ORDER BY v.id");
+    $st->execute([$d]);
+    ok(['date' => $d, 'rows' => $st->fetchAll()]);
+}
+
 case 'print_opd': {
     $vid = (int)($_GET['visit_id'] ?? 0);
     check_visit($vid);
