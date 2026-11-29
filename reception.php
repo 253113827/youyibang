@@ -267,14 +267,31 @@ table.rx .rowdel:hover { color:var(--danger); }
 .pnl table { width:100%; border-collapse:collapse; }
 .pnl th, .pnl td { padding:6px 8px; border-bottom:1px solid #f0f2f5; font-size:13px; text-align:left; }
 .pnl th { background:#fafbfc; color:#66707a; font-weight:600; font-size:12px; }
+/* 叫号台表格：号位/姓名/状态/操作各自不换行，操作分两行放，避免列被挤成竖排单字 */
+.pnl .qc td { white-space:nowrap; vertical-align:middle; }
+.pnl .qc .sub2 { font-size:11px; color:#99a1ad; margin-top:2px; }
+.pnl .qc .ops { white-space:normal; }
+.pnl .qc .opline { display:block; line-height:1.9; }
+.pnl .qc .btn.sm { padding:2px 7px; font-size:11px; }
 .pnl td .no { font-weight:700; color:#4a90d9; }
 .pnl .ast { font-size:12px; padding:1px 7px; border-radius:4px; background:#f0f1f2; color:#99a1ad; }
 .pnl .ast.pending { background:#fff3e0; color:#ef6c00; }
 .pnl .ast.called { background:#ffebee; color:#e53935; font-weight:700; }
 .pnl .ast.in_visit { background:#e3f2fd; color:#1565c0; }
 .pnl .ast.done { background:#e8f5e9; color:#00b578; }
+.pnl .ast.noshow { background:#f5f5f5; color:#8a8f99; text-decoration:line-through; }
 .pnl .ops { white-space:nowrap; }
 .pnl .ops .btn { margin-right:4px; }
+/* 叫号台：调序、超时提示、播报开关 */
+.pnl .ops .ord { padding:2px 5px; font-size:11px; line-height:1; border-radius:3px; border:1px solid #d9d9d9; background:#fff; color:#66707a; cursor:pointer; margin-right:2px; }
+.pnl .ops .ord:hover { border-color:#4a90d9; color:#4a90d9; }
+.pnl .ops .ord:disabled { opacity:.35; cursor:default; }
+.pnl .tm { font-size:11px; margin-left:4px; padding:1px 5px; border-radius:3px; background:#f2f4f7; color:#66707a; }
+.pnl .tm.warn { background:#fff3e0; color:#ef6c00; font-weight:700; }
+.pnl .tm.out { background:#ffebee; color:#e53935; font-weight:700; }
+.pnl .spk { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#66707a; cursor:pointer; user-select:none; }
+.pnl .spk input { margin:0; }
+.pnl .reqt { font-size:11px; color:#99a1ad; margin-left:4px; }
 .pnl .btn[disabled] { opacity:.45; cursor:not-allowed; }
 .pnl .kpi2 { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
 .pnl .kpi2 div { background:#f7f9fc; border:1px solid #e8f1fd; border-radius:6px; padding:8px 10px; }
@@ -641,13 +658,15 @@ table.rx .rowdel:hover { color:var(--danger); }
 </div>
 
 <div class="modal" id="mCall">
-  <div class="box pnl" style="width:680px">
+  <div class="box pnl" style="width:900px">
     <h3>📢 叫号台（今日）</h3>
     <div id="callNow"><div class="empty">加载中…</div></div>
     <div class="sec">今日待诊队列</div>
     <div id="callBody"><div class="empty">加载中…</div></div>
-    <div class="foot">
-      <span class="hint">流程：叫号 → 接诊（关闭本面板并打开该患者病历）→ 就诊完成后点「完成」；完成/过号会记录时间</span>
+    <div class="foot" style="flex-wrap:wrap;gap:8px">
+      <span class="hint" style="flex:1 1 100%;font-size:11px;line-height:1.6">流程：叫号 → 接诊（关闭本面板并打开该患者病历）→ 就诊完成后点「完成」；叫号超 10 分钟会提示过号，过号后可重新排队</span>
+      <span id="callSpeak"></span>
+      <a class="lnk" href="board.php" target="_blank" style="margin-left:auto;white-space:nowrap">屏显大屏 ↗</a>
       <button class="btn gray" onclick="closePanel('mCall')">关闭</button>
     </div>
   </div>
@@ -917,7 +936,34 @@ async function refreshHomeSubs() {
 }
 /* 叫号面板 */
 async function openCallPanel() { $('mCall').classList.add('show'); await refreshCallPanel(); }
+/* ---------- 叫号台（阶段二第 3 项）：调序 / 重复叫号 / 过号规则 / 重新排队 / 语音播报 ----------
+ * 播报口径：浏览器 speechSynthesis 念服务端返回的 speak 文本（服务端拼「请 X 号 姓名 到诊室就诊」），
+ * 默认关闭（门诊环境嘈杂、且浏览器需用户交互后才允许发声），开关状态存 localStorage。 */
+const SPEAK_KEY = 'yyb_speak_on';
+function speakOn() { try { return localStorage.getItem(SPEAK_KEY) === '1'; } catch (e) { return false; } }
+function setSpeakOn(v) { try { localStorage.setItem(SPEAK_KEY, v ? '1' : '0'); } catch (e) {} renderSpeakToggle(); }
+function renderSpeakToggle() {
+  const el = $('callSpeak');
+  if (!el) return;
+  const on = speakOn();
+  el.innerHTML = '<label class="spk"><input type="checkbox" ' + (on ? 'checked' : '') +
+    ' onchange="setSpeakOn(this.checked)"> 语音播报' + (on ? '（开）' : '（关）') + '</label>';
+}
+function speakText(t) {
+  if (!speakOn() || !t) return;
+  if (!('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(t);
+    u.lang = 'zh-CN'; u.rate = 0.95; u.pitch = 1;
+    const vs = window.speechSynthesis.getVoices() || [];
+    const zh = vs.filter(v => /zh|Chinese|中文/i.test(v.lang + v.name));
+    if (zh.length) u.voice = zh[0];
+    window.speechSynthesis.speak(u);
+  } catch (e) {}
+}
 async function refreshCallPanel() {
+  renderSpeakToggle();
   const j = await fetch(A + 'appt_admin_list').then(r => r.json()).catch(() => null);
   if (!j || !j.ok) { $('callBody').innerHTML = '<div class="empty">加载失败：' + esc((j && j.error) || '接口异常') + '</div>'; return; }
   const jn = await fetch(A + 'appt_now').then(r => r.json()).catch(() => null);
@@ -925,21 +971,45 @@ async function refreshCallPanel() {
   $('callNow').innerHTML = cur
     ? '<div class="nowbar"><span class="no">' + esc(cur.queue_no) + ' 号</span><span class="meta">' + esc(cur.name) + ' · ' + esc(cur.time_period) + ' · ' + esc(APPT_ST[cur.status] || cur.status) + '<br>当前叫号/就诊中，请据此安排下一位</span></div>'
     : '<div class="nowbar idle">当前无叫号 / 就诊中的患者</div>';
-  const wait = (j.list || []).filter(a => ['pending', 'called', 'in_visit'].includes(a.status))
+  const list = j.list || [];
+  const wait = list.filter(a => ['pending', 'called', 'in_visit', 'noshow'].includes(a.status))
     .sort((x, y) => periodRank(x.time_period) - periodRank(y.time_period) || (x.queue_no || 0) - (y.queue_no || 0));
-  $('callBody').innerHTML = wait.length ? ('<table><thead><tr><th>号</th><th>时段</th><th>姓名</th><th>状态</th><th>预约来源</th><th>操作</th></tr></thead><tbody>' +
-    wait.map(a => '<tr>' +
-      '<td><span class="no">' + esc(a.queue_no) + '</span></td>' +
-      '<td>' + esc(a.time_period) + (a.time_slot ? ' ' + esc(a.time_slot) : '') + '</td>' +
-      '<td>' + esc(a.name) + '</td>' +
-      '<td><span class="ast ' + esc(a.status) + '">' + esc(APPT_ST[a.status] || a.status) + '</span></td>' +
-      '<td>' + esc(a.source || '未记录') + '</td>' +
-      '<td class="ops">' +
-        '<button class="btn primary sm"' + (a.status === 'pending' ? '' : ' disabled') + ' onclick="apptCall(' + a.id + ')">📢 叫号</button>' +
-        '<button class="btn green sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptAdopt(' + a.id + ',&#39;mCall&#39;)">🩺 接诊</button>' +
-        '<button class="btn outline sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;noshow&#39;)">过号</button>' +
-        '<button class="btn green sm"' + (a.status === 'in_visit' ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">✅ 完成</button>' +
-      '</td></tr>').join('') + '</tbody></table>')
+  /* 同一时段内的活跃号位次，用于「上移/下移」可用性判断 */
+  const posOf = a => wait.filter(b => b.time_period === a.time_period && b.status !== 'in_visit').map(b => b.id);
+  $('callBody').innerHTML = wait.length ? ('<table class="qc"><thead><tr><th style="width:78px">号</th><th>姓名 / 来源</th><th style="width:152px">状态</th><th>操作</th></tr></thead><tbody>' +
+    wait.map(a => {
+      const p = posOf(a), i = p.indexOf(a.id), last = p.length - 1;
+      const movable = a.status !== 'in_visit';
+      /* 叫号计时：超过阈值标红并给「过号」建议，只提示不自动过号 */
+      let tm = '';
+      if (a.status === 'called') {
+        const el = Number(a.elapsed_min || 0);
+        tm = '<span class="tm ' + (a.suggest_noshow ? 'out' : (el >= 5 ? 'warn' : '')) + '">' + el + ' 分' +
+          (a.suggest_noshow ? ' · 建议过号' : '') + '</span>';
+      }
+      const callBtn = '<button class="btn primary sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') +
+        ' onclick="apptCall(' + a.id + ')">' + (a.status === 'called' ? '🔁 重叫' : '📢 叫号') + '</button>';
+      const adoptBtn = '<button class="btn green sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') + ' onclick="apptAdopt(' + a.id + ',&#39;mCall&#39;)">🩺 接诊</button>';
+      const noshowBtn = '<button class="btn outline sm"' + (['pending', 'called'].includes(a.status) ? '' : ' disabled') +
+        ' onclick="apptSetStatus(' + a.id + ',&#39;noshow&#39;,' + (a.suggest_noshow ? '1' : '0') + ')">过号</button>';
+      const requeueBtn = a.status === 'noshow'
+        ? '<button class="btn outline sm" onclick="apptRequeue(' + a.id + ',' + (a.noshow_cnt || 0) + ')">↺ 重排</button>' : '';
+      const doneBtn = '<button class="btn green sm"' + (a.status === 'in_visit' ? '' : ' disabled') + ' onclick="apptSetStatus(' + a.id + ',&#39;done&#39;)">✅ 完成</button>';
+      const ords = movable ? '<span style="margin-right:4px">' +
+        '<button class="ord" title="上移" ' + (i <= 0 ? 'disabled' : '') + ' onclick="apptReorder(' + a.id + ',&#39;up&#39;)">▲</button>' +
+        '<button class="ord" title="下移" ' + (i >= last ? 'disabled' : '') + ' onclick="apptReorder(' + a.id + ',&#39;down&#39;)">▼</button>' +
+        '<button class="ord" title="置顶（加急）" ' + (i <= 0 ? 'disabled' : '') + ' onclick="apptReorder(' + a.id + ',&#39;top&#39;)">⇧</button>' +
+        '<button class="ord" title="置末" ' + (i >= last ? 'disabled' : '') + ' onclick="apptReorder(' + a.id + ',&#39;bottom&#39;)">⇩</button></span>' : '';
+      const extra = (a.priority ? '<span class="tm warn">加急</span>' : '') +
+        (Number(a.call_cnt || 0) > 0 ? '<span class="reqt">叫 ' + a.call_cnt + ' 次</span>' : '') +
+        (Number(a.requeue_cnt || 0) > 0 ? '<span class="reqt">重排 ' + a.requeue_cnt + ' 次</span>' : '');
+      return '<tr>' +
+        '<td><span class="no">' + esc(a.queue_no) + '</span>' + (extra ? '<div class="sub2">' + extra + '</div>' : '') + '</td>' +
+        '<td>' + esc(a.name) + '<div class="sub2">' + esc(a.time_period) + ' · ' + esc(a.source || '未记录') + '</div></td>' +
+        '<td><span class="ast ' + esc(a.status) + '">' + esc(APPT_ST[a.status] || a.status) + '</span>' + tm + '</td>' +
+        '<td class="ops"><span class="opline">' + ords + callBtn + adoptBtn + noshowBtn + '</span>' +
+        '<span class="opline">' + requeueBtn + doneBtn + '</span></td></tr>';
+    }).join('') + '</tbody></table>')
     : '<div class="empty">今日暂无待诊患者。<br>现场登记请到「预约管理」，患者也可通过预约页自助预约。</div>';
 }
 /* 叫号 / 改状态；动作后刷新当前打开的面板与卡片副标题 */
@@ -953,12 +1023,33 @@ async function apptCall(id) {
   const fd = new FormData(); fd.append('id', id);
   const j = await fetch(A + 'appt_call', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
   if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '叫号失败')); return; }
+  /* 播报走服务端拼好的文本，前端不重复拼装，避免姓名/号位口径分叉 */
+  speakText(j.speak || '');
+  await afterApptChange();
+}
+/* 调序：上移/下移/置顶/置末，服务端只换同日期同时段活跃号的号序 */
+async function apptReorder(id, dir) {
+  const fd = new FormData(); fd.append('id', id); fd.append('dir', dir);
+  const j = await fetch(A + 'appt_reorder', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '调序失败')); return; }
+  await afterApptChange();
+}
+/* 重新排队：过号/取消的号拿到该时段末尾新号；过号次数多时提示，但不阻断 */
+async function apptRequeue(id, noshowCnt) {
+  const tip = Number(noshowCnt || 0) >= 3 ? ('该患者今日已过号 ' + noshowCnt + ' 次，确认重新排队？') : '重新排队将获得该时段末尾的新号，确认？';
+  if (!confirm(tip)) return;
+  const fd = new FormData(); fd.append('id', id);
+  const j = await fetch(A + 'appt_requeue', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) { alert('❌ ' + ((j && j.error) || '重新排队失败')); return; }
   await afterApptChange();
 }
 /* 改预约状态；「完成」优先走 finish_visit（同时结束 visits 与 appointments，不留悬空就诊）。
  * 历史预约没有 visit_id（未走过接诊流程）→ 退回原 appt_set_status，仅置预约状态。 */
-async function apptSetStatus(id, status) {
-  if (status === 'noshow' && !confirm('标记为过号？')) return;
+async function apptSetStatus(id, status, suggest) {
+  if (status === 'noshow') {
+    const msg = suggest ? '该患者叫号已超时，标记为过号？（过号后可在队列里「重新排队」拿新号）' : '标记为过号？（过号后可在队列里「重新排队」拿新号）';
+    if (!confirm(msg)) return;
+  }
   if (status === 'done') {
     /* 实时取该预约的 visit_id（接口 SELECT * 已含此字段），避免用缓存里的过期值 */
     const ja = await fetch(A + 'appt_admin_list').then(r => r.json()).catch(() => null);

@@ -291,3 +291,35 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 ### 已知边界
 - `users` 表初始 0 行，登录长期走 `config.php` 常量账号；本次新增 `test_cashier`/`test_doctor` 两个测试账号用于验证多角色链路，正式使用需在 `users` 建真实账号并分配角色。
 - 审计日志不做归档/清理策略，量大后需按 `created_at` 分区或定期导出。
+
+## 叫号排队台（2026-11-30，阶段二第 3 项）
+
+`appointments` 扩展 `call_cnt`/`noshow_cnt`/`requeue_cnt`/`noshow_at`/`priority`/`queue_note` 与队列索引，迁移脚本 `sql/migrate_queue.sql`（幂等）。前端：`reception.php` 叫号台面板；屏显页面 `board.php`。
+
+### 队列口径
+- 次序 = 时段（上午/下午）+ `queue_no` + `id`。`priority` 只作「加急」标记，**不参与排序**：加急通过「置顶」把号序换到该时段最前实现，避免优先级与号序两套口径互相打架。
+- 过号不改 `queue_no`：状态置 `noshow` 并记 `noshow_at`/`noshow_cnt`，仍留在队列中可见，可「重新排队」拿到该时段末尾新号（`requeue_cnt+1`），符合门诊过号后重排的实际做法。
+- 叫号超时判定：`called` 且 `called_at` 距今 ≥ 10 分钟 → `suggest_noshow=1`，**只提示不自动过号**（患者可能只是走开，自动过号会误伤）。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `appt_admin_list` | GET | `date` | `{"list":[{...预约字段, elapsed_min, suggest_noshow, name_mask}],"timeout_min":10}` |
+| `appt_call` | POST | `id` | `{"called","repeat","call_cnt","speak"}`；pending→called，called 再点即重复叫号（`call_cnt+1`），`speak` 为播报文本「请 N 号 姓名 到诊室就诊」 |
+| `appt_reorder` | POST | `id` `dir`(up/down/top/bottom) | `{"id","dir","queue_no"}`；只在同日期同时段活跃号（pending/called/noshow）之间交换号序，置顶打加急标记 |
+| `appt_requeue` | POST | `id` | `{"id","queue_no","requeue_cnt","noshow_cnt"}`；过号/取消/待诊/叫号中均可重排到该时段末尾 |
+| `appt_queue_board` | GET | — | 公开接口：`{"now","next","queue":[{queue_no,name(脱敏),time_period,status,priority,elapsed_min}],"stats","updated_at"}` |
+
+`appt_call`/`appt_reorder`/`appt_requeue` 需 `queue_manage`（admin/doctor/assistant），并写审计留痕。
+
+### 屏显（board.php）
+挂诊室外电视/平板，公开访问、无需登录。每 8 秒轮询 `appt_queue_board`；当前叫号大字、下一位、候诊队列、当日统计。姓名一律脱敏（保留姓，其余 ●）——大屏公开可见，不暴露全名；页面不含任何病情信息。
+
+语音播报：浏览器要求一次用户交互后才允许发声，故顶部提供「开启播报」按钮；开启后仅在「当前叫号」变化时念一次（不随轮询重复念）。叫号台内另有「语音播报」开关，状态存 localStorage，播报文本取自服务端 `speak` 字段，前端不重复拼装。
+
+### 验收对应
+「叫号可调序/重新排队/语音播报/屏显/过号规则」五项均落地并实测：调序上移把 74 号换成 1 号、置顶把 75 号换成 1 号且加急标记生效；73 号过号后 `noshow_cnt=1`，重新排队拿到 4 号；把 75 号 `called_at` 回拨 15 分钟后 `elapsed_min=15`、`suggest_noshow=1`；`cashier` 角色调序被 403 拦截；对 noshow 号叫号、非法调序方向、已在最前再上移均返回明确错误。
+
+### 已知边界
+- 过号不自动发生，需人工点「过号」；如后续要自动，应在 `appt_admin_list` 之外加定时任务，且需保留人工覆盖能力。
+- 屏显为轮询而非推送，8 秒延迟可接受；若要秒级同步需上 SSE/WebSocket。

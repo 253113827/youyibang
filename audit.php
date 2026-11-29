@@ -119,7 +119,8 @@ function daysAgo(n){ var d=new Date(Date.now()-n*86400000); return d.getFullYear
 var ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费', pharmacy:'药房', assistant:'前台' };
 var ACT_CN = { opd_save:'保存病历处方', charge_pay:'收款', charge_refund:'退费', charge_void:'作废',
   cashier_close:'日结关账', dispense_issue:'发药', dispense_return:'退药', stock_in:'入库',
-  stock_out:'出库', stock_adjust:'盘点', tpl_save:'存模板', tpl_del:'删模板' };
+  stock_out:'出库', stock_adjust:'盘点', tpl_save:'存模板', tpl_del:'删模板',
+  appt_call:'叫号', appt_reorder:'调序', appt_requeue:'重新排队' };
 /* 病历字段中文名：审计详情里把 record.xxx 显示成「病历 · 注意事项」，原始键名留小字备查 */
 var FIELD_CN = { chief_complaint:'主诉', present_illness:'现病史', allergy_history:'过敏史',
   physical_exam:'体格检查', diagnosis:'诊断', notes:'注意事项', inspection:'望诊', tcm_checklist:'四诊勾选' };

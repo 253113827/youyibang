@@ -8,7 +8,7 @@ header('Content-Type: application/json; charset=utf-8');
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
 /* 患者自助查询为公开接口（三要素验证），其余一律要求登录 */
-if (!in_array($act, ['patient_self_query', 'appt_book', 'appt_mine', 'appt_now', 'appt_doctors', 'appt_slots_view'], true)) need_login();
+if (!in_array($act, ['patient_self_query', 'appt_book', 'appt_mine', 'appt_now', 'appt_doctors', 'appt_slots_view', 'appt_queue_board'], true)) need_login();
 $pdo = db();
 
 /* 去除历史数据中混入正文的 AI 标注行（免责声明统一在单据底部） */
@@ -129,17 +129,17 @@ function check_visit(int $vid): array {
 function perm_matrix(): array {
     return [
         'admin'     => ['*'],
-        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view'],
+        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view'],
-        'assistant' => ['patient_edit'],
+        'assistant' => ['patient_edit', 'queue_manage'],
     ];
 }
 function perm_labels(): array {
     return ['opd_edit' => '病历处方编辑', 'tpl_manage' => '模板管理', 'charge_pay' => '收款',
         'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
         'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
-        'patient_edit' => '患者档案', 'audit_view' => '审计查看'];
+        'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序'];
 }
 function current_user(): array {
     $uid = (int)($_SESSION['uid'] ?? 1);
@@ -585,6 +585,28 @@ function patient_history(int $patient_id, int $exclude_vid = 0): array {
         WHERE v.patient_id = ? AND v.id <> ? ORDER BY v.id DESC LIMIT 20');
     $st->execute([$patient_id, $exclude_vid]);
     return $st->fetchAll();
+}
+
+function queue_timeout_min(): int { return 10; }
+function queue_rank(): string { return "FIELD(time_period,'上午','下午'), queue_no ASC, id ASC"; }
+/* 屏显/叫号台用的姓名脱敏：保留姓，其余用 ●（大屏挂在诊室外，公开可见） */
+function queue_mask_name(string $n): string {
+    $n = trim($n);
+    if ($n === '') return '—';
+    $len = mb_strlen($n);
+    if ($len <= 1) return $n;
+    return mb_substr($n, 0, 1) . str_repeat('●', min(3, $len - 1));
+}
+/* 一条预约的可计算状态：叫号已过多久、是否建议过号 */
+function queue_row_ext(array $r): array {
+    $el = 0;
+    if ($r['status'] === 'called' && !empty($r['called_at'])) {
+        $el = max(0, (int)round((time() - strtotime((string)$r['called_at'])) / 60));
+    }
+    $r['elapsed_min'] = $el;
+    $r['suggest_noshow'] = ($r['status'] === 'called' && $el >= queue_timeout_min()) ? 1 : 0;
+    $r['name_mask'] = queue_mask_name((string)($r['name'] ?? ''));
+    return $r;
 }
 
 switch ($act) {
@@ -1322,21 +1344,150 @@ case 'appt_admin_book': {
     ok(['id' => (int)$pdo->lastInsertId(), 'queue_no' => $queue]);
 }
 
+/* ==================== 叫号排队台（阶段二第 3 项） ====================
+ * 口径：
+ *  - 队列次序 = 时段（上午/下午）+ queue_no + id；priority 只作「加急」标记，不参与排序，
+ *    加急通过置顶（把号换到该时段最前）实现，避免优先级与号序两套口径互相打架；
+ *  - 「过号」不改 queue_no，状态置 noshow 并记 noshow_at/noshow_cnt，仍留在队列里，
+ *    可「重新排队」拿到该时段末尾新号，符合门诊过号后重新排队的实际做法；
+ *  - 「调序」只交换同日期同时段两条活跃号的 queue_no（活跃 = pending/called/noshow），
+ *    不引入小数号，避免与历史整数号冲突；
+ *  - 「叫号超时」判定：called 且 called_at 距今 ≥ 10 分钟 → suggest_noshow，只提示不自动过号
+ *    （患者可能只是走开，自动过号会误伤）。
+ */
 case 'appt_admin_list': {
     $d = $_GET['date'] ?? date('Y-m-d');
-    $st = $pdo->prepare("SELECT * FROM appointments WHERE visit_date=? ORDER BY time_period, queue_no");
+    $st = $pdo->prepare("SELECT * FROM appointments WHERE visit_date=? ORDER BY " . queue_rank());
     $st->execute([$d]);
-    ok(['list' => $st->fetchAll()]);
+    $rows = array_map('queue_row_ext', $st->fetchAll());
+    ok(['list' => $rows, 'timeout_min' => queue_timeout_min()]);
 }
+
+/* 屏显数据：公开接口（诊室外大屏无需登录），姓名脱敏；只给号、时段、状态与等待时长 */
+case 'appt_queue_board': {
+    $d = date('Y-m-d');
+    $st = $pdo->prepare("SELECT id, name, time_period, queue_no, status, priority, called_at, visit_date
+        FROM appointments WHERE visit_date=? AND status IN ('pending','called','in_visit','noshow') ORDER BY " . queue_rank());
+    $st->execute([$d]);
+    $all = $st->fetchAll();
+    $now = null; $next = null; $queue = [];
+    foreach ($all as $r) {
+        $row = queue_row_ext($r);
+        if ($r['status'] === 'in_visit' || ($r['status'] === 'called' && $now === null)) { if ($now === null) $now = $row; }
+        $queue[] = [
+            'queue_no' => (int)$r['queue_no'], 'name' => queue_mask_name((string)$r['name']),
+            'time_period' => $r['time_period'], 'status' => $r['status'],
+            'priority' => (int)$r['priority'], 'elapsed_min' => $row['elapsed_min'],
+        ];
+    }
+    foreach ($all as $r) { if ($r['status'] === 'pending') { $next = queue_row_ext($r); break; } }
+    $cnt = [];
+    foreach ($all as $r) $cnt[$r['status']] = ($cnt[$r['status']] ?? 0) + 1;
+    $stats = [
+        'waiting' => (int)($cnt['pending'] ?? 0), 'called' => (int)($cnt['called'] ?? 0),
+        'in_visit' => (int)($cnt['in_visit'] ?? 0), 'noshow' => (int)($cnt['noshow'] ?? 0),
+        'done' => (int)$pdo->query("SELECT COUNT(*) FROM appointments WHERE visit_date=CURDATE() AND status='done'")->fetchColumn(),
+    ];
+    ok([
+        'now' => $now ? ['queue_no' => (int)$now['queue_no'], 'name' => $now['name_mask'],
+            'status' => $now['status'], 'elapsed_min' => $now['elapsed_min']] : null,
+        'next' => $next ? ['queue_no' => (int)$next['queue_no'], 'name' => $next['name_mask']] : null,
+        'queue' => $queue, 'stats' => $stats, 'updated_at' => date('Y-m-d H:i:s'),
+    ]);
+}
+
+/* 叫号：pending→called；called 状态再点即「重复叫号」，累计 call_cnt 供屏显/播报使用 */
 case 'appt_call': {
+    require_perm('queue_manage');
     $id = (int)($_POST['id'] ?? 0);
-    $st = $pdo->prepare("SELECT status FROM appointments WHERE id=?");
+    $st = $pdo->prepare("SELECT id, name, queue_no, doctor, time_period, status, call_cnt FROM appointments WHERE id=?");
     $st->execute([$id]);
-    $cur = (string)$st->fetchColumn();
-    if (!in_array($cur, ['pending'], true)) fail('该预约当前为「' . ($cur ?: '不存在') . '」，不能叫号');
-    $pdo->prepare("UPDATE appointments SET status='called', called_at=NOW() WHERE id=?")->execute([$id]);
-    ok(['called' => $id]);
+    $row = $st->fetch();
+    if (!$row) fail('预约不存在', 404);
+    $cur = (string)$row['status'];
+    if (!in_array($cur, ['pending', 'called'], true)) fail('该预约当前为「' . $cur . '」，不能叫号');
+    $repeat = ($cur === 'called');
+    $pdo->prepare("UPDATE appointments SET status='called', called_at=NOW(), call_cnt=call_cnt+1 WHERE id=?")->execute([$id]);
+    $cnt = (int)$row['call_cnt'] + 1;
+    $speak = '请 ' . (int)$row['queue_no'] . ' 号 ' . (string)$row['name'] . ' 到'
+        . (trim((string)$row['doctor']) !== '' ? (string)$row['doctor'] : '诊室') . '就诊';
+    audit_write('appt_call', 'appointment', (string)$id, [
+        'summary' => ($repeat ? '重复叫号（第 ' . $cnt . ' 次）' : '叫号') . '：' . (int)$row['queue_no'] . ' 号',
+        'before' => ['status' => $cur], 'after' => ['status' => 'called', 'call_cnt' => $cnt],
+    ]);
+    ok(['called' => $id, 'repeat' => $repeat, 'call_cnt' => $cnt, 'speak' => $speak]);
 }
+
+/* 调序：up/down 与相邻活跃号交换号序，top/bottom 与该时段首/末活跃号交换，并打加急标记 */
+case 'appt_reorder': {
+    require_perm('queue_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $dir = (string)($_POST['dir'] ?? '');
+    if (!in_array($dir, ['up', 'down', 'top', 'bottom'], true)) fail('调序方向错误');
+    $st = $pdo->prepare("SELECT id, visit_date, time_period, queue_no, status, priority FROM appointments WHERE id=?");
+    $st->execute([$id]);
+    $row = $st->fetch();
+    if (!$row) fail('预约不存在', 404);
+    if (!in_array((string)$row['status'], ['pending', 'called', 'noshow'], true)) fail('仅待诊/叫号中/过号的号可调序');
+    $st = $pdo->prepare("SELECT id, queue_no, status FROM appointments
+        WHERE visit_date=? AND time_period=? AND status IN ('pending','called','noshow')
+        ORDER BY queue_no ASC, id ASC");
+    $st->execute([$row['visit_date'], $row['time_period']]);
+    $list = $st->fetchAll();
+    $idx = -1;
+    foreach ($list as $i => $x) if ((int)$x['id'] === $id) { $idx = $i; break; }
+    if ($idx < 0) fail('该号不在当前队列中');
+    $target = null;
+    if ($dir === 'up') { if ($idx === 0) fail('已是该时段最前一位'); $target = $list[$idx - 1]; }
+    if ($dir === 'down') { if ($idx === count($list) - 1) fail('已是该时段最后一位'); $target = $list[$idx + 1]; }
+    if ($dir === 'top') { if ($idx === 0) fail('已是该时段最前一位'); $target = $list[0]; }
+    if ($dir === 'bottom') { if ($idx === count($list) - 1) fail('已是该时段最后一位'); $target = $list[count($list) - 1]; }
+    /* 交换号序（事务内两条同时改，避免中途出现重号） */
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('UPDATE appointments SET queue_no=? WHERE id=?')->execute([(int)$target['queue_no'], $id]);
+        $pdo->prepare('UPDATE appointments SET queue_no=? WHERE id=?')->execute([(int)$row['queue_no'], (int)$target['id']]);
+        /* 加急标记：置顶打标，其余方向清掉（否则屏显一直显示「加急」） */
+        if ($dir === 'top') $pdo->prepare('UPDATE appointments SET priority=1 WHERE id=?')->execute([$id]);
+        if ($dir === 'bottom') $pdo->prepare('UPDATE appointments SET priority=0 WHERE id=?')->execute([$id]);
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail('调序失败：' . $e->getMessage());
+    } catch (Exception $e) {
+        $pdo->rollBack();
+        fail('调序失败');
+    }
+    audit_write('appt_reorder', 'appointment', (string)$id, [
+        'summary' => '调序（' . ['up' => '上移', 'down' => '下移', 'top' => '置顶', 'bottom' => '置末'][$dir] . '）',
+        'before' => ['queue_no' => (int)$row['queue_no']], 'after' => ['queue_no' => (int)$target['queue_no']],
+    ]);
+    ok(['id' => $id, 'dir' => $dir, 'queue_no' => (int)$target['queue_no']]);
+}
+
+/* 重新排队：过号/取消/待诊都可重排到该时段末尾拿新号；过号次数与重排次数分别累计 */
+case 'appt_requeue': {
+    require_perm('queue_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $st = $pdo->prepare("SELECT id, name, visit_date, time_period, queue_no, status, noshow_cnt, requeue_cnt FROM appointments WHERE id=?");
+    $st->execute([$id]);
+    $row = $st->fetch();
+    if (!$row) fail('预约不存在', 404);
+    if (!in_array((string)$row['status'], ['noshow', 'cancelled', 'pending', 'called'], true)) fail('该预约当前为「' . $row['status'] . '」，不能重新排队');
+    $st = $pdo->prepare("SELECT IFNULL(MAX(queue_no),0) FROM appointments WHERE visit_date=? AND time_period=?");
+    $st->execute([$row['visit_date'], $row['time_period']]);
+    $new = (int)$st->fetchColumn() + 1;
+    $pdo->prepare("UPDATE appointments SET status='pending', queue_no=?, called_at=NULL, noshow_at=NULL, finished_at=NULL,
+        priority=0, requeue_cnt=requeue_cnt+1 WHERE id=?")->execute([$new, $id]);
+    $rc = (int)$row['requeue_cnt'] + 1;
+    audit_write('appt_requeue', 'appointment', (string)$id, [
+        'summary' => '重新排队：新号 ' . $new . '（原 ' . (int)$row['queue_no'] . ' 号，今日过号 ' . (int)$row['noshow_cnt'] . ' 次）',
+        'before' => ['status' => (string)$row['status'], 'queue_no' => (int)$row['queue_no']],
+        'after' => ['status' => 'pending', 'queue_no' => $new, 'requeue_cnt' => $rc],
+    ]);
+    ok(['id' => $id, 'queue_no' => $new, 'requeue_cnt' => $rc, 'noshow_cnt' => (int)$row['noshow_cnt']]);
+}
+
 case 'appt_set_status': {
     $id = (int)($_POST['id'] ?? 0);
     $s = $_POST['status'] ?? '';
@@ -1344,7 +1495,13 @@ case 'appt_set_status': {
     if (!isset($map[$s])) fail('状态错误');
     /* 单医生同时只看一位：开始新就诊时，其他「就诊中」自动回退待诊（防误点多开导致横幅残留） */
     if ($s === 'in_visit') $pdo->prepare("UPDATE appointments SET status='pending', called_at=NULL WHERE status='in_visit' AND visit_date=CURDATE() AND id != ?")->execute([$id]);
-    $pdo->prepare("UPDATE appointments SET status=?, finished_at=IF(? IN ('done','noshow','cancelled'), NOW(), finished_at) WHERE id=?")->execute([$s, $s, $id]);
+    /* 过号：记过号时间与次数，供重新排队与屏显统计使用 */
+    if ($s === 'noshow') {
+        $pdo->prepare("UPDATE appointments SET status='noshow', noshow_at=NOW(), noshow_cnt=noshow_cnt+1,
+            finished_at=NOW() WHERE id=?")->execute([$id]);
+    } else {
+        $pdo->prepare("UPDATE appointments SET status=?, finished_at=IF(? IN ('done','cancelled'), NOW(), finished_at) WHERE id=?")->execute([$s, $s, $id]);
+    }
     ok(['updated' => $id, 'status' => $s]);
 }
 /* 工作汇总：门诊当日经营/接诊真实数据（口径与 analytics_overview 一致：收入=visits.total_fee；全部数字来自库，无写死值） */
