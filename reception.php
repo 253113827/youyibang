@@ -406,7 +406,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   <div class="qhead"><b>门诊</b><span class="qtoday" id="qCount">0</span></div>
   <div class="qsearch-row">
     <div class="qsearch-wrap">
-      <input id="qsearch2" placeholder="搜索患者姓名/手机/身份证…" autocomplete="off"
+      <input id="qsearch2" placeholder="搜索患者姓名/手机/身份证/拼音简拼…" autocomplete="off"
              oninput="onPtSearch(this.value)" onkeydown="ptDropKey(event)" onfocus="onPtSearch(this.value)">
       <div id="ptDrop" class="ptdrop" hidden></div>
     </div>

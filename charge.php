@@ -165,7 +165,8 @@ function loadQueue() {
     var rows = S.queue.filter(function (x) {
       if (S.tab !== 'all' && (x.pay_status || 'unpaid') !== S.tab) return false;
       if (kw) {
-        var s = (x.name + x.phone + '').toLowerCase();
+        /* 简拼也参与本地过滤：lcx → 李晨曦 */
+        var s = (x.name + x.phone + (x.py_abbr || '') + '').toLowerCase();
         if (s.indexOf(kw) < 0) return false;
       }
       return true;

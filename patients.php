@@ -72,7 +72,7 @@ body { background:#f5f6f7; }
 <div class="pwrap">
   <div class="ptop">
     <h1>👥 患者管理</h1>
-    <input type="search" id="q" placeholder="搜索姓名/电话/身份证/建档号" oninput="clearTimeout(window._qt);window._qt=setTimeout(load,300)">
+    <input type="search" id="q" placeholder="搜索姓名/电话/身份证/建档号/拼音简拼" title="支持拼音简拼，如 lcx 可搜到「李晨曦」" oninput="clearTimeout(window._qt);window._qt=setTimeout(load,300)">
     <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="showDel" onchange="load()" style="width:auto">含已删除</label>
     <button class="btn primary sm" onclick="openEdit(0)">＋ 新增患者</button>
   </div>
@@ -87,7 +87,7 @@ body { background:#f5f6f7; }
     <select id="fSort"><option value="">默认排序</option><option value="fee">按累计消费</option><option value="visits">按就诊次数</option><option value="last">按最近就诊</option><option value="name">按姓名</option></select>
     <button class="btn sm" onclick="load()">应用</button>
   </div>
-  <table class="ptable">
+  <table class="ptable mtcard">
     <thead><tr><th>姓名</th><th>性别/年龄</th><th>电话</th><th>建档号</th><th>就诊次数</th><th>累计消费</th><th>最近就诊</th><th>过敏史</th><th>操作</th></tr></thead>
     <tbody id="tbody"><tr><td colspan="9" style="color:#99a1ad">加载中…</td></tr></tbody>
   </table>

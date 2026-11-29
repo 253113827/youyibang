@@ -34,20 +34,43 @@
 
 未接入：`import.php`/`presets.php`/`rules.php`（纯 JSON 接口，无 HTML）、`logout.php`（无输出）、`m_reception.php`（跳转壳）、`reception_old_ui.php`（历史备份页）。
 
+## 自带卡片化表格的共存机制（mtcard）
+
+部分页面（`patients.php`、`appointment_admin.php`）本来就带窄屏卡片化布局：页面内 `@media` 把 `thead` 隐藏、`tr` 改块级、`td` 用 `data-l` 属性做「标签 + 值」左右排列。
+
+通用兜底层默认把所有宽表格转成横向滚动容器，其中 `table.ptable > thead { display: table }` 的特异性高于页面自带的 `.ptable thead { display: none }`，会**把已卡片化的表头又拽回来**，结果出现「表头横排被截断、数据行却是卡片」的矛盾画面。
+
+解决方式：这类表格加标记类 `mtcard`，`mobile.css` 在通用规则之后给出同特异性覆盖，恢复卡片化：
+
+| 规则 | 作用 |
+| --- | --- |
+| `table.mtcard { overflow-x: visible }` | 关掉横向滚动容器 |
+| `table.mtcard > thead { display: none }` | 隐藏表头（与卡片化一致） |
+| `table.mtcard > tbody { display: block; width: auto }` | tbody 不再被改回 `table` |
+| `table.mtcard > tbody > tr > td` | 块级 + flex 左右分布 + `td::before{content:attr(data-l)}` |
+
+**断点必须对齐**：页面自带卡片化多在 ≤640px 生效，而兜底层是 ≤760px。若兜底层只隐藏表头、卡片化仍靠页面规则，641-760px 区间会出现「无表头的横向表格」。因此 `mobile.css` 里把卡片化规则完整实现一遍，覆盖整个 ≤760px 区间，不依赖页面自身断点。
+
+标记名用 `mtcard` 而非 `card`，因为 `mobile.css` 末尾已有 `.card { padding: 12px }`，复用 `card` 会给表格加内边距、破坏行卡片。
+
 ## 验证记录
 
-截图归档于 `stage2-shots/`：
-- `mobile_charge_queue.png`：收费台窄屏队列视图，底部三键（队列/详情/日结）完整，队列金额红色右对齐，导航不截断。
-- `mobile_charge_detail.png`：点击队列后自动切详情，就诊信息卡、应收明细表（项目/规格/数量/单价/金额）完整可读，无列挤压。
-- `mobile_dispense_detail.png`：药房详情视图，应发清单五列完整，底部切换条「今日发药」键名正确。
-- `mobile_report.png`：业绩报表窄屏，KPI 两列、导航横排、医生榜表格横向可滚动。
+截图归档于 `.evidence/`（该目录在 `.gitignore` 内，仅留本地，不入库）：
 
-样式生效性用无头浏览器读计算样式核验：`body` 字号 15px、`table.ptable` 在窄屏为 `display:block`（横向滚动容器）、`.navbar` 为 `overflow-x:auto`。
+- `10_py_placeholder.png`：患者管理搜索框提示「搜索姓名/电话/身份证/建档号/拼音简拼」完整可见（初版带「（如 lcx）」示例会被输入框宽度截断，已缩短文案、示例移到 `title`）。
+- `11_py_lcx_desk.png`：宽屏搜 `lcx` 命中 2 条「李晨曦」，表格版式未受改动影响。
+- `12_py_lcx_mobile500.png`：500×900 窄屏，表头已隐藏，患者记录为「姓名→李晨曦 / 性别年龄→女20岁 / 电话→138…」卡片式排列，无截断重叠。
+- `13_py_lcx_mobile700.png`：700×900 中间断点（641-760 区间），卡片化同样生效，验证断点对齐修复。
+
+早期移动端截图（收费台队列/详情、药房详情、报表窄屏）生成于 `/tmp`，未随仓库归档，仅在上轮对话中做过目检。
+
+样式生效性用无头浏览器读计算样式核验：`body` 字号 15px、`table.ptable` 在窄屏为 `display:block`、`table.mtcard > thead` 为 `display:none`、`.navbar` 为 `overflow-x:auto`。
 
 ## 已知边界
 
 - **无头浏览器最小视口 500px**：Chrome headless 的 `--window-size` 低于 500 时实际视口仍为 500，截图会按 500 布局后再裁到目标宽度。因此验证以 500×900 为准，真实 390px 手机同属 <760 断点，单栏与自适应宽度表现一致，但未在真机 390px 上逐页复核。
-- 宽表格采用「横向滚动」而非「卡片化重排」：列多时需左右滑动才能看全，未做 `data-label` 卡片化（会牵动各页渲染函数）。
+- 卡片化仅覆盖本来就支持的页面（`patients.php`、`appointment_admin.php`）；其余页面走横向滚动，列多时需左右滑动才能看全。未对全部页面做卡片化，因为会牵动各页渲染函数。
+- 标记 `mtcard` 的表格必须提供 `data-l` 属性，否则卡片左侧标签为空；新增页面若要卡片化需同时补该属性。
 - 打印页 `print.php` 的预览 iframe 按固定页宽渲染，手机上需横向滚动查看，未做缩放适配。
 - 未做 PWA（离线缓存、添加到主屏、全屏启动）；未做手势返回与下拉刷新。
 - iOS 输入框统一 16px 是为规避聚焦缩放，个别紧凑表单在窄屏会略微变高。

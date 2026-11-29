@@ -4,6 +4,7 @@ require __DIR__ . '/config.php';
 require __DIR__ . '/presets.php';
 require __DIR__ . '/rules.php';
 require __DIR__ . '/lib/asr_clean.php';
+require __DIR__ . '/lib/pinyin.php';
 header('Content-Type: application/json; charset=utf-8');
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
@@ -773,6 +774,8 @@ function report_delta($now, $prev) {
     return round(((float)$now - $prev) / $prev * 100, 1);
 }
 
+
+/* 拼音简拼转换见 lib/pinyin.php（py_abbr/py_map），由 require 引入，脚本与接口共用同一实现 */
 switch ($act) {
 
 /* ---------- 拉取增量（轮询同步） ---------- */
@@ -1052,9 +1055,10 @@ case 'create_patient': {
     $gender = in_array($_POST['gender'] ?? '', ['男', '女', '未知']) ? $_POST['gender'] : '未知';
     $uid = (int)($_SESSION['uid'] ?? 1);
     $pdo->beginTransaction();
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, allergy) VALUES (?,?,?,?,?,?,?)');
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, allergy, py_abbr) VALUES (?,?,?,?,?,?,?,?)');
     $st->execute([$name, $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
-                  trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? '')]);
+                  trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''),
+                  py_abbr($name)]);
     $pid = (int)$pdo->lastInsertId();
     $arc = 'OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT);
     $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute([$arc, $pid]);
@@ -1449,8 +1453,8 @@ case 'appt_walkin': {
     $stP->execute([$ap['name'], $ap['phone']]);
     $pid = (int)$stP->fetchColumn();
     if (!$pid) {
-        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone) VALUES (?,?,?,?)');
-        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $ap['phone']]);
+        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone, py_abbr) VALUES (?,?,?,?,?)');
+        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $ap['phone'], py_abbr((string)$ap['name'])]);
         $pid = (int)$pdo->lastInsertId();
         $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $pid]);
     }
@@ -1797,9 +1801,15 @@ case 'patient_list': {
     $params = [];
     if (!$showDel) { $sql .= ' AND p.is_deleted = 0'; }
     if ($q !== '') {
-        $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?)';
+        $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?';
         $like = '%' . $q . '%';
         array_push($params, $like, $like, $like, $like, $like);
+        /* 简拼：查询串含拉丁字母时按 py_abbr 匹配（lcx → 李晨曦），中文查询不加此条件 */
+        if (preg_match('/[A-Za-z]/', $q)) {
+            $sql .= ' OR p.py_abbr LIKE ?';
+            $params[] = '%' . strtolower(preg_replace('/[^A-Za-z0-9]/', '', $q)) . '%';
+        }
+        $sql .= ')';
     }
     if (in_array($gender, ['男','女','未知'], true)) { $sql .= ' AND p.gender=?'; $params[] = $gender; }
     if ($ageMin > 0) { $sql .= ' AND CAST(p.age AS UNSIGNED)>=?'; $params[] = $ageMin; }
@@ -1853,12 +1863,14 @@ case 'patient_admin_save': {
     if ($pid > 0) {
         $st = $pdo->prepare('SELECT id FROM patients WHERE id=?'); $st->execute([$pid]);
         if (!$st->fetch()) fail('患者不存在', 404);
-        $st = $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, id_card=?, address=?, allergy=?, note=? WHERE id=?');
+        $st = $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, id_card=?, address=?, allergy=?, note=?, py_abbr=? WHERE id=?');
+        $fields[] = py_abbr($name); /* 改名后简拼必须同步，否则搜旧简拼仍命中 */
         $fields[] = $pid;
         $st->execute($fields);
         ok(['patient_id' => $pid]);
     }
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, address, allergy, note) VALUES (?,?,?,?,?,?,?,?,?)');
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, address, allergy, note, py_abbr) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    $fields[] = py_abbr($name);
     $st->execute($fields);
     $newId = (int)$pdo->lastInsertId();
     $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$newId, 6, '0', STR_PAD_LEFT), $newId]);
@@ -3456,7 +3468,7 @@ case 'charge_queue': {
     $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
     $st = $pdo->prepare("SELECT v.id, v.status, v.pay_status, v.reg_fee, v.total_fee, v.registered_at, v.finished_at,
-            p.name, p.gender, p.age, p.phone, p.archive_no,
+            p.name, p.gender, p.age, p.phone, p.archive_no, p.py_abbr,
             (SELECT o.id FROM charge_orders o WHERE o.visit_id=v.id ORDER BY o.id DESC LIMIT 1) last_order_id,
             (SELECT o.status FROM charge_orders o WHERE o.visit_id=v.id ORDER BY o.id DESC LIMIT 1) last_order_status
         FROM visits v JOIN patients p ON p.id=v.patient_id
@@ -3826,7 +3838,7 @@ case 'dispense_return': {
 case 'dispense_queue': {
     $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
-    $st = $pdo->prepare("SELECT v.id, v.pay_status, p.name, p.gender, p.age, p.phone,
+    $st = $pdo->prepare("SELECT v.id, v.pay_status, p.name, p.gender, p.age, p.phone, p.py_abbr,
             (SELECT o.order_no FROM charge_orders o WHERE o.visit_id=v.id AND o.status='paid' ORDER BY o.id DESC LIMIT 1) charge_no,
             (SELECT o.total FROM charge_orders o WHERE o.visit_id=v.id AND o.status='paid' ORDER BY o.id DESC LIMIT 1) charge_total,
             (SELECT d.id FROM dispense_orders d WHERE d.visit_id=v.id ORDER BY d.id DESC LIMIT 1) disp_id,

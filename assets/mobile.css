@@ -47,4 +47,15 @@
 
   /* 卡片内边距收紧，给内容更多宽度 */
   .card { padding: 12px; }
+
+  /* 页面自带卡片化布局的表格（标记 mtcard）：不套用上面的横向滚动策略，
+     否则 tbody 被改回 table 会破坏行卡片。必须放在通用规则之后以保证同特异性时覆盖。
+     卡片化规则在此完整实现一遍：页面自带规则往往只在 ≤640px 生效，而本层是 ≤760px，
+     若只隐藏表头不改行，641-760px 区间会出现「无表头的横向表格」。 */
+  table.mtcard { overflow-x: visible; }
+  table.mtcard > thead { display: none; }
+  table.mtcard > tbody { display: block; width: auto; min-width: 0; table-layout: auto; }
+  table.mtcard > tbody > tr { display: block; background: #fff; border-radius: 10px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0, 0, 0, .05); }
+  table.mtcard > tbody > tr > td { display: flex; justify-content: space-between; align-items: baseline; white-space: normal; border: 0; }
+  table.mtcard > tbody > tr > td::before { content: attr(data-l); color: #99a1ad; font-size: 12px; flex: none; margin-right: 10px; }
 }
