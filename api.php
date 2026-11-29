@@ -1473,10 +1473,62 @@ case 'get_opd': {
 case 'search_drug': {
     $kw = trim($_GET['kw'] ?? '');
     if ($kw === '') ok(['drugs' => []]);
-    $st = $pdo->prepare("SELECT id, name, spec, manufacturer, type, unit, default_usage, default_freq, price
-        FROM drug_dict WHERE name LIKE ? OR spec LIKE ? ORDER BY name LIMIT 15");
+    /* 带上库存与预警：开方时就能看到缺货/低库存/近效期，避免开出无库存的药 */
+    $st = $pdo->prepare("SELECT d.id, d.name, d.spec, d.manufacturer, d.type, d.unit, d.default_usage, d.default_freq, d.price,
+        d.stock, d.min_stock,
+        (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire
+        FROM drug_dict d WHERE d.name LIKE ? OR d.spec LIKE ? ORDER BY d.name LIMIT 15");
     $st->execute(["%$kw%", "%$kw%"]);
-    ok(['drugs' => $st->fetchAll()]);
+    $rows = $st->fetchAll();
+    foreach ($rows as &$r) {
+        $r['stock'] = round((float)$r['stock'], 2);
+        $r['min_stock'] = round((float)$r['min_stock'], 2);
+        $r['alerts'] = stock_alert_of($r);
+    }
+    unset($r);
+    ok(['drugs' => $rows]);
+}
+
+/* 处方库存预检：按提交的药品与数量核对当前库存（只读，不落库）。
+ * 中药按剂数展开（与收费/发药口径一致），用于接诊页开方即时告警。 */
+case 'rx_stock_check': {
+    $raw = (string)($_POST['items'] ?? $_GET['items'] ?? '');
+    $items = json_decode($raw, true);
+    if (!is_array($items)) fail('items 需为 JSON 数组');
+    $out = [];
+    foreach (array_slice($items, 0, 100) as $it) {
+        $did = (int)($it['drug_id'] ?? 0);
+        $nm = trim((string)($it['name'] ?? ''));
+        /* 历史处方/模板可能只存药名没存 drug_id，按名称精确回查，避免漏检 */
+        if ($did <= 0 && $nm !== '') {
+            $st = $pdo->prepare('SELECT id FROM drug_dict WHERE name=? LIMIT 1');
+            $st->execute([$nm]);
+            $did = (int)($st->fetchColumn() ?: 0);
+        }
+        $qty = round((float)($it['qty'] ?? 0), 2);
+        if ($did <= 0) {
+            if ($nm !== '') $out[] = ['drug_id' => 0, 'name' => $nm, 'found' => false, 'enough' => false, 'alerts' => ['未建档']];
+            continue;
+        }
+        $isTcm = ($it['type'] ?? '') === 'chinese';
+        $need = $isTcm ? round($qty * max(1, (int)($it['doses'] ?? 1)), 2) : $qty;
+        $st = $pdo->prepare("SELECT d.id, d.name, d.unit, d.stock, d.min_stock,
+            (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire
+            FROM drug_dict d WHERE d.id=?");
+        $st->execute([$did]);
+        $d = $st->fetch();
+        if (!$d) {
+            $out[] = ['drug_id' => $did, 'name' => '', 'found' => false, 'enough' => false, 'alerts' => ['未建档']];
+            continue;
+        }
+        $alerts = stock_alert_of($d);
+        $enough = round((float)$d['stock'], 2) >= $need;
+        if (!$enough) $alerts[] = '不足';
+        $out[] = ['drug_id' => $did, 'name' => $d['name'], 'unit' => $d['unit'],
+            'stock' => round((float)$d['stock'], 2), 'min_stock' => round((float)$d['min_stock'], 2),
+            'need' => $need, 'found' => true, 'enough' => $enough, 'alerts' => $alerts];
+    }
+    ok(['items' => $out, 'short_cnt' => count(array_filter($out, fn($x) => !$x['enough']))]);
 }
 
 /* 诊疗项目搜索 */

@@ -190,6 +190,16 @@ table.rx .drugname { color:var(--primary); }
 table.rx .amount { color:#333; white-space:nowrap; }
 table.rx .rowdel { color:#bbb; cursor:pointer; font-size:14px; border:0; background:none; }
 table.rx .rowdel:hover { color:var(--danger); }
+/* 库存预警：药名旁徽标 + 处方区聚合告警条 */
+.stk { font-size:10px; border-radius:3px; padding:1px 5px; margin-left:5px; white-space:nowrap; }
+.stk.out { background:#fde8e8; color:#c0392b; }
+.stk.low { background:#fff4e0; color:#ad6800; }
+.stk.near { background:#eef4ff; color:#2b6cb0; }
+.stk.none { background:#f2f4f7; color:#7a8290; }
+#rxStockWarn { margin:8px 0 10px; padding:9px 12px; border-radius:5px; font-size:12px; line-height:1.7;
+  background:#fffbe6; border:1px solid #ffe58f; color:#ad6800; }
+#rxStockWarn b { color:#c0392b; }
+#rxStockWarn .ok { color:#00875a; }
 .step { display:inline-flex; align-items:center; gap:1px; }
 .step button { border:1px solid #d9d9d9; background:#fff; width:20px; height:22px; line-height:1; cursor:pointer; font-size:12px; border-radius:3px 0 0 3px; padding:0; color:#666; }
 .step button + input, .step button + button { border-left:0; border-radius:0; }
@@ -474,6 +484,7 @@ table.rx .rowdel:hover { color:var(--danger); }
       <button class="tplbtn" onclick="saveTemplate()">保存模板</button>
     </div>
   </div>
+  <div id="rxStockWarn" style="display:none"></div>
   <div id="rxArea"></div>
   <div class="rxtotal-row">合计金额：<b id="grandTotal" style="margin-left:4px">¥0.00</b></div>
   <div class="frow2" style="border-bottom:0"><div class="flabel">注意事项</div><div class="fval"><textarea id="f_notes" rows="2"></textarea></div></div>
@@ -1075,6 +1086,13 @@ function opdForm() {
 }
 async function saveOpd() {
   if (!CUR.visit) return alert('未选择患者');
+  /* 保存前再核一次库存：缺货项收费后无法发药，给医生一次反悔机会（不硬拦，可先存草稿） */
+  await runStockCheck();
+  const short = (_stkLast && (_stkLast.items || []).filter(x => !x.enough)) || [];
+  if (short.length) {
+    const msg = short.map(x => `· ${x.name || ('#' + x.drug_id)} 需 ${x.need}${x.unit || ''}，现有 ${x.stock === undefined ? '—' : x.stock}${x.unit || ''}`).join('\n');
+    if (!confirm('以下药品库存不足，收费后无法发药：\n' + msg + '\n\n仍要保存处方吗？')) return;
+  }
   const r = await fetch(A + 'save_opd', { method: 'POST', body: opdForm() }); const j = await r.json();
   if (j.ok) { alert('已保存，合计 ¥' + (+j.total).toFixed(2)); loadQueue(); } else alert(j.error || '保存失败');
 }
@@ -1163,7 +1181,7 @@ function rxTable(t, items) {
   if (t === 'chinese') {
     return `<table class="rx"><tr><th>序号</th><th>药名</th><th>克数</th><th>炮制</th><th>特殊煎法</th><th>单价</th><th>金额</th><th></th></tr>${
       items.map((it, i) => `<tr><td>${i + 1}</td>
-      <td><input value="${esc(it.name ?? '')}" onchange="window._rx_chinese[${i}].name=this.value"></td>
+      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_chinese[${i}].name=this.value"><span data-stk="1" data-stk-t="chinese" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
       <td>${stepHtml('chinese', i, 'qty', 'qty_unit', QTY_UNITS.chinese)}</td>
       <td><input value="${esc(it.prep ?? '')}" onchange="window._rx_chinese[${i}].prep=this.value" placeholder="清炒/蜜炙…"></td>
       <td><input value="${esc(it.decoct ?? '')}" onchange="window._rx_chinese[${i}].decoct=this.value" placeholder="先煎/后下…"></td>
@@ -1174,7 +1192,7 @@ function rxTable(t, items) {
   if (t === 'infusion') {
     return `<table class="rx"><tr><th>序号</th><th>药品</th><th>溶媒</th><th>滴速</th><th>频次</th><th>单次剂量</th><th>天数</th><th>开药量</th><th>金额</th><th></th></tr>${
       items.map((it, i) => `<tr><td>${i + 1}</td>
-      <td><input value="${esc(it.name ?? '')}" onchange="window._rx_infusion[${i}].name=this.value"></td>
+      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_infusion[${i}].name=this.value"><span data-stk="1" data-stk-t="infusion" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
       <td><input value="${esc(it.solvent ?? '')}" onchange="window._rx_infusion[${i}].solvent=this.value" placeholder="0.9%NS 250ml"></td>
       <td style="width:70px"><input value="${esc(it.drip ?? '')}" onchange="window._rx_infusion[${i}].drip=this.value" placeholder="40滴/分"></td>
       <td style="width:80px">${selHtml(FREQS, it.freq || 'qd', `window._rx_infusion[${i}].freq=this.value`)}</td>
@@ -1187,7 +1205,7 @@ function rxTable(t, items) {
   /* western */
   return `<table class="rx"><tr><th>序号</th><th>药名(规格)</th><th>用法</th><th>频次</th><th>单次剂量</th><th>天数</th><th>开药量</th><th>金额</th><th></th></tr>${
     items.map((it, i) => `<tr><td>${i + 1}</td>
-    <td><input value="${esc((it.name ?? '') + (it.spec ? '（' + it.spec + '）' : ''))}" onchange="window._rx_western[${i}].name=this.value"></td>
+    <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc((it.name ?? '') + (it.spec ? '（' + it.spec + '）' : ''))}" onchange="window._rx_western[${i}].name=this.value"><span data-stk="1" data-stk-t="western" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
     <td style="width:70px"><input value="${esc(it.usage ?? '')}" onchange="window._rx_western[${i}].usage=this.value" placeholder="口服"></td>
     <td style="width:80px">${selHtml(FREQS, it.freq || 'qd', `window._rx_western[${i}].freq=this.value`)}</td>
     <td style="width:150px">${stepHtml('western', i, 'dose', 'dose_unit', DOSE_UNITS)}</td>
@@ -1251,6 +1269,7 @@ function calcTotals() {
   (window._aux || []).forEach(a => g += (+a.price || 0) * (+a.times || 1));
   (window._trt || []).forEach(a => g += (+a.price || 0) * (+a.times || 1));
   $('grandTotal').textContent = '¥' + g.toFixed(2);
+  scheduleStockCheck(); /* 处方变动即触发库存预检（去抖），保证告警条与徽标实时 */
 }
 document.querySelectorAll('#rxTabs button[data-t]').forEach(b => b.onclick = () => {
   _openSheets[b.dataset.t] = true;
@@ -1270,15 +1289,84 @@ async function drugSearch(t) {
   const input = $(inputId); const kw = input.value.trim();
   if (!kw) return;
   const r = await fetch(A + 'search_drug&kw=' + encodeURIComponent(kw)); const j = await r.json();
-  showDd(input, (j.drugs || []).map(d => ({ label: `${d.name} ${d.spec} ¥${(+d.price).toFixed(2)}`, fn: () => {
-    const it0 = { drug_id: d.id, name: d.name, spec: d.spec, usage: d.default_usage, freq: d.default_freq, dose: '', dose_unit: t === 'chinese' ? 'g' : '片', days: 3, qty: 1, qty_unit: (QTY_UNITS[t] || ['盒'])[0], price: t === 'chinese' ? 0 : +d.price }; /* 中药默认价 0，按价格源匹配 */
-    (window['_rx_' + t] = window['_rx_' + t] || []).push(it0);
-    if (t === 'chinese') {
-      const src = sessionStorage.getItem('herbSrc');
-      if (src) applyHerbPrices(src); /* 按当前价格源自动匹配 */
+  showDd(input, (j.drugs || []).map(d => ({
+    /* 下拉直接标注库存与预警：缺货/低库存/近效期一眼可见，选药前就能判断 */
+    label: `${d.name} ${d.spec} ¥${(+d.price).toFixed(2)} · 库存 ${(+d.stock).toFixed(0)}${d.unit || ''}`
+      + ((d.alerts && d.alerts.length) ? ' 【' + d.alerts.join('/') + '】' : ''),
+    fn: () => {
+      const it0 = { drug_id: d.id, name: d.name, spec: d.spec, usage: d.default_usage, freq: d.default_freq, dose: '', dose_unit: t === 'chinese' ? 'g' : '片', days: 3, qty: 1, qty_unit: (QTY_UNITS[t] || ['盒'])[0], price: t === 'chinese' ? 0 : +d.price,
+        stock: +d.stock || 0, min_stock: +d.min_stock || 0, stock_alerts: d.alerts || [] };
+      (window['_rx_' + t] = window['_rx_' + t] || []).push(it0);
+      if (t === 'chinese') {
+        const src = sessionStorage.getItem('herbSrc');
+        if (src) applyHerbPrices(src); /* 按当前价格源自动匹配 */
+      }
+      renderRx(); input.value = '';
     }
-    renderRx(); input.value = '';
-  }})));
+  })));
+}
+
+/* 库存徽标：按药品当前库存与阈值给出提示（缺货/低库存/近效期），无预警则不显示 */
+function stkBadge(it) {
+  const al = it.stock_alerts || [];
+  if (!al.length) {
+    if (it.stock !== undefined && it.stock !== null && +it.stock <= 0) return '<span class="stk out">缺货</span>';
+    return '';
+  }
+  const out = al.includes('缺货') || al.includes('不足');
+  const cls = out ? 'out' : (al.some(a => a.indexOf('低库存') === 0) ? 'low' : 'near');
+  return '<span class="stk ' + cls + '" title="当前库存 ' + (+it.stock || 0) + '">' + al.join('/') + '</span>';
+}
+
+/* 处方库存预检：把所有已开药品（含模板导入的）送后端核对，聚合到告警条。
+ * 只提示不阻断——医生可先保存，缺货项在收费/发药环节仍会被硬拦。 */
+let _stkTimer = null, _stkLast = null;
+function scheduleStockCheck() {
+  if (_stkTimer) clearTimeout(_stkTimer);
+  _stkTimer = setTimeout(runStockCheck, 450);
+}
+async function runStockCheck() {
+  const items = collectRx().filter(it => it.drug_id || (it.name || '').trim());
+  if (!items.length) { _stkLast = null; renderStockWarn(); return; }
+  const fd = new FormData();
+  fd.append('items', JSON.stringify(items.map(it => ({ drug_id: it.drug_id || 0, name: it.name || '', qty: it.qty, type: it.type, doses: it.doses }))));
+  try {
+    const r = await fetch(A + 'rx_stock_check', { method: 'POST', body: fd }); const j = await r.json();
+    if (!j.ok) return;
+    _stkLast = j;
+    /* 把后端结果回写到行上，保证模板导入/手改数量后的徽标也准确 */
+    const byId = {}, byName = {};
+    (j.items || []).forEach(x => { if (x.drug_id) byId[x.drug_id] = x; if (x.name) byName[x.name] = x; });
+    ['western', 'infusion', 'chinese'].forEach(t => (window['_rx_' + t] || []).forEach(it => {
+      const x = byId[it.drug_id] || byName[(it.name || '').trim()]; if (!x) return;
+      it.stock = x.stock; it.min_stock = x.min_stock; it.stock_alerts = x.alerts || [];
+      if (!x.enough) it.stock_alerts = (it.stock_alerts || []).filter(a => a !== '不足').concat(['不足']);
+    }));
+    renderStockWarn();
+    /* 只刷新徽标文本，不整体重渲染（避免打断输入焦点） */
+    document.querySelectorAll('[data-stk]').forEach(el => {
+      const t = el.getAttribute('data-stk-t'), i = +el.getAttribute('data-stk-i');
+      const it = (window['_rx_' + t] || [])[i]; if (!it) return;
+      el.innerHTML = stkBadge(it);
+    });
+  } catch (e) {}
+}
+function renderStockWarn() {
+  const el = $('rxStockWarn'); if (!el) return;
+  if (!_stkLast || !(_stkLast.items || []).length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const short = (_stkLast.items || []).filter(x => !x.enough);
+  const warns = (_stkLast.items || []).filter(x => (x.alerts || []).length && x.enough);
+  let h = '';
+  if (short.length) {
+    h += '⚠ <b>' + short.length + ' 项库存不足</b>，收费后无法发药：' +
+      short.map(x => `${esc(x.name || ('#' + x.drug_id))}（需 ${x.need}，现有 ${x.stock === undefined ? '—' : x.stock}${esc(x.unit || '')}）`).join('、');
+  }
+  if (warns.length) {
+    if (h) h += '<br>';
+    h += '· 需关注：' + warns.map(x => `${esc(x.name)}【${esc((x.alerts || []).join('/'))}】`).join('、');
+  }
+  if (!h) h = '<span class="ok">✔ 已开药品库存均充足</span>';
+  el.innerHTML = h; el.style.display = 'block';
 }
 
 /* ---------- 模板 ---------- */
