@@ -209,6 +209,13 @@ table.rx .rowdel:hover { color:var(--danger); }
   background:#fffbe6; border:1px solid #ffe58f; color:#ad6800; }
 #rxStockWarn b { color:#c0392b; }
 #rxStockWarn .ok { color:#00875a; }
+/* 处方审核规则提示条：拦截项红、提示项黄 */
+#rxRuleWarn { margin:8px 0 10px; padding:9px 12px; border-radius:5px; font-size:12px; line-height:1.75; }
+#rxRuleWarn.blk { background:#fdeeee; border:1px solid #f5b7b1; color:#a93226; }
+#rxRuleWarn.wrn { background:#fffbe6; border:1px solid #ffe58f; color:#ad6800; }
+#rxRuleWarn b { font-weight:700; }
+#rxRuleWarn .rt { display:block; margin-top:3px; }
+#rxRuleWarn .rt em { font-style:normal; font-weight:700; }
 .step { display:inline-flex; align-items:center; gap:1px; }
 .step button { border:1px solid #d9d9d9; background:#fff; width:20px; height:22px; line-height:1; cursor:pointer; font-size:12px; border-radius:3px 0 0 3px; padding:0; color:#666; }
 .step button + input, .step button + button { border-left:0; border-radius:0; }
@@ -494,6 +501,7 @@ table.rx .rowdel:hover { color:var(--danger); }
       <button class="tplbtn" onclick="reuseLastRx()">复用上次处方</button>
     </div>
   </div>
+  <div id="rxRuleWarn" style="display:none"></div>
   <div id="rxStockWarn" style="display:none"></div>
   <div id="rxArea"></div>
   <div class="rxtotal-row">合计金额：<b id="grandTotal" style="margin-left:4px">¥0.00</b></div>
@@ -1308,6 +1316,7 @@ function calcTotals() {
   (window._trt || []).forEach(a => g += (+a.price || 0) * (+a.times || 1));
   $('grandTotal').textContent = '¥' + g.toFixed(2);
   scheduleStockCheck(); /* 处方变动即触发库存预检（去抖），保证告警条与徽标实时 */
+  scheduleRuleCheck(); /* 同时做规则审核预检，命中硬规则提前告知 */
 }
 document.querySelectorAll('#rxTabs button[data-t]').forEach(b => b.onclick = () => {
   _openSheets[b.dataset.t] = true;
@@ -1388,6 +1397,45 @@ async function runStockCheck() {
       el.innerHTML = stkBadge(it);
     });
   } catch (e) {}
+}
+/* ---------- 处方审核规则（十八反十九畏/用量上限/妊娠禁忌/特殊人群） ----------
+ * 规则命中即拦截保存（后端硬校验），前端只做提前告知；规则优先级高于 AI 审方。 */
+let _ruleTimer = null, _ruleLast = null;
+function scheduleRuleCheck() {
+  if (_ruleTimer) clearTimeout(_ruleTimer);
+  _ruleTimer = setTimeout(runRuleCheck, 500);
+}
+async function runRuleCheck() {
+  const items = collectRx().filter(it => (it.name || '').trim());
+  if (!items.length) { _ruleLast = null; renderRuleWarn(); return; }
+  const p = CUR.patient || {};
+  const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
+  const fd = new FormData();
+  fd.append('items', JSON.stringify(items.map(it => ({ type: it.type, name: it.name, qty: it.qty }))));
+  fd.append('age', age);
+  fd.append('gender', p.gender || '');
+  fd.append('diagnosis', $('f_dx').value || '');
+  try {
+    const r = await fetch(A + 'rx_review', { method: 'POST', body: fd }); const j = await r.json();
+    if (!j.ok) return;
+    _ruleLast = j; renderRuleWarn();
+  } catch (e) {}
+}
+function renderRuleWarn() {
+  const el = $('rxRuleWarn'); if (!el) return;
+  const hits = (_ruleLast && _ruleLast.hits) || [];
+  if (!hits.length) { el.style.display = 'none'; el.className = ''; el.innerHTML = ''; return; }
+  const blk = hits.filter(h => h.level === 'block');
+  const wrn = hits.filter(h => h.level !== 'block');
+  el.className = blk.length ? 'blk' : 'wrn';
+  el.style.display = 'block';
+  let h = '';
+  if (blk.length) h += '<b>⛔ 处方审核未通过（' + blk.length + ' 项硬规则命中，保存会被拒绝）</b>';
+  if (wrn.length) h += (h ? '<br>' : '') + '<b>⚠ 提示（' + wrn.length + ' 项）</b>';
+  const line = (h0, mark) => `<span class="rt"><em>${mark}</em> ${esc(h0.title)}<br><span style="opacity:.85">${esc(h0.detail)}</span></span>`;
+  h += blk.map(x => line(x, '禁')).join('');
+  h += wrn.map(x => line(x, '慎')).join('');
+  el.innerHTML = h;
 }
 function renderStockWarn() {
   const el = $('rxStockWarn'); if (!el) return;

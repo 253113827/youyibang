@@ -261,6 +261,84 @@ function stock_alert_of(array $d, int $days = 90): array {
     return $flags;
 }
 
+/* ============ 处方审核规则库（阶段二第 2 项） ============
+ * 只对中药处方条目做规则匹配（十八反/十九畏、用量上限、妊娠禁忌、特殊人群）。
+ * 返回 [{code,kind,level,title,detail}]，level=block 的项用于拦截保存。
+ * 口径：中药 qty 为每剂克数，一剂一日，故与药典每日用量上限直接比较。 */
+function rx_rule_hits(array $items, array $ctx = []): array {
+    global $pdo;
+    static $rules = null;
+    if ($rules === null) {
+        $rules = [];
+        $rows = $pdo->query('SELECT code, kind, level, title, terms_a, terms_b, max_dose, dose_unit, cond_json, note FROM rx_rules WHERE active=1 ORDER BY id')->fetchAll();
+        foreach ($rows as $r) {
+            $r['a'] = json_decode((string)$r['terms_a'], true) ?: [];
+            $r['b'] = json_decode((string)$r['terms_b'], true) ?: [];
+            $r['cond'] = json_decode((string)$r['cond_json'], true) ?: [];
+            $rules[] = $r;
+        }
+    }
+    $herbs = [];
+    foreach ($items as $it) {
+        if (($it['type'] ?? 'western') !== 'chinese') continue;
+        $nm = trim((string)($it['name'] ?? ''));
+        if ($nm === '') continue;
+        $herbs[] = ['name' => $nm, 'qty' => round((float)($it['qty'] ?? 0), 2)];
+    }
+    if (!$herbs) return [];
+    /* 按术语表命中：药名包含术语即算命中（覆盖制/法/姜/清/炒等炮制前缀） */
+    $hit = function (array $terms) use ($herbs): array {
+        $out = [];
+        foreach ($herbs as $h) {
+            foreach ($terms as $t) {
+                if ($t !== '' && mb_strpos($h['name'], $t) !== false) { $out[$h['name']] = $h['qty']; break; }
+            }
+        }
+        return $out;
+    };
+    $age = (int)($ctx['age'] ?? 0);
+    $pregnant = !empty($ctx['pregnant']);
+    $res = [];
+    foreach ($rules as $r) {
+        if ($r['kind'] === 'pair') {
+            $ha = $hit($r['a']); $hb = $hit($r['b']);
+            if ($ha && $hb) {
+                $res[] = ['code' => $r['code'], 'kind' => 'pair', 'level' => $r['level'], 'title' => $r['title'],
+                    'detail' => '同方出现 ' . implode('、', array_keys($ha)) . ' 与 ' . implode('、', array_keys($hb))
+                        . ($r['note'] ? '｜' . $r['note'] : '')];
+            }
+        } elseif ($r['kind'] === 'limit') {
+            $h = $hit($r['a']);
+            foreach ($h as $nm => $qty) {
+                if ($qty > (float)$r['max_dose']) {
+                    $res[] = ['code' => $r['code'], 'kind' => 'limit', 'level' => $r['level'], 'title' => $r['title'],
+                        'detail' => $nm . ' 每剂 ' . $qty . $r['dose_unit'] . '，超出上限 ' . (float)$r['max_dose'] . $r['dose_unit']
+                            . ($r['note'] ? '｜' . $r['note'] : '')];
+                    break;
+                }
+            }
+        } elseif ($r['kind'] === 'pregnancy') {
+            if (!$pregnant) continue;
+            $h = $hit($r['a']);
+            if ($h) {
+                $res[] = ['code' => $r['code'], 'kind' => 'pregnancy', 'level' => $r['level'], 'title' => $r['title'],
+                    'detail' => '妊娠期出现 ' . implode('、', array_keys($h)) . ($r['note'] ? '｜' . $r['note'] : '')];
+            }
+        } elseif ($r['kind'] === 'special') {
+            $c = $r['cond'];
+            if (isset($c['age_max']) && ($age <= 0 || $age > (int)$c['age_max'])) continue;
+            if (isset($c['age_min']) && ($age <= 0 || $age < (int)$c['age_min'])) continue;
+            $h = $hit($r['a']);
+            if ($h) {
+                $res[] = ['code' => $r['code'], 'kind' => 'special', 'level' => $r['level'], 'title' => $r['title'],
+                    'detail' => '患者 ' . $age . ' 岁，方含 ' . implode('、', array_keys($h)) . ($r['note'] ? '｜' . $r['note'] : '')];
+            }
+        }
+    }
+    return $res;
+}
+
+
 /* 发药清单构建：按处方逐味展开，中药发药量=每剂量×剂数（与收费口径一致）。
  * 药品字典按名称精确匹配；匹配不到标记 matched=false，由发药动作阻断，避免库存失真。 */
 function dispense_build(int $vid): array {
@@ -1367,12 +1445,47 @@ case 'queue': {
 }
 
 /* 保存结构化病历（opd_records + 可选处方批量保存） */
+/* 处方审核预检（规则库）：只读，返回命中项供前端提示；保存时后端会再次硬校验 */
+case 'rx_review': {
+    $raw = (string)($_POST['items'] ?? $_GET['items'] ?? '');
+    $items = json_decode($raw, true);
+    if (!is_array($items)) fail('items 需为 JSON 数组');
+    $age = (int)($_POST['age'] ?? $_GET['age'] ?? 0);
+    $gender = (string)($_POST['gender'] ?? $_GET['gender'] ?? '');
+    $dx = (string)($_POST['diagnosis'] ?? $_GET['diagnosis'] ?? '');
+    /* 妊娠判定：显式 pregnant=1，或女性且诊断含孕产字样（避免额外改患者表结构） */
+    $pregnant = !empty($_POST['pregnant']) || !empty($_GET['pregnant']);
+    if (!$pregnant && $gender === '女' && preg_match('/孕|妊娠|怀|胎|产前|产后/u', $dx)) $pregnant = true;
+    $hits = rx_rule_hits($items, ['age' => $age, 'gender' => $gender, 'pregnant' => $pregnant]);
+    $block = array_values(array_filter($hits, fn($h) => $h['level'] === 'block'));
+    $warn = array_values(array_filter($hits, fn($h) => $h['level'] !== 'block'));
+    ok(['hits' => $hits, 'block_cnt' => count($block), 'warn_cnt' => count($warn), 'pregnant' => $pregnant]);
+}
+
 case 'save_opd': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);
     $aux = $_POST['auxiliary_exam'] ?? '[]';
     $trt = $_POST['treatments'] ?? '[]';
     foreach ([$aux, $trt] as $raw) { json_decode($raw); if (json_last_error() !== JSON_ERROR_NONE) fail('JSON 格式错误'); }
+    /* 规则库硬校验：配伍禁忌/用量上限命中即拒绝保存（规则优先于 AI 审方） */
+    if (!empty($_POST['rx_items'])) {
+        $rxChk = json_decode($_POST['rx_items'], true);
+        if (is_array($rxChk)) {
+            $st = $pdo->prepare('SELECT p.gender, p.age FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+            $st->execute([$vid]);
+            $pt = $st->fetch() ?: [];
+            $ageC = (int)preg_replace('/\D/', '', (string)($pt['age'] ?? ''));
+            $genderC = (string)($pt['gender'] ?? '');
+            $dxC = (string)($_POST['diagnosis'] ?? '');
+            $pregC = ($genderC === '女' && preg_match('/孕|妊娠|怀|胎|产前|产后/u', $dxC)) || !empty($_POST['pregnant']);
+            $hitsC = rx_rule_hits($rxChk, ['age' => $ageC, 'gender' => $genderC, 'pregnant' => $pregC]);
+            $blockC = array_values(array_filter($hitsC, fn($h) => $h['level'] === 'block'));
+            if ($blockC) {
+                fail('处方审核未通过：' . implode('；', array_map(fn($h) => $h['title'] . '（' . $h['detail'] . '）', $blockC)));
+            }
+        }
+    }
     /* 费用分类累计：中药按「每克价×克数×剂数」、西药/输液按「单价×数量」、检查治疗按「单价×次数」
        分类写回 visits.herb_fee/drug_fee/treat_fee，使收费明细与库内口径一致 */
     $fee = ['herb' => 0.0, 'drug' => 0.0, 'treat' => 0.0];
