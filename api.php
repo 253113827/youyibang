@@ -204,6 +204,131 @@ function charge_order_no(): string {
     return $pre . sprintf('%04d', random_int(1000, 9999));
 }
 
+/* ==================== 药品库存台账（阶段一第 2 项） ====================
+ * 库存只能由流水驱动：入库/出库/发药/退药/盘点都要写 stock_moves 并同步 drug_dict.stock。
+ * 失败一律抛 RuntimeException，由调用方回滚事务后再转 fail，避免半截数据。
+ */
+function stock_op(string $type, int $drug_id, float $delta, array $opt = []): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT id, name, stock FROM drug_dict WHERE id=? FOR UPDATE');
+    $st->execute([$drug_id]);
+    $d = $st->fetch();
+    if (!$d) throw new RuntimeException('药品不存在');
+    $before = round((float)$d['stock'], 2);
+    $after = round($before + $delta, 2);
+    if ($after < 0) throw new RuntimeException('库存不足：' . $d['name'] . ' 当前 ' . $before . '，本次变动 ' . $delta);
+    $pdo->prepare('UPDATE drug_dict SET stock=? WHERE id=?')->execute([$after, $drug_id]);
+    $pdo->prepare('INSERT INTO stock_moves (drug_id, batch_id, type, qty, before_stock, after_stock, ref_type, ref_id, note, operator)
+        VALUES (?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$drug_id, $opt['batch_id'] ?? null, $type, $delta, $before, $after,
+                   $opt['ref_type'] ?? '', $opt['ref_id'] ?? null, mb_substr((string)($opt['note'] ?? ''), 0, 200), charge_operator()]);
+    return ['drug_id' => $drug_id, 'before' => $before, 'after' => $after, 'move_id' => (int)$pdo->lastInsertId()];
+}
+
+/* 按效期先到期先出扣批次；期初批次（效期空）优先出，符合"先入先出"实际。 */
+function stock_take_batches(int $drug_id, float $qty): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT id, batch_no, remain FROM stock_batches WHERE drug_id=? AND remain>0
+        ORDER BY (expire_date IS NULL) DESC, expire_date ASC, id ASC FOR UPDATE');
+    $st->execute([$drug_id]);
+    $need = round($qty, 2);
+    $taken = [];
+    foreach ($st->fetchAll() as $b) {
+        if ($need <= 0) break;
+        $take = min(round((float)$b['remain'], 2), $need);
+        if ($take <= 0) continue;
+        $pdo->prepare('UPDATE stock_batches SET remain = remain - ? WHERE id=?')->execute([$take, $b['id']]);
+        $taken[] = ['batch_id' => (int)$b['id'], 'batch_no' => $b['batch_no'], 'qty' => $take];
+        $need = round($need - $take, 2);
+    }
+    if ($need > 0) throw new RuntimeException('批次可用量不足，尚缺 ' . $need);
+    return $taken;
+}
+
+/* 低库存/效期预警判定（统一口径，页面与接口共用） */
+function stock_alert_of(array $d, int $days = 90): array {
+    $stock = (float)$d['stock'];
+    $min = (float)($d['min_stock'] ?? 0);
+    $near = $d['near_expire'] ?? null;
+    $flags = [];
+    if ($min > 0 && $stock <= $min) $flags[] = '低库存';
+    if ($stock <= 0) $flags[] = '缺货';
+    if ($near) {
+        $left = (int)floor((strtotime($near) - strtotime(date('Y-m-d'))) / 86400);
+        if ($left < 0) $flags[] = '已过期';
+        elseif ($left <= $days) $flags[] = '近效期' . $left . '天';
+    }
+    return $flags;
+}
+
+/* 发药清单构建：按处方逐味展开，中药发药量=每剂量×剂数（与收费口径一致）。
+ * 药品字典按名称精确匹配；匹配不到标记 matched=false，由发药动作阻断，避免库存失真。 */
+function dispense_build(int $vid): array {
+    global $pdo;
+    $items = [];
+    $st = $pdo->prepare('SELECT id, type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([$vid]);
+    foreach ($st->fetchAll() as $rx) {
+        $arr = json_decode((string)$rx['items'], true);
+        if (!is_array($arr)) continue;
+        $doses = $rx['type'] === 'chinese' ? max(1, (int)($rx['doses'] ?: 1)) : 1;
+        foreach ($arr as $it) {
+            $name = trim((string)($it['name'] ?? ''));
+            if ($name === '') continue;
+            $qty = round((float)($it['qty'] ?? 0) * ($rx['type'] === 'chinese' ? $doses : 1), 2);
+            if ($qty <= 0) continue;
+            $st2 = $pdo->prepare('SELECT id, spec, unit, stock FROM drug_dict WHERE name=? LIMIT 1');
+            $st2->execute([$name]);
+            $d = $st2->fetch();
+            $items[] = [
+                'prescription_id' => (int)$rx['id'],
+                'drug_id' => $d ? (int)$d['id'] : null,
+                'name' => $name,
+                'spec' => $d ? (string)$d['spec'] : '',
+                'qty' => $qty,
+                'unit' => $d ? (string)$d['unit'] : (string)($it['qty_unit'] ?? ''),
+                'stock' => $d ? round((float)$d['stock'], 2) : null,
+                'matched' => $d ? true : false,
+                'enough' => $d ? (round((float)$d['stock'], 2) >= $qty) : false,
+            ];
+        }
+    }
+    return $items;
+}
+
+/* 三单联动核销（阶段一第 4 项）：处方、收费单、发药单一致性核对。
+ * 差异类型：未收费 / 已收费未发药 / 已发药未收费 / 金额不一致（收费后改处方）/ 无处方却发药。
+ * 金额不一致按"当前处方应收费"与"已收款金额"比对，用于发现收费后改方导致的账实不符。 */
+function reconcile_of(int $vid): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT v.id, v.patient_id, v.status, v.pay_status, v.reg_fee, v.total_fee, v.registered_at, p.name, p.phone
+        FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+    $st->execute([$vid]);
+    $v = $st->fetch();
+    if (!$v) return [];
+    $st = $pdo->prepare('SELECT id, order_no, total, status, paid_at FROM charge_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1');
+    $st->execute([$vid]);
+    $ch = $st->fetch() ?: null;
+    $st = $pdo->prepare('SELECT id, status, issued_at, returned_at FROM dispense_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1');
+    $st->execute([$vid]);
+    $dp = $st->fetch() ?: null;
+    $st = $pdo->prepare('SELECT COUNT(*) c, COALESCE(SUM(total),0) s FROM prescriptions WHERE visit_id=?');
+    $st->execute([$vid]);
+    $rx = $st->fetch();
+    $should = charge_build_items($vid);
+    $diff = [];
+    if (!$ch) $diff[] = '未收费';
+    elseif ($ch['status'] !== 'paid') $diff[] = '收费单状态「' . $ch['status'] . '」';
+    if ($ch && $ch['status'] === 'paid' && !$dp) $diff[] = '已收费未发药';
+    if ($dp && $dp['status'] === 'issued' && !$ch) $diff[] = '已发药未收费';
+    if ($ch && $ch['status'] === 'paid' && abs((float)$ch['total'] - (float)$should['total']) > 0.01)
+        $diff[] = '金额不一致（已收 ' . $ch['total'] . ' / 当前应收 ' . $should['total'] . '）';
+    if ($dp && $dp['status'] === 'issued' && (int)$rx['c'] === 0) $diff[] = '无处方却发药';
+    return ['visit' => $v, 'charge' => $ch, 'dispense' => $dp,
+            'rx' => ['cnt' => (int)$rx['c'], 'total' => round((float)$rx['s'], 2)],
+            'should' => $should['total'], 'diff' => $diff];
+}
+
 /* 日结口径：收款按 paid_at 归日（含已退费的单——钱确实收过，审计要求发生过即记），
    退费按 refund_at 归日单列，净额 = 收款 − 退费；待收费按建单日统计。 */
 function cashier_summary(string $day): array {
@@ -2195,6 +2320,390 @@ case 'cashier_close': {
         ->execute([$day, $s['orders_cnt'], $s['amount'], $s['refund_cnt'], $s['refund_amount'],
                    json_encode($s['by_method'], JSON_UNESCAPED_UNICODE), charge_operator()]);
     ok($s + ['date' => $day, 'closed_at' => date('Y-m-d H:i:s')]);
+}
+
+/* ============ 药品库存台账：列表 / 维护 / 入库 / 出库 / 盘点 / 批次 / 流水 / 预警 ============ */
+case 'stock_list': {
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $onlyAlert = !empty($_GET['alert']);
+    $limit = min(300, max(1, (int)($_GET['limit'] ?? 200)));
+    $w = '1=1';
+    $args = [];
+    if ($kw !== '') {
+        $w .= ' AND (d.name LIKE ? OR d.spec LIKE ? OR d.manufacturer LIKE ?)';
+        $like = '%' . $kw . '%';
+        array_push($args, $like, $like, $like);
+    }
+    $sql = "SELECT d.id, d.name, d.spec, d.manufacturer, d.type, d.unit, d.price, d.stock, d.min_stock,
+        (SELECT COUNT(*) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) batch_cnt,
+        (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire
+        FROM drug_dict d WHERE $w ORDER BY d.name";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    $rows = $st->fetchAll();
+    foreach ($rows as &$r) $r['alerts'] = stock_alert_of($r);
+    unset($r);
+    /* 预警计数按全部匹配药品统计，不受 limit 影响 */
+    $cnt = ['total' => count($rows), 'low' => 0, 'out' => 0, 'near' => 0, 'expired' => 0];
+    foreach ($rows as $r) {
+        foreach ($r['alerts'] as $a) {
+            if ($a === '缺货') $cnt['out']++;
+            elseif ($a === '低库存') $cnt['low']++;
+            elseif ($a === '已过期') $cnt['expired']++;
+            elseif (strpos($a, '近效期') === 0) $cnt['near']++;
+        }
+    }
+    if ($onlyAlert) $rows = array_values(array_filter($rows, fn($x) => !empty($x['alerts'])));
+    $rows = array_slice($rows, 0, $limit);
+    ok(['rows' => $rows, 'cnt' => $cnt]);
+}
+
+/* 药品主数据维护：新增/编辑名称、规格、单位、价格、低库存阈值（库存不在此改，只走流水） */
+case 'stock_drug_save': {
+    $id = (int)($_POST['id'] ?? 0);
+    $name = trim((string)($_POST['name'] ?? ''));
+    if ($name === '') fail('药品名称必填');
+    $type = ($_POST['type'] ?? 'western') === 'chinese' ? 'chinese' : 'western';
+    $spec = mb_substr(trim((string)($_POST['spec'] ?? '')), 0, 100);
+    $manu = mb_substr(trim((string)($_POST['manufacturer'] ?? '')), 0, 100);
+    $unit = mb_substr(trim((string)($_POST['unit'] ?? '')), 0, 20);
+    $price = max(0, round((float)($_POST['price'] ?? 0), 2));
+    $minStock = max(0, round((float)($_POST['min_stock'] ?? 0), 2));
+    if ($id > 0) {
+        $st = $pdo->prepare('SELECT id FROM drug_dict WHERE id=?');
+        $st->execute([$id]);
+        if (!$st->fetchColumn()) fail('药品不存在', 404);
+        $pdo->prepare('UPDATE drug_dict SET name=?, spec=?, manufacturer=?, type=?, unit=?, price=?, min_stock=? WHERE id=?')
+            ->execute([$name, $spec, $manu, $type, $unit, $price, $minStock, $id]);
+        ok(['id' => $id, 'updated' => true]);
+    }
+    $pdo->prepare('INSERT INTO drug_dict (name, spec, manufacturer, type, unit, price, min_stock, stock) VALUES (?,?,?,?,?,?,?,0)')
+        ->execute([$name, $spec, $manu, $type, $unit, $price, $minStock]);
+    ok(['id' => (int)$pdo->lastInsertId(), 'created' => true]);
+}
+
+/* 入库：建批次（含效期/进价/供应商）+ 流水，库存随之增加 */
+case 'stock_in': {
+    $drugId = (int)($_POST['drug_id'] ?? 0);
+    $qty = round((float)($_POST['qty'] ?? 0), 2);
+    $batch = mb_substr(trim((string)($_POST['batch_no'] ?? '')), 0, 40);
+    $supplier = mb_substr(trim((string)($_POST['supplier'] ?? '')), 0, 60);
+    $cost = round((float)($_POST['cost_price'] ?? 0), 4);
+    $exp = trim((string)($_POST['expire_date'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    if ($drugId <= 0) fail('缺少药品');
+    if ($qty <= 0) fail('入库数量必须大于 0');
+    if ($exp !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $exp)) fail('效期格式应为 YYYY-MM-DD');
+    try {
+        $pdo->beginTransaction();
+        $pdo->prepare('INSERT INTO stock_batches (drug_id, batch_no, supplier, qty, remain, cost_price, expire_date, operator) VALUES (?,?,?,?,?,?,?,?)')
+            ->execute([$drugId, $batch, $supplier, $qty, $qty, $cost, $exp ?: null, charge_operator()]);
+        $bid = (int)$pdo->lastInsertId();
+        $r = stock_op('in', $drugId, $qty, ['batch_id' => $bid, 'ref_type' => 'in', 'note' => $note]);
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail($e->getMessage());
+    }
+    ok(['batch_id' => $bid, 'drug_id' => $drugId, 'qty' => $qty, 'stock' => $r['after']]);
+}
+
+/* 出库：领用/报损/退供应商，按效期先到期先出扣批次 */
+case 'stock_out': {
+    $drugId = (int)($_POST['drug_id'] ?? 0);
+    $qty = round((float)($_POST['qty'] ?? 0), 2);
+    $type = (string)($_POST['type'] ?? 'use');
+    $note = trim((string)($_POST['note'] ?? ''));
+    if (!in_array($type, ['use', 'loss', 'return_supplier'], true)) fail('出库类型非法');
+    if ($drugId <= 0) fail('缺少药品');
+    if ($qty <= 0) fail('出库数量必须大于 0');
+    try {
+        $pdo->beginTransaction();
+        $st = $pdo->prepare('SELECT stock, name FROM drug_dict WHERE id=?');
+        $st->execute([$drugId]);
+        $d = $st->fetch();
+        if (!$d) throw new RuntimeException('药品不存在');
+        if (round((float)$d['stock'], 2) < $qty) throw new RuntimeException('库存不足：' . $d['name'] . ' 当前 ' . round((float)$d['stock'], 2) . '，本次需 ' . $qty);
+        $taken = stock_take_batches($drugId, $qty);
+        $r = stock_op($type, $drugId, -$qty, ['batch_id' => $taken[0]['batch_id'], 'ref_type' => $type, 'note' => $note]);
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail($e->getMessage());
+    }
+    ok(['drug_id' => $drugId, 'qty' => -$qty, 'stock' => $r['after'], 'batches' => $taken]);
+}
+
+/* 盘点：按实盘数量调整总库存，差额走 adjust 流水（盘亏扣批次、盘盈建批次） */
+case 'stock_adjust': {
+    $drugId = (int)($_POST['drug_id'] ?? 0);
+    $actual = round((float)($_POST['qty_actual'] ?? -1), 2);
+    $note = trim((string)($_POST['note'] ?? ''));
+    if ($drugId <= 0) fail('缺少药品');
+    if ($actual < 0) fail('盘点数量不能为负');
+    try {
+        $pdo->beginTransaction();
+        $st = $pdo->prepare('SELECT stock FROM drug_dict WHERE id=? FOR UPDATE');
+        $st->execute([$drugId]);
+        $cur = round((float)($st->fetchColumn() ?: 0), 2);
+        $delta = round($actual - $cur, 2);
+        if ($delta == 0.0) {
+            $pdo->commit();
+            ok(['drug_id' => $drugId, 'delta' => 0, 'stock' => $cur, 'note' => '账实一致']);
+        }
+        if ($delta < 0) {
+            stock_take_batches($drugId, -$delta);
+        } else {
+            $pdo->prepare('INSERT INTO stock_batches (drug_id, batch_no, supplier, qty, remain, cost_price, expire_date, operator) VALUES (?,?,?,?,?,?,NULL,?)')
+                ->execute([$drugId, '盘盈', '盘点盈余', $delta, $delta, 0, charge_operator()]);
+        }
+        $r = stock_op('adjust', $drugId, $delta, ['ref_type' => 'adjust', 'note' => $note !== '' ? $note : '盘点调整']);
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail($e->getMessage());
+    }
+    ok(['drug_id' => $drugId, 'delta' => $delta, 'before' => $r['before'], 'after' => $r['after']]);
+}
+
+/* 批次明细：按效期排序（期初批次效期空，排最前） */
+case 'stock_batches': {
+    $drugId = (int)($_GET['drug_id'] ?? 0);
+    $st = $pdo->prepare('SELECT id, batch_no, supplier, qty, remain, cost_price, expire_date, in_at, operator FROM stock_batches
+        WHERE drug_id=? ORDER BY (expire_date IS NULL) DESC, expire_date ASC, id ASC');
+    $st->execute([$drugId]);
+    ok(['drug_id' => $drugId, 'rows' => $st->fetchAll()]);
+}
+
+/* 出入库流水查询 */
+case 'stock_moves': {
+    $drugId = (int)($_GET['drug_id'] ?? 0);
+    $date = trim((string)($_GET['date'] ?? ''));
+    $type = (string)($_GET['type'] ?? '');
+    $limit = min(300, max(1, (int)($_GET['limit'] ?? 100)));
+    $w = '1=1';
+    $args = [];
+    if ($drugId > 0) { $w .= ' AND m.drug_id=?'; $args[] = $drugId; }
+    if ($date !== '') {
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+        $w .= ' AND DATE(m.created_at)=?';
+        $args[] = $date;
+    }
+    if (in_array($type, ['in', 'dispense', 'dispense_return', 'use', 'loss', 'adjust', 'return_supplier'], true)) {
+        $w .= ' AND m.type=?';
+        $args[] = $type;
+    }
+    $sql = "SELECT m.*, d.name, d.unit FROM stock_moves m JOIN drug_dict d ON d.id=m.drug_id WHERE $w ORDER BY m.id DESC LIMIT $limit";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    ok(['rows' => $st->fetchAll()]);
+}
+
+/* 预警汇总：缺货 / 低库存 / 已过期 / 近效期 */
+case 'stock_alerts': {
+    $days = (int)($_GET['days'] ?? 90);
+    if ($days < 1) $days = 90;
+    $st = $pdo->query("SELECT d.id, d.name, d.spec, d.unit, d.stock, d.min_stock,
+        (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire FROM drug_dict d");
+    $out = ['low' => [], 'out' => [], 'expired' => [], 'near' => []];
+    foreach ($st->fetchAll() as $d) {
+        if ((float)$d['stock'] <= 0) { $out['out'][] = $d; continue; }
+        if ((float)$d['min_stock'] > 0 && (float)$d['stock'] <= (float)$d['min_stock']) $out['low'][] = $d;
+        $flags = stock_alert_of($d, $days);
+        if (in_array('已过期', $flags, true)) $out['expired'][] = $d;
+        foreach ($flags as $x) if (strpos($x, '近效期') === 0) { $out['near'][] = $d; break; }
+    }
+    ok(['days' => $days, 'low' => $out['low'], 'out' => $out['out'], 'expired' => $out['expired'], 'near' => $out['near']]);
+}
+
+/* ============ 发药与退药：预览 / 发药 / 退药 / 列表 / 详情 ============ */
+/* 发药预览：展开应发清单、标注库存可用性、带收费状态（未收费不可发药） */
+case 'dispense_preview': {
+    $vid = (int)($_POST['visit_id'] ?? $_GET['visit_id'] ?? 0);
+    check_visit($vid);
+    $items = dispense_build($vid);
+    $st = $pdo->prepare("SELECT id, order_no, status, total, paid_at FROM charge_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1");
+    $st->execute([$vid]);
+    $charge = $st->fetch() ?: null;
+    $st = $pdo->prepare("SELECT id, status, issued_at, operator FROM dispense_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1");
+    $st->execute([$vid]);
+    $disp = $st->fetch() ?: null;
+    $st = $pdo->prepare('SELECT p.name, p.gender, p.age, p.phone, p.archive_no FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+    $st->execute([$vid]);
+    ok(['visit_id' => $vid, 'patient' => $st->fetch() ?: [], 'items' => $items, 'charge' => $charge,
+        'dispense' => $disp, 'paid' => ($charge && $charge['status'] === 'paid')]);
+}
+
+/* 发药：仅已收款就诊可发；逐味扣批次库存并留痕；同一就诊已发药则拒绝重复 */
+case 'dispense_issue': {
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    check_visit($vid);
+    try {
+        $pdo->beginTransaction();
+        $st = $pdo->prepare('SELECT * FROM charge_orders WHERE visit_id=? ORDER BY id DESC LIMIT 1');
+        $st->execute([$vid]);
+        $ch = $st->fetch();
+        if (!$ch || $ch['status'] !== 'paid') throw new RuntimeException('该就诊尚未收费，不能发药（先收款再发药）');
+        $st = $pdo->prepare("SELECT id FROM dispense_orders WHERE visit_id=? AND status='issued'");
+        $st->execute([$vid]);
+        if ($st->fetchColumn()) throw new RuntimeException('该就诊已发过药，如需调整请先退药');
+        $items = dispense_build($vid);
+        if (!$items) throw new RuntimeException('该就诊没有处方药品');
+        foreach ($items as $it) {
+            if (!$it['matched']) throw new RuntimeException('药品字典缺「' . $it['name'] . '」，请先建档再发药');
+            if (!$it['enough']) throw new RuntimeException('库存不足：「' . $it['name'] . '」当前 ' . $it['stock'] . '，需发 ' . $it['qty']);
+        }
+        $st = $pdo->prepare('SELECT patient_id FROM visits WHERE id=?');
+        $st->execute([$vid]);
+        $pid = (int)$st->fetchColumn();
+        $pdo->prepare('INSERT INTO dispense_orders (visit_id, patient_id, charge_order_id, status, operator, issued_at) VALUES (?,?,?,?,?,NOW())')
+            ->execute([$vid, $pid, (int)$ch['id'], 'issued', charge_operator()]);
+        $oid = (int)$pdo->lastInsertId();
+        $ins = $pdo->prepare('INSERT INTO dispense_items (order_id, prescription_id, drug_id, name, spec, qty, unit, batch_json) VALUES (?,?,?,?,?,?,?,?)');
+        foreach ($items as $it) {
+            $taken = stock_take_batches($it['drug_id'], $it['qty']);
+            stock_op('dispense', $it['drug_id'], -$it['qty'], ['ref_type' => 'dispense', 'ref_id' => $oid, 'note' => '发药']);
+            $ins->execute([$oid, $it['prescription_id'], $it['drug_id'], $it['name'], $it['spec'], $it['qty'], $it['unit'],
+                           json_encode($taken, JSON_UNESCAPED_UNICODE)]);
+        }
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail($e->getMessage());
+    }
+    ok(['order_id' => $oid, 'visit_id' => $vid, 'items' => count($items), 'status' => 'issued']);
+}
+
+/* 退药：按发药时记录的批次明细回补库存，整单退 */
+case 'dispense_return': {
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    try {
+        $pdo->beginTransaction();
+        $st = $pdo->prepare('SELECT * FROM dispense_orders WHERE id=? FOR UPDATE');
+        $st->execute([$oid]);
+        $o = $st->fetch();
+        if (!$o) throw new RuntimeException('发药单不存在');
+        if ($o['status'] !== 'issued') throw new RuntimeException('仅已发药单可退药，当前「' . $o['status'] . '」');
+        $st = $pdo->prepare('SELECT * FROM dispense_items WHERE order_id=?');
+        $st->execute([$oid]);
+        foreach ($st->fetchAll() as $it) {
+            if (!$it['drug_id']) continue;
+            $qty = round((float)$it['qty'], 2);
+            $taken = json_decode((string)$it['batch_json'], true);
+            foreach (is_array($taken) ? $taken : [] as $b) {
+                $pdo->prepare('UPDATE stock_batches SET remain = remain + ? WHERE id=?')
+                    ->execute([$b['qty'], (int)$b['batch_id']]);
+            }
+            stock_op('dispense_return', (int)$it['drug_id'], $qty, ['ref_type' => 'dispense_return', 'ref_id' => $oid, 'note' => '退药回库']);
+            $pdo->prepare('UPDATE dispense_items SET returned_qty=qty WHERE id=?')->execute([(int)$it['id']]);
+        }
+        $pdo->prepare("UPDATE dispense_orders SET status='returned', returned_at=NOW(), return_reason=? WHERE id=?")
+            ->execute([mb_substr($reason, 0, 200), $oid]);
+        $pdo->commit();
+    } catch (RuntimeException $e) {
+        $pdo->rollBack();
+        fail($e->getMessage());
+    }
+    ok(['order_id' => $oid, 'status' => 'returned', 'reason' => $reason]);
+}
+
+/* 发药队列：当日已收款的就诊（待发药 / 已发药），供药房发药台左栏 */
+case 'dispense_queue': {
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $st = $pdo->prepare("SELECT v.id, v.pay_status, p.name, p.gender, p.age, p.phone,
+            (SELECT o.order_no FROM charge_orders o WHERE o.visit_id=v.id AND o.status='paid' ORDER BY o.id DESC LIMIT 1) charge_no,
+            (SELECT o.total FROM charge_orders o WHERE o.visit_id=v.id AND o.status='paid' ORDER BY o.id DESC LIMIT 1) charge_total,
+            (SELECT d.id FROM dispense_orders d WHERE d.visit_id=v.id ORDER BY d.id DESC LIMIT 1) disp_id,
+            (SELECT d.status FROM dispense_orders d WHERE d.visit_id=v.id ORDER BY d.id DESC LIMIT 1) disp_status,
+            (SELECT COUNT(*) FROM prescriptions rx WHERE rx.visit_id=v.id) rx_cnt
+        FROM visits v JOIN patients p ON p.id=v.patient_id
+        WHERE DATE(v.registered_at)=? AND EXISTS (SELECT 1 FROM charge_orders o WHERE o.visit_id=v.id AND o.status='paid')
+        ORDER BY v.id DESC LIMIT 200");
+    $st->execute([$date]);
+    ok(['date' => $date, 'rows' => $st->fetchAll()]);
+}
+
+/* 发药单列表 */
+case 'dispense_list': {
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $status = (string)($_GET['status'] ?? '');
+    $limit = min(200, max(1, (int)($_GET['limit'] ?? 100)));
+    $w = 'DATE(o.created_at)=?';
+    $args = [$date];
+    if (in_array($status, ['issued', 'returned'], true)) { $w .= ' AND o.status=?'; $args[] = $status; }
+    $sql = "SELECT o.id, o.visit_id, o.patient_id, o.status, o.issued_at, o.returned_at, o.operator,
+                   p.name, p.gender, p.age, p.phone,
+                   (SELECT COUNT(*) FROM dispense_items i WHERE i.order_id=o.id) item_cnt
+            FROM dispense_orders o JOIN patients p ON p.id=o.patient_id WHERE $w ORDER BY o.id DESC LIMIT $limit";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    ok(['date' => $date, 'rows' => $st->fetchAll()]);
+}
+
+/* 发药单详情 */
+case 'dispense_get': {
+    $oid = (int)($_GET['order_id'] ?? $_POST['order_id'] ?? 0);
+    $st = $pdo->prepare('SELECT o.*, p.name, p.gender, p.age, p.phone, v.registered_at
+        FROM dispense_orders o JOIN patients p ON p.id=o.patient_id LEFT JOIN visits v ON v.id=o.visit_id WHERE o.id=?');
+    $st->execute([$oid]);
+    $o = $st->fetch();
+    if (!$o) fail('发药单不存在', 404);
+    $st = $pdo->prepare('SELECT * FROM dispense_items WHERE order_id=? ORDER BY id');
+    $st->execute([$oid]);
+    ok(['order' => $o, 'items' => $st->fetchAll()]);
+}
+
+/* ============ 三单联动核销：当日 / 单就诊 ============ */
+/* 当日核销：只返回存在差异的就诊，附汇总 */
+case 'reconcile_day': {
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $st = $pdo->prepare("SELECT v.id FROM visits v WHERE DATE(v.registered_at)=? AND (
+        EXISTS (SELECT 1 FROM prescriptions rx WHERE rx.visit_id=v.id)
+        OR EXISTS (SELECT 1 FROM charge_orders o WHERE o.visit_id=v.id)
+        OR EXISTS (SELECT 1 FROM dispense_orders d WHERE d.visit_id=v.id))
+        ORDER BY v.id DESC");
+    $st->execute([$date]);
+    $rows = [];
+    $cnt = ['visits' => 0, 'diff' => 0, 'paid_no_dispense' => 0, 'amount_mismatch' => 0, 'unpaid' => 0];
+    foreach ($st->fetchAll() as $x) {
+        $r = reconcile_of((int)$x['id']);
+        if (!$r) continue;
+        $cnt['visits']++;
+        if (!$r['diff']) continue;
+        $cnt['diff']++;
+        foreach ($r['diff'] as $d) {
+            if ($d === '已收费未发药') $cnt['paid_no_dispense']++;
+            if (strpos($d, '金额不一致') === 0) $cnt['amount_mismatch']++;
+            if ($d === '未收费') $cnt['unpaid']++;
+        }
+        $rows[] = $r;
+    }
+    ok(['date' => $date, 'rows' => $rows, 'cnt' => $cnt]);
+}
+
+/* 单就诊核销明细：三单逐项对照 */
+case 'reconcile_visit': {
+    $vid = (int)($_GET['visit_id'] ?? $_POST['visit_id'] ?? 0);
+    check_visit($vid);
+    $r = reconcile_of($vid);
+    if (!$r) fail('就诊不存在', 404);
+    $ci = [];
+    $di = [];
+    if ($r['charge']) {
+        $st = $pdo->prepare('SELECT kind, name, spec, qty, unit_price, amount FROM charge_items WHERE order_id=? ORDER BY id');
+        $st->execute([(int)$r['charge']['id']]);
+        $ci = $st->fetchAll();
+    }
+    if ($r['dispense']) {
+        $st = $pdo->prepare('SELECT name, spec, qty, unit, returned_qty FROM dispense_items WHERE order_id=? ORDER BY id');
+        $st->execute([(int)$r['dispense']['id']]);
+        $di = $st->fetchAll();
+    }
+    ok(['visit_id' => $vid, 'reconcile' => $r, 'charge_items' => $ci, 'dispense_items' => $di]);
 }
 
 /* 修改接诊挂号费 */

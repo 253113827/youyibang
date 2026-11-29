@@ -138,3 +138,67 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 
 ### 日结口径（审计要求）
 收款按 `paid_at` 归日，**包含当日已退费的单**（钱确实收过，发生过即记）；退费按 `refund_at` 归日单列；`net_amount = 收款 − 退费`；待收费按建单日统计。关账后可补收款并重新关账。
+
+## 药品库存台账（2026-11-29）
+
+阶段一第 2 项。数据表 `stock_batches`（批次：批号/供应商/进价/效期/remain）、`stock_moves`（流水：type 含 in|dispense|dispense_return|use|loss|adjust|return_supplier，前后库存留痕）；`drug_dict` 增 `min_stock`，`stock` 由 INT 改 DECIMAL(10,2)。迁移脚本 `sql/migrate_stock.sql`。前端页面 `stock.php`。
+
+### 规则
+- 库存唯一变更入口是流水：`stock_in`（建批次+in）/`stock_out`（use|loss|return_supplier）/`stock_adjust`（盘点）以及发药侧 `dispense`/`dispense_return`。`stock_drug_save` 只改主数据，**不改库存**。
+- 扣减一律按效期先到期先出：`ORDER BY (expire_date IS NULL) DESC, expire_date ASC, id ASC FOR UPDATE`（期初结转批次效期为空，排最后）。
+- 任何导致库存为负的操作整体回滚并拒绝，不允许半截扣减。
+- 盘亏走批次扣减，盘盈自动建「盘盈」批次（效期空、进价 0）。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `stock_list` | GET | `kw`（名称/规格/厂家）`alert=1`（仅预警）`limit`≤300 | `{"rows":[{id,name,spec,manufacturer,type,unit,price,stock,min_stock,batch_cnt,near_expire,alerts:[...]}],"cnt":{total,low,out,near,expired}}`；预警计数按全量匹配统计，不受 limit 影响 |
+| `stock_drug_save` | POST | `id`（0=新增）`name`(必填)`spec` `manufacturer` `type`(western\|chinese) `unit` `price` `min_stock` | `{"id","created"\|"updated"}` |
+| `stock_in` | POST | `drug_id` `qty`(>0) `batch_no` `supplier` `cost_price` `expire_date`(YYYY-MM-DD，可空) `note` | `{"batch_id","drug_id","qty","stock"}`；效期格式错/数量≤0 拒绝 |
+| `stock_out` | POST | `drug_id` `qty`(>0) `type`(use\|loss\|return_supplier) `note` | `{"drug_id","qty":<负>,"stock","batches":[{batch_id,qty}]}`；超量拒绝并报当前库存 |
+| `stock_adjust` | POST | `drug_id` `qty_actual`(≥0) `note` | `{"drug_id","delta","before","after"}`；delta=0 返回「账实一致」 |
+| `stock_batches` | GET | `drug_id` | `{"rows":[{id,batch_no,supplier,qty,remain,cost_price,expire_date,in_at,operator}]}` |
+| `stock_moves` | GET | `drug_id` `date` `type` `limit`≤300 | `{"rows":[{...流水字段,name,unit}]}` |
+| `stock_alerts` | GET | `days`（近效期天数，默认 90） | `{"days","low":[],"out":[],"expired":[],"near":[]}` |
+
+### 预警口径
+`缺货`（stock≤0）/`低库存`（min_stock>0 且 stock≤min_stock）/`已过期`（有 remain 批次效期已过）/`近效期N天`（效期在 N 天内）。
+
+### 上线数据
+现有 50 种药品按上线时库存做成「期初结转」批次（batch_no=`期初结转`，remain 合计 22970）+ 50 条 `in` 流水，作为正式基线，非测试数据。
+
+## 发药与退药（2026-11-29）
+
+阶段一第 3 项。数据表 `dispense_orders`（status pending|issued|returned）、`dispense_items`（含 `batch_json` 记录实际扣减批次，退药按此回补）。迁移脚本 `sql/migrate_dispense.sql`。前端页面 `dispense.php`。
+
+### 规则
+- **先收款再发药**：`dispense_issue` 前置校验最新收费单 `status='paid'`，未收费直接拒绝。
+- 应发量按处方展开：中药 `每剂量 × 剂数`，西药/输液 `单价数量项 × 1`。药品名与 `drug_dict` 精确匹配，匹配不到标 `matched:false` 并阻断发药。
+- 发药逐味走 `stock_take_batches` + `stock_op('dispense')`，扣减批次写入 `dispense_items.batch_json`；任一味失败整体回滚。
+- 退药按 `batch_json` 回补对应批次 `remain` + `stock_op('dispense_return')`，置 `returned_qty=qty`；重复发药/重复退药均拒绝。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `dispense_queue` | GET | `date` | `{"rows":[{id,name,gender,age,phone,charge_no,charge_total,disp_id,disp_status,rx_cnt}]}`；仅当日已收款就诊 |
+| `dispense_preview` | GET/POST | `visit_id` | `{"patient":{...},"items":[{name,spec,qty,unit,stock,enough,matched}],"charge":{...},"dispense":{...},"paid":bool}` |
+| `dispense_issue` | POST | `visit_id` | `{"order_id","items":<项数>}`；未收费/已发过/药品未建档/库存不足均拒绝 |
+| `dispense_return` | POST | `order_id` `reason` | `{"order_id","status":"returned","items":<回补项数>}`；仅 issued 单 |
+| `dispense_list` | GET | `date` `status`（issued\|returned）`limit`≤200 | `{"rows":[{id,visit_id,patient_id,status,issued_at,returned_at,operator,name,gender,age,phone,item_cnt}]}` |
+| `dispense_get` | GET | `order_id` | `{"order":{...},"items":[{name,spec,qty,unit,returned_qty,batch_json}]}` |
+
+## 三单联动核销（2026-11-29）
+
+阶段一第 4 项。只读稽核，不改任何数据。后端函数 `reconcile_of($vid)`，前端页面 `reconcile.php`。
+
+### 差异判定口径
+`未收费`（有处方无已收款单）/`收费单状态「x」`（非 paid）/`已收费未发药`/`已发药未收费`/`金额不一致（已收 X / 当前应收 Y）`（收费单 total 与按当前处方重算的应收不等）/`无处方却发药`。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `reconcile_day` | GET | `date` | `{"rows":[<有差异就诊的核销对象>],"cnt":{visits,diff,paid_no_dispense,amount_mismatch,unpaid}}`；`visits` 为当日有处方/收费/发药任一记录的就诊数，`rows` 只含有差异的 |
+| `reconcile_visit` | GET/POST | `visit_id` | `{"reconcile":{...},"charge_items":[...],"dispense_items":[...]}`；三单逐项对照 |
+
+### 已知局限
+「金额不一致」按当前处方重算比对；医生收费后又改方（再改回）时，收费单只存当时金额、不存处方快照版本，历史中间态不可追溯。
