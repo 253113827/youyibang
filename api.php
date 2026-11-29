@@ -83,6 +83,13 @@ pre { white-space: pre-wrap; font: inherit; }
 .phimg img { width: 62mm; height: 62mm; object-fit: cover; border: 1px solid #999; }
 .phtxt { flex: 1; font-size: 10pt; line-height: 1.6; }
 .phtxt b { display: block; margin-bottom: 3px; }
+.dchart { margin: 4px 0 2px; }
+.dchart td, .dchart th { text-align: center; padding: 3px 2px; font-size: 8.5pt; }
+.dchart td { width: 9%; }
+.dchart td span { display: block; font-size: 8pt; font-weight: bold; min-height: 11px; }
+.dchart td.hit { border-width: 2px; }
+.dchart th.qh { width: 8%; font-size: 8.5pt; }
+.dlegend { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
 </style></head><body>
 <div class="noprint"><button onclick="window.print()">🖨 打印 / 另存为 PDF</button></div>
 <h1>有医帮 · 中医门诊病历</h1>
@@ -4511,6 +4518,42 @@ case 'print_opd': {
         (string)($insArr['tongue_body'] ?? '') !== '' ? '舌质' . $insArr['tongue_body'] : '',
         (string)($insArr['tongue_coat'] ?? '') !== '' ? '舌苔' . $insArr['tongue_coat'] : '',
     ])));
+    /* 牙位记录：FDI 四象限牙位图（图形化进打印件）。诊室实际打印多为黑白激光，
+     * 所以状态用字符标记（龋/缺/补/冠/根管/拔/松动/阻生）而不是靠颜色区分；
+     * 未记录的牙位只印牙位号，一眼能看出「这颗没查」与「这颗正常」的区别。 */
+    $DEN_CN = ['caries' => '龋', 'missing' => '缺', 'filled' => '补', 'crown' => '冠',
+        'rct' => '根管', 'extracted' => '拔', 'mobile' => '松动', 'impacted' => '阻生'];
+    $dentalHtml = '';
+    $dch = json_decode((string)($rec['dental_chart'] ?? ''), true);
+    $teeth = (is_array($dch) && is_array($dch['teeth'] ?? null)) ? $dch['teeth'] : [];
+    if ($teeth) {
+        /* 象限顺序按口腔记录习惯：右上→左上（上颌从左到右看），右下→左下 */
+        $quadRows = [
+            ['label' => '右上', 'pos' => [18, 17, 16, 15, 14, 13, 12, 11]],
+            ['label' => '左上', 'pos' => [21, 22, 23, 24, 25, 26, 27, 28]],
+            ['label' => '右下', 'pos' => [48, 47, 46, 45, 44, 43, 42, 41]],
+            ['label' => '左下', 'pos' => [31, 32, 33, 34, 35, 36, 37, 38]],
+        ];
+        $trs = '';
+        foreach ($quadRows as $q) {
+            $tds = '';
+            foreach ($q['pos'] as $pos) {
+                $st = (string)($teeth[(string)$pos] ?? '');
+                $mark = $st !== '' ? ($DEN_CN[$st] ?? $st) : '';
+                $cls = $st !== '' ? 'hit' : '';
+                $tds .= '<td class="' . $cls . '">' . $pos . '<span>' . $e($mark) . '</span></td>';
+            }
+            $trs .= '<tr><th class="qh">' . $q['label'] . '</th>' . $tds . '</tr>';
+        }
+        $dentalHtml = '<h2>牙位记录（FDI）</h2>'
+            . '<table class="dchart"><tr><th class="qh">象限</th>'
+            /* 不做 8→1 的数字表头：右半侧牙位号是从 8 递减到 1，左半侧是从 1 递增到 8，
+             * 一条固定表头必然对其中一侧是错的（21 是中切牙却会被读成第 8 位）。牙位号自带位置信息。 */
+            . '<th colspan="8">牙位（FDI 编号）</th></tr>'
+            . $trs . '</table>'
+            . '<p class="dlegend">标记：龋=龋齿　缺=缺失　补=已充填　冠=冠修复　根管=根管治疗后　拔=已拔除　松动=牙齿松动　阻生=阻生齿'
+            . '　（共记录 ' . count($teeth) . ' 颗牙位，空白格为本次未记录）</p>';
+    }
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>接诊单 #' . $e($vid) . '</title><style>
 @page { size: A4; margin: 18mm 16mm; }
@@ -4530,6 +4573,13 @@ pre { white-space: pre-wrap; font: inherit; }
 .phimg img { width: 62mm; height: 62mm; object-fit: cover; border: 1px solid #999; }
 .phtxt { flex: 1; font-size: 10pt; line-height: 1.6; }
 .phtxt b { display: block; margin-bottom: 3px; }
+.dchart { margin: 4px 0 2px; }
+.dchart td, .dchart th { text-align: center; padding: 3px 2px; font-size: 8.5pt; }
+.dchart td { width: 9%; }
+.dchart td span { display: block; font-size: 8pt; font-weight: bold; min-height: 11px; }
+.dchart td.hit { border-width: 2px; }
+.dchart th.qh { width: 8%; font-size: 8.5pt; }
+.dlegend { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
 </style></head><body>
 <div class="noprint"><button onclick="window.print()">🖨 打印 / 另存为 PDF</button></div>
 <h1>有医帮 · 门诊病历及处方</h1>
@@ -4537,7 +4587,7 @@ pre { white-space: pre-wrap; font: inherit; }
 <h2>患者信息</h2>
 <table><tr><th>姓名</th><td>' . $e($p['name']) . '</td><th>性别</th><td>' . $e($p['gender']) . '</td><th>年龄</th><td>' . $e($p['age']) . '</td></tr>
 <tr><th>档案号</th><td>' . $e($p['archive_no']) . '</td><th>电话</th><td>' . $e($p['phone']) . '</td><th>挂号费</th><td>¥' . number_format((float)$p['reg_fee'], 2) . '</td></tr></table>
-<h2>病历</h2><pre>主诉：' . $e(strip_ai_note($rec['chief_complaint'] ?? '无')) . "\n现病史：" . $e(strip_ai_note($rec['present_illness'] ?? '无')) . "\n过敏史：" . $e(strip_ai_note($rec['allergy_history'] ?? '无')) . "\n体格检查：" . $e(strip_ai_note($rec['physical_exam'] ?? '无')) . ($insLine ? "\n望诊：" . $e($insLine) : '') . "\n诊断：" . $e(strip_ai_note($rec['diagnosis'] ?? '无')) . '</pre>
+<h2>病历</h2><pre>主诉：' . $e(strip_ai_note($rec['chief_complaint'] ?? '无')) . "\n现病史：" . $e(strip_ai_note($rec['present_illness'] ?? '无')) . "\n过敏史：" . $e(strip_ai_note($rec['allergy_history'] ?? '无')) . "\n体格检查：" . $e(strip_ai_note($rec['physical_exam'] ?? '无')) . ($insLine ? "\n望诊：" . $e($insLine) : '') . "\n诊断：" . $e(strip_ai_note($rec['diagnosis'] ?? '无')) . '</pre>' . $dentalHtml . '
 ' . ($auxHtml ? '<h2>辅助检查</h2><p>' . $auxHtml . '</p>' : '') . '
 ' . ($trtHtml ? '<h2>治疗项目</h2><p>' . $trtHtml . '</p>' : '') . '
 ' . $rxHtml . '
