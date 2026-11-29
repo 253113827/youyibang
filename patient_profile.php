@@ -99,6 +99,7 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
 .empty{color:#99a1ad;font-size:13px;padding:10px 0}
 @media (max-width:820px){.kpis{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">

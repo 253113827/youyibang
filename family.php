@@ -57,6 +57,7 @@ body { background:#f4f6f8; }
 .tabs .t { padding:6px 12px; border-radius:6px; font-size:13px; cursor:pointer; color:#66707a; background:#fff; border:1px solid #e6e9ee; }
 .tabs .t.on { background:#00b578; color:#fff; border-color:#00b578; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <div class="wrap">

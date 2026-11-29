@@ -62,6 +62,7 @@ table.dt td.num{text-align:right}
 .legend{font-size:11px;color:#8a929b;margin-top:6px}
 @media (max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}}
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">

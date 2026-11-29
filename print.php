@@ -44,6 +44,7 @@ body { background:#f4f6f8; }
 .empty { padding:24px; text-align:center; color:#99a1ad; font-size:13px; }
 .badge { font-size:11px; padding:1px 7px; border-radius:9px; background:#eef3f8; color:#3a6ea5; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <div class="wrap">

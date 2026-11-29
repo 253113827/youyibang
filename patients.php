@@ -56,6 +56,7 @@ body { background:#f5f6f7; }
   .mgrid { grid-template-columns:1fr; }
 }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">

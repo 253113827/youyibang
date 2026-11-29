@@ -64,6 +64,8 @@ table.t td.r, table.t th.r { text-align:right; }
 .warnline { background:#fffbe6; border:1px solid #ffe58f; color:#ad6800; padding:8px 12px; border-radius:4px; font-size:12px; margin-top:8px; }
 .okline { background:#f6fdf9; border:1px solid #b7e0c9; color:#00875a; padding:8px 12px; border-radius:4px; font-size:12px; margin-top:8px; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile-3col.css?v=1">
 </head>
 <body>
 <nav class="navbar">
@@ -195,5 +197,6 @@ function loadStat(){
 }
 (function(){S.date=today();document.getElementById('fdate').value=S.date;loadQueue();loadStat();})();
 </script>
+<script src="assets/mobile-3col.js?v=1"></script>
 </body>
 </html>

@@ -362,6 +362,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   .subbar .actions .btn { padding:7px 8px; }
 }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body data-view="mid">
 <nav class="navbar">

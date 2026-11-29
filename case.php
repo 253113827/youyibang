@@ -17,6 +17,7 @@ if (!$case) { http_response_code(404); exit('医案不存在'); }
 <script src="assets/speech.js"></script>
 <script>var YYB_ASR = <?= empty($ASR_ENDPOINTS) ? 'false' : 'true' ?>;</script>
 <script src="assets/recorder.js"></script>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <header class="top">

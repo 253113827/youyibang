@@ -64,6 +64,7 @@ table.t tr.row:hover { background:#f7faff; cursor:pointer; }
 .kv { display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:#555; margin-bottom:8px; }
 .kv b { color:#222; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">

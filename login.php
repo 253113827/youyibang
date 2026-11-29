@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body class="login-body">
 <div class="login-card">

@@ -50,6 +50,7 @@ body { background:#f5f6f7; }
   .atab td::before { content:attr(data-l); color:#99a1ad; font-size:12px; flex:none; margin-right:10px; }
 }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">

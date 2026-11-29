@@ -84,6 +84,8 @@ table.items td.r, table.items th.r { text-align:right; }
 .daybox .method { font-size:12px; color:#555; }
 .daybox .closed { margin-top:8px; font-size:11px; color:#999; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile-3col.css?v=1">
 </head>
 <body>
 <nav class="navbar">
@@ -326,5 +328,6 @@ function closeDay() {
   loadDay();
 })();
 </script>
+<script src="assets/mobile-3col.js?v=1"></script>
 </body>
 </html>

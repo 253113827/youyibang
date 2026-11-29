@@ -82,6 +82,7 @@ table.t td.r, table.t th.r { text-align:right; }
 .modal .f label { font-size:12px; color:#666; display:block; margin-bottom:3px; }
 .modal .f input, .modal .f select { width:100%; padding:6px 8px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; }
 </style>
+<link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
 <nav class="navbar">
