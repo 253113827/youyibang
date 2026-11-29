@@ -202,3 +202,24 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 
 ### 已知局限
 「金额不一致」按当前处方重算比对；医生收费后又改方（再改回）时，收费单只存当时金额、不存处方快照版本，历史中间态不可追溯。
+
+## 病历与处方模板体系（2026-11-29，阶段二第 1 项）
+
+数据表 `opd_templates`（一份模板 = 病历要点 + 处方 + 辅助检查 + 治疗项目 + 分类 + 使用次数），迁移脚本 `sql/migrate_template.sql`。前端 `reception.php` 模板选择弹窗。
+
+### 设计取舍
+- **应用模板只填表单，不写库**：医生可核对修改后再点保存，避免覆盖正在编辑的内容；误操作可用「取消」还原。
+- 存模板时优先用前端当前表单值（含未保存编辑），空项回落到该就诊已存病历/处方，保证存出来的模板是完整的一份。
+- 旧 `rx_templates`/`get_templates`/`save_rx_template` 保留兼容，新链路走 `opd_templates`。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `tpl_list` | GET | `category` `kw` | `{"rows":[{id,name,category,chief_complaint,diagnosis,rx_cnt,aux_cnt,trt_cnt,use_cnt,updated_at}],"categories":[{category,c}]}`；按使用次数降序 |
+| `tpl_get` | GET | `id` | `{"template":{...全文，rx_items/aux/treatments/inspection 已解析}}`；取用时 `use_cnt+1` |
+| `tpl_save` | POST | `id`(0=新增) `name`(必填) `category` + 病历字段 + `rx_items/aux/treatments/inspection` + `visit_id`(回落来源) | `{"id","created"\|"updated"}` |
+| `tpl_del` | POST | `id` | `{"id","deleted":true}`；仅本人模板，不存在返回 404 |
+| `rx_last` | GET | `patient_id` `exclude_visit_id` | `{"visit_id","registered_at","groups":{type:{items,doses}}}`；取该患者最近一次（排除本次）有处方的就诊 |
+
+### 验收对应
+「一个常见病从模板到成稿不超过 3 次点击」= 点「选择模板」→ 点模板行 → 点「保存」，实测成立；「复诊可一键复用上次处方」= 顶部「复用上次处方」按钮，取上一次处方一键填入（已有处方时二次确认替换）。

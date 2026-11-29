@@ -174,6 +174,15 @@ details.tcm .body { padding:4px 10px 10px; }
 .rx-actions .right { margin-left:auto; display:flex; gap:8px; }
 .rx-actions .tplbtn { background:none; border:0; color:#555; font-size:13px; cursor:pointer; }
 .rx-actions .tplbtn:hover { color:var(--primary); }
+/* 模板选择弹窗内的行 */
+.tplrow { position:relative; padding:9px 34px 9px 12px; border-bottom:1px solid #f2f2f2; cursor:pointer; }
+.tplrow:hover { background:#f6faff; }
+.tplrow .tr-main b { font-size:13px; color:#222; }
+.tplrow .tr-cat { font-size:10px; background:#eaf2fd; color:#2b6cb0; border-radius:3px; padding:1px 6px; margin-left:6px; }
+.tplrow .tr-meta { display:block; font-size:11px; color:#999; margin-top:2px; }
+.tplrow .tr-sub { font-size:11px; color:#777; margin-top:2px; }
+.tplrow .tr-del { position:absolute; right:8px; top:9px; border:0; background:none; color:#c3c9d2; cursor:pointer; font-size:13px; }
+.tplrow .tr-del:hover { color:var(--danger); }
 .rxsheet { margin-bottom:10px; }
 .rxsheet .hd { display:flex; align-items:center; gap:10px; padding:6px 0; }
 .rxsheet .hd .rxtag { font-weight:600; font-size:13px; }
@@ -481,7 +490,8 @@ table.rx .rowdel:hover { color:var(--danger); }
     <button class="addsheet" data-t="chinese">＋ 中药处方</button>
     <div class="right">
       <button class="tplbtn" onclick="applyTemplate()">选择模板</button>
-      <button class="tplbtn" onclick="saveTemplate()">保存模板</button>
+      <button class="tplbtn" onclick="saveTemplate()">存为模板</button>
+      <button class="tplbtn" onclick="reuseLastRx()">复用上次处方</button>
     </div>
   </div>
   <div id="rxStockWarn" style="display:none"></div>
@@ -545,6 +555,34 @@ table.rx .rowdel:hover { color:var(--danger); }
     <label class="fl">四诊摘要（写入体格检查）<textarea id="org_tcm" rows="3"></textarea></label>
     <div style="display:flex;gap:8px"><button class="btn primary" onclick="orgApply()">确认写入病历</button>
     <button class="btn gray" onclick="document.getElementById('mOrg').classList.remove('show')">取消</button></div>
+  </div>
+</div>
+
+<!-- 模板选择弹窗 -->
+<div class="modal" id="mTpl">
+  <div class="box" style="width:640px">
+    <h3>📋 选择模板（病历要点 + 处方一键填入）</h3>
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <select id="tplCat" onchange="loadTplList()" style="flex:0 0 150px;padding:6px 8px;border:1px solid #d9d9d9;border-radius:4px;font:inherit"><option value="">全部分类</option></select>
+      <input id="tplKw" placeholder="搜索模板名" oninput="loadTplList()" style="flex:1;padding:6px 8px;border:1px solid #d9d9d9;border-radius:4px;font:inherit">
+    </div>
+    <div id="tplList" style="max-height:46vh;overflow:auto;border:1px solid #eee;border-radius:6px"></div>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn gray" onclick="document.getElementById('mTpl').classList.remove('show')">关闭</button>
+      <span class="hint" style="margin-left:auto;align-self:center">点一行即填入，确认后点「保存」即成稿</span>
+    </div>
+  </div>
+</div>
+
+<!-- 存为模板弹窗 -->
+<div class="modal" id="mTplSave">
+  <div class="box">
+    <h3>💾 存为模板</h3>
+    <p class="hint">保存当前病历要点与处方（含未保存的编辑），下次一键填入。</p>
+    <label class="fl">模板名*<input id="ts_name" placeholder="如：咳嗽-风热犯肺"></label>
+    <label class="fl">分类<input id="ts_cat" list="ts_cats" placeholder="如：呼吸 / 消化 / 妇科"><datalist id="ts_cats"></datalist></label>
+    <div style="display:flex;gap:8px"><button class="btn primary" onclick="doTplSave()">保存模板</button>
+    <button class="btn gray" onclick="document.getElementById('mTplSave').classList.remove('show')">取消</button></div>
   </div>
 </div>
 
@@ -1369,25 +1407,141 @@ function renderStockWarn() {
   el.innerHTML = h; el.style.display = 'block';
 }
 
-/* ---------- 模板 ---------- */
+/* ---------- 模板体系（病历+处方一体，点选即填，不写库） ---------- */
+function flash(msg, bad) {
+  const d = document.createElement('div');
+  d.textContent = msg;
+  d.style.cssText = 'position:fixed;left:50%;top:64px;transform:translateX(-50%);z-index:200;padding:9px 18px;border-radius:5px;font-size:13px;color:#fff;background:' + (bad ? '#c0392b' : '#00b578') + ';box-shadow:0 2px 8px rgba(0,0,0,.2)';
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 2600);
+}
 async function applyTemplate() {
-  const r = await fetch(A + 'get_templates'); const j = await r.json();
-  if (!j.ok || !j.templates.length) return alert('暂无模板');
-  const pick = prompt('输入模板序号：\n' + j.templates.map((t, i) => `${i + 1}. ${t.name}（${(t.items || []).length} 项）`).join('\n'));
-  if (pick === null) return;
-  const t = j.templates[+pick - 1]; if (!t) return alert('序号无效');
-  t.items.forEach(it => {
+  $('mTpl').classList.add('show');
+  await loadTplList();
+}
+async function loadTplList() {
+  const cat = $('tplCat').value, kw = ($('tplKw').value || '').trim();
+  const r = await fetch(A + 'tpl_list&category=' + encodeURIComponent(cat) + '&kw=' + encodeURIComponent(kw));
+  const j = await r.json();
+  if (!j.ok) return;
+  if ($('tplCat').options.length <= 1) {
+    (j.categories || []).forEach(c => {
+      const o = document.createElement('option'); o.value = c.category; o.textContent = c.category + '（' + c.c + '）';
+      $('tplCat').appendChild(o);
+    });
+    /* 分类候选同步给「存为模板」的联想 */
+    const dl = $('ts_cats'); dl.innerHTML = '';
+    (j.categories || []).forEach(c => { const o = document.createElement('option'); o.value = c.category; dl.appendChild(o); });
+  }
+  const rows = j.rows || [];
+  if (!rows.length) {
+    $('tplList').innerHTML = '<p class="hint" style="padding:14px;text-align:center">暂无模板。先编辑好一份病历，点「存为模板」。</p>';
+    return;
+  }
+  $('tplList').innerHTML = rows.map(t => `<div class="tplrow" onclick="applyTpl(${t.id})">
+    <div class="tr-main"><b>${esc(t.name)}</b>${t.category ? `<span class="tr-cat">${esc(t.category)}</span>` : ''}
+      <span class="tr-meta">处方 ${t.rx_cnt} 味 · 检查 ${t.aux_cnt} 项 · 治疗 ${t.trt_cnt} 项 · 用过 ${t.use_cnt} 次</span></div>
+    <div class="tr-sub">${esc((t.chief_complaint || '').slice(0, 46))}${t.diagnosis ? ' ｜ 诊断：' + esc(t.diagnosis.slice(0, 20)) : ''}</div>
+    <button class="tr-del" title="删除模板" onclick="event.stopPropagation();delTpl(${t.id},'${esc(t.name)}')">✕</button>
+  </div>`).join('');
+}
+/* 点选即填：覆盖病历要点与处方（不弹二次确认，误操作可用「取消」还原） */
+async function applyTpl(id) {
+  const r = await fetch(A + 'tpl_get&id=' + id); const j = await r.json();
+  if (!j.ok) return flash(j.error || '加载失败', 1);
+  const t = j.template;
+  $('f_cc').value = t.chief_complaint || '';
+  $('f_pi').value = t.present_illness || '';
+  peFill(t.physical_exam || '');
+  const ins = t.inspection || {};
+  $('in_face').value = ins.face || ''; $('in_tb').value = ins.tongue_body || ''; $('in_tc').value = ins.tongue_coat || '';
+  $('f_dx').value = t.diagnosis || ''; $('f_notes').value = t.notes || '';
+  window._aux = t.aux || []; window._trt = t.treatments || [];
+  /* 表单内容已被模板整体覆盖：清掉旧处方缓存，未用到的类型置 null 以免渲染空表 */
+  CUR.rx = {};
+  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null;
+  _openSheets = { western: false, infusion: false, chinese: false };
+  let doses = 7;
+  (t.rx_items || []).forEach(it => {
     const ty = it.type || 'western';
     _openSheets[ty] = true;
-    (window['_rx_' + ty] = window['_rx_' + ty] || []).push(Object.assign({}, it));
+    const copy = Object.assign({}, it); delete copy.type;
+    if (ty === 'chinese' && it.doses) doses = +it.doses;
+    (window['_rx_' + ty] = window['_rx_' + ty] || []).push(copy);
   });
-  renderRx();
+  window._rxDoses = { chinese: doses };
+  renderAux(); renderTrt(); renderRx();
+  $('mTpl').classList.remove('show');
+  flash('已应用模板「' + t.name + '」，核对后点保存');
 }
-async function saveTemplate() {
-  const name = prompt('模板名称：'); if (!name) return;
-  const fd = new FormData(); fd.append('name', name); fd.append('items', JSON.stringify(collectRx()));
-  const r = await fetch(A + 'save_rx_template', { method: 'POST', body: fd }); const j = await r.json();
-  alert(j.ok ? '模板已保存' : (j.error || '保存失败'));
+async function delTpl(id, name) {
+  if (!confirm('删除模板「' + name + '」？')) return;
+  const fd = new FormData(); fd.append('id', id);
+  const r = await fetch(A + 'tpl_del', { method: 'POST', body: fd }); const j = await r.json();
+  if (!j.ok) return flash(j.error || '删除失败', 1);
+  flash('已删除'); loadTplList();
+}
+function saveTemplate() {
+  if (!CUR.visit) return flash('未选择患者', 1);
+  $('ts_name').value = '';
+  $('ts_cat').value = '';
+  $('mTplSave').classList.add('show');
+  $('ts_name').focus();
+}
+/* 存模板带上当前未保存的表单值，缺项由后端回落到该就诊已存病历 */
+async function doTplSave() {
+  const name = ($('ts_name').value || '').trim();
+  if (!name) return flash('模板名必填', 1);
+  const fd = new FormData();
+  fd.append('name', name);
+  fd.append('category', ($('ts_cat').value || '').trim());
+  fd.append('visit_id', CUR.visit);
+  fd.append('chief_complaint', $('f_cc').value);
+  fd.append('present_illness', $('f_pi').value);
+  fd.append('physical_exam', peCompose());
+  const ins = {};
+  if ($('in_face').value.trim()) ins.face = $('in_face').value.trim();
+  if ($('in_tb').value.trim()) ins.tongue_body = $('in_tb').value.trim();
+  if ($('in_tc').value.trim()) ins.tongue_coat = $('in_tc').value.trim();
+  fd.append('inspection', JSON.stringify(ins));
+  fd.append('diagnosis', $('f_dx').value);
+  fd.append('notes', $('f_notes').value);
+  fd.append('rx_items', JSON.stringify(collectRx()));
+  fd.append('aux', JSON.stringify(window._aux || []));
+  fd.append('treatments', JSON.stringify(window._trt || []));
+  const r = await fetch(A + 'tpl_save', { method: 'POST', body: fd }); const j = await r.json();
+  if (!j.ok) return flash(j.error || '保存失败', 1);
+  $('mTplSave').classList.remove('show');
+  flash('模板「' + name + '」已保存');
+}
+/* 复诊一键复用：取该患者上一次（非本次）处方，填入当前处方区 */
+async function reuseLastRx() {
+  if (!CUR.patient || !CUR.patient.id) return flash('未选择患者', 1);
+  const r = await fetch(A + 'rx_last&patient_id=' + CUR.patient.id + '&exclude_visit_id=' + (CUR.visit || 0));
+  const j = await r.json();
+  if (!j.ok) return flash(j.error || '查询失败', 1);
+  if (!j.visit_id) return flash('该患者没有历史处方', 1);
+  const g = j.groups || {};
+  const types = Object.keys(g);
+  if (!types.length) return flash('上一次就诊没有处方', 1);
+  if ((window._rx_western || []).length || (window._rx_infusion || []).length || (window._rx_chinese || []).length) {
+    if (!confirm('当前处方区已有内容，用上次处方替换？')) return;
+  }
+  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null;
+  CUR.rx = {};
+  _openSheets = { western: false, infusion: false, chinese: false };
+  let doses = 7;
+  types.forEach(ty => {
+    _openSheets[ty] = true;
+    (g[ty].items || []).forEach(it => {
+      const copy = Object.assign({}, it); delete copy.type;
+      (window['_rx_' + ty] = window['_rx_' + ty] || []).push(copy);
+    });
+    if (ty === 'chinese' && g[ty].doses) doses = +g[ty].doses;
+  });
+  window._rxDoses = { chinese: doses };
+  renderRx();
+  flash('已复用 ' + (j.registered_at || '').slice(0, 10) + ' 的处方');
 }
 
 /* ---------- AI 智能诊断（中西医双模式；伴随症状 chip 可点击写入病历） ---------- */

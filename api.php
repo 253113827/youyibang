@@ -2165,6 +2165,142 @@ case 'get_templates': {
     ok(['templates' => $rows]);
 }
 
+/* ============ 病历与处方模板体系（阶段二第 1 项） ============
+ * 模板=病历要点+处方+辅助检查+治疗项目。应用时填充接诊表单不写库，
+ * 医生确认后自行保存，避免覆盖正在编辑的内容。 */
+case 'tpl_list': {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $cat = trim((string)($_GET['category'] ?? ''));
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $w = 'doctor_id=?';
+    $args = [$uid];
+    if ($cat !== '') { $w .= ' AND category=?'; $args[] = $cat; }
+    if ($kw !== '') { $w .= ' AND name LIKE ?'; $args[] = '%' . $kw . '%'; }
+    $st = $pdo->prepare("SELECT id, name, category, chief_complaint, diagnosis, rx_items, aux, treatments, use_cnt, updated_at
+        FROM opd_templates WHERE $w ORDER BY use_cnt DESC, id DESC LIMIT 100");
+    $st->execute($args);
+    $rows = [];
+    foreach ($st->fetchAll() as $r) {
+        $rx = json_decode((string)$r['rx_items'], true) ?: [];
+        $aux = json_decode((string)$r['aux'], true) ?: [];
+        $trt = json_decode((string)$r['treatments'], true) ?: [];
+        $rows[] = ['id' => (int)$r['id'], 'name' => $r['name'], 'category' => $r['category'],
+            'chief_complaint' => $r['chief_complaint'], 'diagnosis' => $r['diagnosis'],
+            'rx_cnt' => count($rx), 'aux_cnt' => count($aux), 'trt_cnt' => count($trt),
+            'use_cnt' => (int)$r['use_cnt'], 'updated_at' => $r['updated_at']];
+    }
+    /* 分类清单供筛选下拉 */
+    $st = $pdo->prepare("SELECT category, COUNT(*) c FROM opd_templates WHERE doctor_id=? AND category<>'' GROUP BY category ORDER BY c DESC");
+    $st->execute([$uid]);
+    ok(['rows' => $rows, 'categories' => $st->fetchAll()]);
+}
+
+/* 取模板全文；顺手累加使用次数（按取用计，反映医生实际偏好） */
+case 'tpl_get': {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+    $st = $pdo->prepare('SELECT * FROM opd_templates WHERE id=? AND doctor_id=?');
+    $st->execute([$id, $uid]);
+    $t = $st->fetch();
+    if (!$t) fail('模板不存在', 404);
+    $pdo->prepare('UPDATE opd_templates SET use_cnt=use_cnt+1 WHERE id=?')->execute([$id]);
+    $t['rx_items'] = json_decode((string)$t['rx_items'], true) ?: [];
+    $t['aux'] = json_decode((string)$t['aux'], true) ?: [];
+    $t['treatments'] = json_decode((string)$t['treatments'], true) ?: [];
+    $t['inspection'] = json_decode((string)$t['inspection'], true) ?: [];
+    ok(['template' => $t]);
+}
+
+/* 存模板：优先用前端传来的当前表单值（含未保存的编辑），缺项回落到该就诊已存病历 */
+case 'tpl_save': {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $id = (int)($_POST['id'] ?? 0);
+    $name = trim((string)($_POST['name'] ?? ''));
+    if ($name === '') fail('模板名必填');
+    $name = mb_substr($name, 0, 80);
+    $cat = mb_substr(trim((string)($_POST['category'] ?? '')), 0, 40);
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    $g = fn(string $k) => (string)($_POST[$k] ?? '');
+
+    $rec = ['chief_complaint' => $g('chief_complaint'), 'present_illness' => $g('present_illness'),
+        'physical_exam' => $g('physical_exam'), 'diagnosis' => $g('diagnosis'), 'notes' => $g('notes')];
+    $insRaw = $g('inspection');
+    $rxRaw = $g('rx_items');
+    $auxRaw = $g('aux');
+    $trtRaw = $g('treatments');
+    /* 缺项回落：该就诊已存病历/处方（医生没改的字段直接用库里的） */
+    if ($vid > 0) {
+        $st = $pdo->prepare('SELECT chief_complaint, present_illness, physical_exam, diagnosis, notes, inspection FROM opd_records WHERE visit_id=?');
+        $st->execute([$vid]);
+        $r0 = $st->fetch() ?: [];
+        foreach ($rec as $k => $v) if ($v === '' && isset($r0[$k])) $rec[$k] = (string)$r0[$k];
+        if ($insRaw === '' && isset($r0['inspection'])) $insRaw = (string)$r0['inspection'];
+        if ($rxRaw === '') {
+            $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+            $st->execute([$vid]);
+            $all = [];
+            foreach ($st->fetchAll() as $r) {
+                $doses = (int)($r['doses'] ?? 1);
+                foreach ((json_decode((string)$r['items'], true) ?: []) as $it) {
+                    $it['type'] = $r['type'];
+                    if ($r['type'] === 'chinese') $it['doses'] = $doses;
+                    $all[] = $it;
+                }
+            }
+            $rxRaw = json_encode($all, JSON_UNESCAPED_UNICODE);
+        }
+    }
+    if (!is_array(json_decode($rxRaw === '' ? '[]' : $rxRaw, true))) fail('rx_items 需为 JSON 数组');
+    $insJson = json_encode(json_decode($insRaw === '' ? '{}' : $insRaw, true) ?: new stdClass(), JSON_UNESCAPED_UNICODE);
+
+    if ($id > 0) {
+        $st = $pdo->prepare('SELECT id FROM opd_templates WHERE id=? AND doctor_id=?');
+        $st->execute([$id, $uid]);
+        if (!$st->fetchColumn()) fail('模板不存在', 404);
+        $pdo->prepare('UPDATE opd_templates SET name=?, category=?, chief_complaint=?, present_illness=?, physical_exam=?, inspection=?, diagnosis=?, notes=?, rx_items=?, aux=?, treatments=? WHERE id=?')
+            ->execute([$name, $cat, $rec['chief_complaint'], $rec['present_illness'], $rec['physical_exam'], $insJson,
+                $rec['diagnosis'], $rec['notes'], $rxRaw, $auxRaw === '' ? '[]' : $auxRaw, $trtRaw === '' ? '[]' : $trtRaw, $id]);
+        ok(['id' => $id, 'updated' => true]);
+    }
+    $pdo->prepare('INSERT INTO opd_templates (doctor_id, name, category, chief_complaint, present_illness, physical_exam, inspection, diagnosis, notes, rx_items, aux, treatments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$uid, $name, $cat, $rec['chief_complaint'], $rec['present_illness'], $rec['physical_exam'], $insJson,
+            $rec['diagnosis'], $rec['notes'], $rxRaw, $auxRaw === '' ? '[]' : $auxRaw, $trtRaw === '' ? '[]' : $trtRaw]);
+    ok(['id' => (int)$pdo->lastInsertId(), 'created' => true]);
+}
+
+case 'tpl_del': {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $id = (int)($_POST['id'] ?? 0);
+    $st = $pdo->prepare('DELETE FROM opd_templates WHERE id=? AND doctor_id=?');
+    $st->execute([$id, $uid]);
+    if (!$st->rowCount()) fail('模板不存在', 404);
+    ok(['id' => $id, 'deleted' => true]);
+}
+
+/* 复用上次处方：取该患者最近一次（非本次）有处方的就诊，返回按类型分组的内容供一键填入 */
+case 'rx_last': {
+    $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
+    $exclude = (int)($_GET['exclude_visit_id'] ?? $_POST['exclude_visit_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者');
+    $w = 'v.patient_id=?';
+    $args = [$pid];
+    if ($exclude > 0) { $w .= ' AND v.id<>?'; $args[] = $exclude; }
+    $sql = "SELECT v.id, v.registered_at FROM visits v
+        WHERE $w AND EXISTS (SELECT 1 FROM prescriptions p WHERE p.visit_id=v.id)
+        ORDER BY v.id DESC LIMIT 1";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    $v = $st->fetch();
+    if (!$v) ok(['visit_id' => 0, 'groups' => [], 'total' => 0]);
+    $st = $pdo->prepare('SELECT type, items, doses, total FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([(int)$v['id']]);
+    $groups = [];
+    foreach ($st->fetchAll() as $r) {
+        $groups[$r['type']] = ['items' => json_decode((string)$r['items'], true) ?: [], 'doses' => (int)($r['doses'] ?? 1)];
+    }
+    ok(['visit_id' => (int)$v['id'], 'registered_at' => $v['registered_at'], 'groups' => $groups]);
+}
+
 /* 结束接诊 */
 case 'finish_visit': {
     $vid = (int)($_POST['visit_id'] ?? 0);
