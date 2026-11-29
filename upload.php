@@ -87,6 +87,9 @@ table.dt tr:hover td{background:#f8fbfa}
   <a href="patients.php">患者管理</a>
   <a href="analytics.php">数据分析</a>
   <a href="upload.php" class="act">数据导入</a>
+<?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
+  <a href="users.php">账号管理</a>
+<?php endif; ?>
   <a href="logout.php" class="right">退出</a>
 </nav>
 

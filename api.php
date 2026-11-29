@@ -142,7 +142,7 @@ function perm_labels(): array {
         'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
         'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
         'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序',
-        'report_view' => '业绩报表查看'];
+        'report_view' => '业绩报表查看', 'user_manage' => '账号管理'];
 }
 function current_user(): array {
     $uid = (int)($_SESSION['uid'] ?? 1);
@@ -2298,6 +2298,91 @@ case 'audit_meta': {
     $ttypes = $pdo->query('SELECT target_type, COUNT(*) c FROM audit_logs GROUP BY target_type ORDER BY c DESC')->fetchAll();
     ok(['actions' => $acts, 'users' => $users, 'target_types' => $ttypes]);
 }
+
+/* ==================== 账号管理（仅管理员）====================
+ * 设计取舍：账号只停用不删除。audit_logs 记录的是 uid+username，删除账号会让历史
+ * 审计失去可追溯对象；停用即可阻止登录，同时保留归属关系。
+ * 两条防锁死：不能停用/降级自己；不能把最后一个启用中的管理员降级或停用。 */
+case 'user_list': {
+    require_perm('user_manage');
+    $rows = $pdo->query('SELECT id, username, real_name, role, active, created_at, last_login_at FROM users ORDER BY id')->fetchAll();
+    ok([
+        'users' => $rows,
+        'roles' => [
+            ['k' => 'admin', 'n' => '管理员'], ['k' => 'doctor', 'n' => '医生'],
+            ['k' => 'cashier', 'n' => '收费员'], ['k' => 'pharmacy', 'n' => '药房'],
+            ['k' => 'assistant', 'n' => '前台'],
+        ],
+        'builtin_admin' => defined('ADMIN_USER') ? (string)ADMIN_USER : '',
+        'me' => current_user(),
+    ]);
+}
+case 'user_save': {
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $uname = trim((string)($_POST['username'] ?? ''));
+    $real = trim((string)($_POST['real_name'] ?? ''));
+    $role = trim((string)($_POST['role'] ?? ''));
+    $active = ((int)($_POST['active'] ?? 1) === 1) ? 1 : 0;
+    $pwd = (string)($_POST['password'] ?? '');
+    $ROLES = ['admin', 'doctor', 'cashier', 'pharmacy', 'assistant'];
+    if (!in_array($role, $ROLES, true)) fail('角色不合法');
+    if ($uname === '') fail('账号不能为空');
+    if (!preg_match('/^[A-Za-z0-9_.-]{3,50}$/', $uname)) fail('账号需 3-50 位字母、数字或 _ . -');
+    $st = $pdo->prepare('SELECT id FROM users WHERE username=?'); $st->execute([$uname]);
+    $dup = (int)$st->fetchColumn();
+    if ($dup && $dup !== $id) fail('账号「' . $uname . '」已存在');
+
+    $me = current_user();
+    if ($id > 0) {
+        $st = $pdo->prepare('SELECT * FROM users WHERE id=?'); $st->execute([$id]);
+        $old = $st->fetch(); if (!$old) fail('账号不存在', 404);
+        if ($id === (int)$me['uid']) {
+            if (!$active) fail('不能停用当前登录的账号');
+            if ($role !== 'admin') fail('不能把当前登录的管理员降级为其他角色');
+        }
+        if ($old['role'] === 'admin' && ($role !== 'admin' || !$active)) {
+            $n = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")->fetchColumn();
+            if ($n <= 1) fail('至少要保留一个启用中的管理员');
+        }
+        if ($pwd !== '' && mb_strlen($pwd) < 8) fail('密码至少 8 位');
+        $pdo->prepare('UPDATE users SET username=?, real_name=?, role=?, active=? WHERE id=?')
+            ->execute([$uname, $real, $role, $active, $id]);
+        if ($pwd !== '') $pdo->prepare('UPDATE users SET password=? WHERE id=?')
+            ->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
+        audit_write('user_update', 'user', (string)$id, [
+            'summary' => '修改账号 ' . $uname . '（角色 ' . $old['role'] . '→' . $role . '，'
+                . ($active ? '启用' : '停用') . ($pwd !== '' ? '，重置密码' : '') . '）',
+            'before' => ['username' => $old['username'], 'role' => $old['role'], 'active' => (int)$old['active'], 'real_name' => $old['real_name']],
+            'after' => ['username' => $uname, 'role' => $role, 'active' => $active, 'real_name' => $real],
+        ]);
+        ok(['id' => $id, 'created' => false]);
+    }
+    if ($pwd === '') fail('新建账号必须设置初始密码');
+    if (mb_strlen($pwd) < 8) fail('密码至少 8 位');
+    $pdo->prepare('INSERT INTO users (username, password, role, real_name, active, created_at) VALUES (?,?,?,?,?,NOW())')
+        ->execute([$uname, password_hash($pwd, PASSWORD_BCRYPT), $role, $real, $active]);
+    $nid = (int)$pdo->lastInsertId();
+    audit_write('user_create', 'user', (string)$nid, [
+        'summary' => '新建账号 ' . $uname . '（角色 ' . $role . '）',
+        'after' => ['username' => $uname, 'role' => $role, 'active' => $active, 'real_name' => $real],
+    ]);
+    ok(['id' => $nid, 'created' => true]);
+}
+case 'user_reset_pw': {
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $pwd = (string)($_POST['password'] ?? '');
+    if ($id <= 0) fail('缺少账号 ID');
+    if (mb_strlen($pwd) < 8) fail('密码至少 8 位');
+    $st = $pdo->prepare('SELECT username FROM users WHERE id=?'); $st->execute([$id]);
+    $uname = (string)$st->fetchColumn();
+    if ($uname === '') fail('账号不存在', 404);
+    $pdo->prepare('UPDATE users SET password=? WHERE id=?')->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
+    audit_write('user_reset_pw', 'user', (string)$id, ['summary' => '重置账号 ' . $uname . ' 的密码']);
+    ok(['id' => $id]);
+}
+
 
 case 'save_opd': {
     $vid = (int)($_POST['visit_id'] ?? 0);

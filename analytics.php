@@ -56,6 +56,9 @@ table.dt a{color:#1f6f43;text-decoration:none}
   <a class="act" href="analytics.php">数据分析</a>
   <a href="report.php">业绩报表</a>
   <a href="upload.php">数据导入</a>
+<?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
+  <a href="users.php">账号管理</a>
+<?php endif; ?>
   <span class="right"><a href="logout.php">退出</a></span>
 </nav>
 

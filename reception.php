@@ -400,6 +400,9 @@ table.rx .rowdel:hover { color:var(--danger); }
   <a href="index.php">医案问诊</a>
   <a href="patients.php">患者管理</a>
   <a href="appointment_admin.php">预约管理</a>
+<?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
+  <a href="users.php">账号管理</a>
+<?php endif; ?>
   <span class="desk-only"><span class="mod dis">预约</span><a href="charge.php">收费</a><span class="mod dis">药房</span><span class="mod dis">执行</span><span class="mod dis">检查</span><span class="mod dis">库存<sup>1</sup></span><span class="mod dis">患者管理<sup>20</sup></span><span class="mod dis">微信</span><span class="mod dis">管理</span><span class="mod dis">更多 ▾</span><span class="mod dis">商城</span></span>
   <span class="right">
     <span class="desk-only ritem">🛡 医保端</span><span class="desk-only ritem">❓ 帮助</span><span class="ritem" onclick="logout()">退出</span>

@@ -66,6 +66,9 @@ body { background:#f5f6f7; }
   <a class="act" href="patients.php">患者管理</a>
   <a href="analytics.php">数据分析</a>
   <a href="upload.php">数据导入</a>
+<?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
+  <a href="users.php">账号管理</a>
+<?php endif; ?>
   <span class="right"><a href="logout.php">退出</a></span>
 </nav>
 

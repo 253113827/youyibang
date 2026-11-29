@@ -579,3 +579,55 @@ Doc_0/Attachments/emr_data.xml          机读信息（17 个结构化字段）
 - **未做线性化与特殊压缩**：走普通 zip deflate，`OFD.xml` 作为首个条目写入（满足基本线性化要求），未做标准里的数据压缩组织优化。
 - 未支持医学影像/音视频附件（标准允许整合，当前只带结构化 XML 附件）；牙位图与四诊以文字摘要进版式，未做图形化绘制。
 - 未在国产 OFD 阅读器（数科/福昕）实测：服务器无 GUI，验证依据为包结构、XML 合法性、ID 唯一性、坐标越界检查与按真实坐标的本地渲染目检；阅读器实机验收待后续补。
+
+---
+
+## 账号管理（仅管理员）
+
+上线前置项：此前新增账号只能手工写 SQL，密码还得自己算 bcrypt，实际运维不可用。本节为账号自助管理接口。
+
+### 权限
+三个接口统一走 `require_perm('user_manage')`。权限矩阵中仅 `admin`（`['*']`）持有该能力，其余角色调用返回 403「无权限：当前角色不能账号管理」。
+`perm_labels()` 已登记 `user_manage => 账号管理`，报错文案与权限页展示一致。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `user_list` | GET | — | `users[]`（id/username/real_name/role/active/created_at/last_login_at）+ `roles[]` + `builtin_admin` + `me` |
+| `user_save` | POST | `id`(0=新建)、`username`、`real_name`、`role`、`active`、`password` | `{id, created}` |
+| `user_reset_pw` | POST | `id`、`password` | `{id}` |
+
+### 校验规则
+- 用户名：`^[A-Za-z0-9_.-]{3,50}$`，唯一性以 `users.username` 唯一索引为准，重复即拒（「账号「xxx」已存在」）。
+- 密码：BCRYPT，长度 ≥ 8；新建账号必须给初始密码，编辑时留空表示不改。
+- 角色：仅 `admin/doctor/cashier/pharmacy/assistant` 五值，其余拒绝。
+- **防锁死三校验**（把管理员锁在门外是账号管理最典型的翻车方式）：
+  - 不能停用当前登录的账号（`id === me.uid && !active`）；
+  - 不能把当前登录的管理员降级为其他角色；
+  - 不能把最后一个启用中的管理员降级或停用（`SELECT COUNT(*) FROM users WHERE role='admin' AND active=1` ≤ 1 即拒）。
+- 只停用不删除：`audit_logs` 记录的是账号 ID 与名称，删除会让历史操作失去归属对象；停用即可阻止登录。
+
+### 审计留痕
+`user_create` / `user_update` / `user_reset_pw` 三类 action，`target_type=user`，`target_id` 为账号 ID；`user_update` 带 `before/after`（username/role/active/real_name 四字段），summary 写明角色变更方向与是否重置密码。密码本身不入审计（只记「重置密码」事实）。
+
+### 内置管理员例外
+`config.php` 里的 `ADMIN_USER` 常量账号不写入 `users` 表，因此不出现在列表里，密码由配置文件控制——避免改库把自己锁在外面。页面已注明此点，防止运维误以为账号丢了。
+
+### 前端（users.php）
+admin-only 页面：账号表格（角色/状态着色 pill、当前登录标记）、新增/编辑弹窗、重置密码 prompt。其他角色访问只显示门禁提示不渲染表格。
+移动端 ≤760px 转卡片布局（每行字段带标签、操作按钮固定在卡片底部）——若沿用横向滚动，「操作」列会被挤出 500px 视口，编辑入口看不见。
+其余各页导航已按 `$_SESSION['role'] === 'admin'` 条件渲染「账号管理」入口，非管理员看不到该链接。
+
+### 验收对应
+- `user_list` 返回账号与五角色表；医生账号调用返回 403，同时 `patient_list` 正常（说明是按能力而非按页面封禁）。
+- 新建 `dr_test2`（doctor）成功；重名、非法用户名、密码 <8、非法角色四种情况均被拒且文案明确。
+- 新账号可登录（302 → index.php），`user_list` 被拒；重置密码后新密码可登录、旧密码返回 200 停在登录页。
+- 防锁死三项实测均被拦：停用自己 / 降级自己 / 停用最后一个管理员。
+- 审计落 5 条（3 条 `user_create`、1 条 `user_update`、1 条 `user_reset_pw`），summary 与 target_id 正确。
+- 测试账号清理后 `users` 回归 2 条基线、`audit_logs` 回归 16 条。
+
+### 已知边界
+- 无删除接口：账号只能停用。确有录入错误时需手工 SQL 清理（当前测试账号即如此处理）。
+- 无「强制下线」：停用账号只阻止后续登录，已登录会话在 cookie 有效期内仍可操作（会话里存的是角色快照）。
+- 无密码复杂度策略（大小写/符号/字典）：只校验长度 ≥ 8。
+- 无账号自助改密：普通角色无法自行改密码，需管理员重置。
