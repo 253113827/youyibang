@@ -378,3 +378,40 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 ### 已知边界
 - 批量打印依赖浏览器弹窗许可，被拦截时需手动放行；未做服务端合并 PDF（需要额外 PDF 库，当前走浏览器另存）。
 - 药袋标签按「每味一框」生成，中药一方十几味会打出十几张；如需按袋（剂数）合并，可后续加「按袋」模式。
+
+## 业绩报表（2026-11-30，阶段二第 7 项）
+
+页面 `report.php`：区间选择（快捷近7/30/90天、本月、上月、本年）+ 医生下钻 + CSV 导出。所有数字由服务端计算，页面不重算金额。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `report_perf` | GET | `from` `to`（Y-m-d，非法回退近30天） `doctor_id`（0=全院） `scope`（`all` 显式放大医生视角） | 见下 |
+| `report_export` | GET | 同上 | `text/csv` 附件（UTF-8 BOM，Excel 兼容），医生行 + 区间合计 |
+
+`report_perf` 返回字段：
+- `summary`：`visits/patients/revenue/net_revenue/refund_cnt/refund_fee/avg_fee/reg/herb/treat/drug/first_cnt/revisit_cnt/revisit_rate/new_patients/charge_cnt/charge_paid`
+- `compare`：7 个指标的本期/基期/变化率（`visits/revenue/net_revenue/avg_fee/revisit_rate/new_patients/charge_paid`），基期为同长度前推区间
+- `by_doctor`：医生维度（人次/患者/收入/占比/客单/各项费用/初复诊/复诊率）
+- `item_book`：记账口径项目构成；`item_charged`：收费明细口径（仅 `charge_orders.status='paid'` 且 `paid_at` 在区间）
+- `by_tag`：标签人群贡献；`heat`：星期×小时稀疏数组；`revisit_gap`：初诊后复诊间隔桶 + `revisit_gap_avg_days`；`daily`：按日趋势
+
+### 口径
+- **收入** = `visits.total_fee` 区间合计（记账口径，含未收款）；**净收入** = 收入 − `pay_status='refunded'` 的合计。两者与收款台账不是同一口径，页面并列标注。
+- **收费明细口径**只统计已收款单据，与记账口径不等价；两栏同时呈现，不允许互相替代。
+- **医生名**：`users.username` 优先；`users` 无 id=1 时 `doctor_id=1` 用 `ADMIN_USER` 兜底；仍无则回退「医生#id」，不编造姓名。
+- **复诊周期**：区间内初诊 → 同患者下一次就诊的时间差，按 ≤3/4-7/8-15/16-30/31-90/91-180/>180 天与「未复诊」分桶（MySQL 5.7 无窗口函数，用同患者自连接实现）。
+- **环比**：基期为同长度前推区间；基期为 0 时变化率返回 `null`（前端显示「基期无数据」，不报 ∞）。
+- **权限**：新增 `report_view`（admin 全有、doctor/cashier 有）。`doctor` 角色默认 `scope=mine` 只看本人业绩，需显式传 `scope=all` 才看全院；医生视角下「新增患者」「已收款金额」为全院口径，`scope_note` 明确提示。
+
+### 验收对应
+「可按医生/项目/时间多维看业绩」= `report_perf` 实测 2026-09-01~2026-11-11：全院 499 人次 / ¥245,037.83 / 净收入 ¥244,947.83（扣 1 笔 ¥90 退款）；三名医生分布 487/6/6 人次、占比 99%/0.5%/0.4%；项目记账口径中药 66.8%、挂号 33.1%；收费明细口径中药 ¥140、挂号 ¥20、西药 ¥10；标签人群高价值 ¥6,835.06、慢病管理 ¥5,954.77；复诊间隔均值 9.5 天；环比人次 −1.8%、收入 −38.7%、客单 −37.5%。
+「医生只能看自己」= `test_doctor` 登录默认返回 `scope=doctor`、仅 6 人次 / ¥1,345，传 `scope=all` 才放大到全院。
+「可导出」= `report_export` 输出 BOM CSV，医生行与合计行齐全，且随视角收窄。
+边界：非法日期回退近 30 天、`from>to` 自动纠正、不存在 `doctor_id` 返回全 0 空结果不报错、空区间不报错。
+
+### 已知边界
+- 收费明细口径依赖 `charge_items` 单价录入，历史单据存在 `unit_price=0` 的行（如早期中药明细），会低估该口径金额；记账口径不受影响。
+- 时段热力按 `registered_at` 挂号时间，非实际接诊时间；排班参考意义有限，接诊时长需另取 `finished_at`。
+- 未做同比（去年同期）与目标值对比；环比基期为前推区间，跨月长度不一致时按天数对齐。
+- CSV 仅含医生维度与合计，标签/项目/时段维度未导出（避免多表塞一个文件），需要时可另加 `dim` 参数分表导出。

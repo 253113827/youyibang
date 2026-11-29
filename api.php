@@ -129,8 +129,8 @@ function check_visit(int $vid): array {
 function perm_matrix(): array {
     return [
         'admin'     => ['*'],
-        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage'],
-        'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view'],
+        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view'],
+        'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view'],
         'assistant' => ['patient_edit', 'queue_manage'],
     ];
@@ -139,7 +139,8 @@ function perm_labels(): array {
     return ['opd_edit' => '病历处方编辑', 'tpl_manage' => '模板管理', 'charge_pay' => '收款',
         'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
         'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
-        'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序'];
+        'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序',
+        'report_view' => '业绩报表查看'];
 }
 function current_user(): array {
     $uid = (int)($_SESSION['uid'] ?? 1);
@@ -687,6 +688,89 @@ function print_rx_lines(int $vid): array {
         }
     }
     return $out;
+}
+
+
+/* ===== 业绩报表（阶段二第 7 项）=====
+ * 口径（与 docs/api.md 保持一致，不允许前端自行重算）：
+ * - 收入 = visits.total_fee 区间合计（记账口径，含未收款）；净收入 = 收入 - pay_status='refunded' 的合计
+ * - 收费明细口径仅统计 charge_orders.status='paid' 且 paid_at 落在区间的单据，与记账口径不等价，两栏并列呈现
+ * - 医生名解析：users.username 优先，缺失回退「医生#id」，不编造姓名
+ * - 初诊→复诊间隔用同患者就诊时间自连接实现（MySQL 5.7 无窗口函数），只统计区间内发生的初诊
+ * - 环比基期为同长度前推区间；基期为 0 时变化率返回 null（不报 ∞）
+ */
+function doctor_names(): array {
+    global $pdo;
+    $out = [];
+    foreach ($pdo->query("SELECT id, username FROM users ORDER BY id") as $u) {
+        $n = trim((string)$u['username']);
+        if ($n !== '') $out[(int)$u['id']] = $n;
+    }
+    /* users 表无 id=1 时，doctor_id=1 是历史默认值（主账号），用 ADMIN_USER 兜底，不显示「医生#1」 */
+    if (!isset($out[1]) && defined('ADMIN_USER') && (string)ADMIN_USER !== '') $out[1] = (string)ADMIN_USER;
+    return $out;
+}
+function report_doctor_label(int $uid, array $names): string {
+    if (isset($names[$uid])) return $names[$uid];
+    if ($uid <= 0) return '未指定';
+    return '医生#' . $uid;
+}
+/* 区间参数：非法输入回退「近 30 天」，并强制 from<=to */
+function report_range(): array {
+    $from = trim((string)($_GET['from'] ?? $_POST['from'] ?? ''));
+    $to = trim((string)($_GET['to'] ?? $_POST['to'] ?? ''));
+    $re = '/^\d{4}-\d{2}-\d{2}$/';
+    if (!preg_match($re, $to)) $to = (string)db()->query("SELECT CURDATE()")->fetchColumn();
+    if (!preg_match($re, $from)) $from = date('Y-m-d', strtotime($to . ' -29 days'));
+    if ($from > $to) { $t = $from; $from = $to; $to = $t; }
+    return [$from, $to];
+}
+function report_prev_range(string $from, string $to): array {
+    $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
+    if ($days < 1) $days = 1;
+    $pTo = date('Y-m-d', strtotime($from . ' -1 day'));
+    $pFrom = date('Y-m-d', strtotime($pTo . ' -' . ($days - 1) . ' days'));
+    return [$pFrom, $pTo];
+}
+/* 区间聚合：本期与环比基期共用同一 SQL，避免两侧口径漂移 */
+function report_agg(string $from, string $to, int $doctorId = 0): array {
+    global $pdo;
+    $dw = $doctorId > 0 ? ' AND doctor_id=?' : '';
+    $st = $pdo->prepare("SELECT COUNT(*) visits, COUNT(DISTINCT patient_id) pts,
+        COALESCE(SUM(total_fee),0) revenue, COALESCE(SUM(reg_fee),0) reg, COALESCE(SUM(herb_fee),0) herb,
+        COALESCE(SUM(treat_fee),0) treat, COALESCE(SUM(drug_fee),0) drug,
+        SUM(visit_type='初诊') first_cnt, SUM(visit_type='复诊') revisit_cnt,
+        SUM(pay_status='refunded') refund_cnt,
+        COALESCE(SUM(CASE WHEN pay_status='refunded' THEN total_fee ELSE 0 END),0) refund_fee
+        FROM visits WHERE registered_at BETWEEN ? AND ?$dw");
+    $p = [$from . ' 00:00:00', $to . ' 23:59:59'];
+    if ($doctorId > 0) $p[] = $doctorId;
+    $st->execute($p);
+    $r = $st->fetch() ?: [];
+    $visits = (int)($r['visits'] ?? 0);
+    $revenue = round((float)($r['revenue'] ?? 0), 2);
+    $refund = round((float)($r['refund_fee'] ?? 0), 2);
+    $st = $pdo->prepare("SELECT COUNT(*) FROM patients WHERE created_at BETWEEN ? AND ? AND is_deleted=0");
+    $st->execute([$from . ' 00:00:00', $to . ' 23:59:59']);
+    $newPts = (int)$st->fetchColumn();
+    $st = $pdo->prepare("SELECT COUNT(*) c, COALESCE(SUM(paid),0) amt FROM charge_orders WHERE status='paid' AND paid_at BETWEEN ? AND ?");
+    $st->execute([$from . ' 00:00:00', $to . ' 23:59:59']);
+    $ch = $st->fetch() ?: [];
+    $rv = (int)($r['revisit_cnt'] ?? 0);
+    return ['visits' => $visits, 'patients' => (int)($r['pts'] ?? 0), 'revenue' => $revenue,
+        'net_revenue' => round($revenue - $refund, 2), 'refund_cnt' => (int)($r['refund_cnt'] ?? 0),
+        'refund_fee' => $refund, 'avg_fee' => $visits > 0 ? round($revenue / $visits, 2) : 0.0,
+        'reg' => round((float)($r['reg'] ?? 0), 2), 'herb' => round((float)($r['herb'] ?? 0), 2),
+        'treat' => round((float)($r['treat'] ?? 0), 2), 'drug' => round((float)($r['drug'] ?? 0), 2),
+        'first_cnt' => (int)($r['first_cnt'] ?? 0), 'revisit_cnt' => $rv,
+        'revisit_rate' => $visits > 0 ? round($rv / $visits * 100, 1) : 0.0,
+        'new_patients' => $newPts, 'charge_cnt' => (int)($ch['c'] ?? 0),
+        'charge_paid' => round((float)($ch['amt'] ?? 0), 2)];
+}
+function report_delta($now, $prev) {
+    $prev = (float)$prev;
+    if ($prev == 0.0) return null;
+    return round(((float)$now - $prev) / $prev * 100, 1);
 }
 
 switch ($act) {
@@ -2743,6 +2827,170 @@ case 'analytics_overview': {
     ], 'monthly' => $monthly, 'fee_breakdown' => $fees, 'diagnosis' => $diag,
         'gender' => $gender, 'age_dist' => $ageDist, 'top_patients' => $top,
         'dormant' => $dormant, 'new_monthly' => $newMonthly, 'visit_types' => $vt]);
+}
+
+/* ===== 业绩报表：医生/项目/人群/时段/复诊周期/环比多维统计 ===== */
+case 'report_perf': {
+    require_perm('report_view');
+    list($from, $to) = report_range();
+    $names = doctor_names();
+    /* 数据范围：doctor 角色默认只看本人业绩（scope=all 显式放大）；admin/cashier 默认全院，
+       可用 doctor_id 下钻单个医生。医生视角下「新增患者」「收款金额」不按医生切分，页面需标注。 */
+    $u = current_user();
+    $docId = (int)($_GET['doctor_id'] ?? 0);
+    if ($u['role'] === 'doctor' && (string)($_GET['scope'] ?? '') !== 'all') $docId = (int)$u['uid'];
+    $dw = $docId > 0 ? ' AND doctor_id=?' : '';
+    $cur = report_agg($from, $to, $docId);
+    list($pFrom, $pTo) = report_prev_range($from, $to);
+    $prev = report_agg($pFrom, $pTo, $docId);
+    $cmp = [];
+    foreach (['visits', 'revenue', 'net_revenue', 'avg_fee', 'revisit_rate', 'new_patients', 'charge_paid'] as $k) {
+        $cmp[$k] = ['now' => $cur[$k], 'prev' => $prev[$k], 'delta' => report_delta($cur[$k], $prev[$k])];
+    }
+    $t0 = $from . ' 00:00:00'; $t1 = $to . ' 23:59:59';
+    $dp = $docId > 0 ? [$docId] : [];
+
+    /* 医生维度 */
+    $st = $pdo->prepare("SELECT doctor_id, COUNT(*) visits, COUNT(DISTINCT patient_id) pts,
+        COALESCE(SUM(total_fee),0) revenue, COALESCE(SUM(reg_fee),0) reg, COALESCE(SUM(herb_fee),0) herb,
+        COALESCE(SUM(treat_fee),0) treat, COALESCE(SUM(drug_fee),0) drug,
+        SUM(visit_type='初诊') first_cnt, SUM(visit_type='复诊') revisit_cnt
+        FROM visits WHERE registered_at BETWEEN ? AND ?$dw GROUP BY doctor_id ORDER BY revenue DESC");
+    $st->execute(array_merge([$t0, $t1], $dp));
+    $byDoc = [];
+    foreach ($st->fetchAll() as $r) {
+        $v = (int)$r['visits']; $f = round((float)$r['revenue'], 2); $rv = (int)$r['revisit_cnt'];
+        $byDoc[] = ['doctor_id' => (int)$r['doctor_id'], 'doctor' => report_doctor_label((int)$r['doctor_id'], $names),
+            'visits' => $v, 'patients' => (int)$r['pts'], 'revenue' => $f,
+            'avg_fee' => $v > 0 ? round($f / $v, 2) : 0.0,
+            'reg' => round((float)$r['reg'], 2), 'herb' => round((float)$r['herb'], 2),
+            'treat' => round((float)$r['treat'], 2), 'drug' => round((float)$r['drug'], 2),
+            'first_cnt' => (int)$r['first_cnt'], 'revisit_cnt' => $rv,
+            'revisit_rate' => $v > 0 ? round($rv / $v * 100, 1) : 0.0,
+            'share' => $cur['revenue'] > 0 ? round($f / $cur['revenue'] * 100, 1) : 0.0];
+    }
+
+    /* 项目维度（记账口径）：visits 费用字段拆分 */
+    $itemBook = [];
+    foreach ([['挂号费', 'reg'], ['中药费', 'herb'], ['治疗费', 'treat'], ['西药/成药费', 'drug']] as $x) {
+        $itemBook[] = ['item' => $x[0], 'amount' => $cur[$x[1]],
+            'share' => $cur['revenue'] > 0 ? round($cur[$x[1]] / $cur['revenue'] * 100, 1) : 0.0];
+    }
+
+    /* 项目维度（收费明细口径）：仅已收款单据，不按医生切分（收费单无医生归属字段） */
+    $st = $pdo->prepare("SELECT ci.kind, COUNT(*) line_cnt, COALESCE(SUM(ci.qty),0) qty, COALESCE(SUM(ci.amount),0) amount
+        FROM charge_items ci JOIN charge_orders co ON co.id=ci.order_id
+        WHERE co.status='paid' AND co.paid_at BETWEEN ? AND ? GROUP BY ci.kind ORDER BY amount DESC");
+    $st->execute([$t0, $t1]);
+    $kindCn = ['reg' => '挂号', 'herb' => '中药', 'drug' => '西药/成药', 'infusion' => '输液',
+        'treat' => '治疗', 'exam' => '检查', 'other' => '其他'];
+    $itemCharged = [];
+    foreach ($st->fetchAll() as $r) {
+        $itemCharged[] = ['kind' => (string)$r['kind'], 'kind_cn' => $kindCn[(string)$r['kind']] ?? (string)$r['kind'],
+            'lines' => (int)$r['line_cnt'], 'qty' => round((float)$r['qty'], 2), 'amount' => round((float)$r['amount'], 2)];
+    }
+
+    /* 人群标签贡献 */
+    $st = $pdo->prepare("SELECT t.id, t.name, COUNT(DISTINCT v.patient_id) pts, COUNT(*) visits, COALESCE(SUM(v.total_fee),0) fee
+        FROM patient_tag_links l JOIN patient_tags t ON t.id=l.tag_id
+        JOIN visits v ON v.patient_id=l.patient_id AND v.registered_at BETWEEN ? AND ?" . str_replace('doctor_id', 'v.doctor_id', $dw) . "
+        GROUP BY t.id, t.name ORDER BY fee DESC");
+    $st->execute(array_merge([$t0, $t1], $dp));
+    $byTag = [];
+    foreach ($st->fetchAll() as $r) {
+        $v = (int)$r['visits']; $f = round((float)$r['fee'], 2);
+        $byTag[] = ['tag_id' => (int)$r['id'], 'tag' => (string)$r['name'], 'patients' => (int)$r['pts'],
+            'visits' => $v, 'fee' => $f, 'avg_fee' => $v > 0 ? round($f / $v, 2) : 0.0];
+    }
+
+    /* 时段热力：星期(0=周一)×小时，稀疏返回，前端补零 */
+    $st = $pdo->prepare("SELECT WEEKDAY(registered_at) w, HOUR(registered_at) h, COUNT(*) c,
+        COALESCE(SUM(total_fee),0) f FROM visits WHERE registered_at BETWEEN ? AND ?$dw
+        GROUP BY w, h ORDER BY w, h");
+    $st->execute(array_merge([$t0, $t1], $dp));
+    $heat = [];
+    foreach ($st->fetchAll() as $r) {
+        $heat[] = ['w' => (int)$r['w'], 'h' => (int)$r['h'], 'c' => (int)$r['c'], 'f' => round((float)$r['f'], 2)];
+    }
+
+    /* 复诊周期：区间内初诊 → 该患者下一次就诊的间隔天数，按桶统计 */
+    $st = $pdo->prepare("SELECT v1.id, v1.registered_at t1, MIN(v2.registered_at) t2
+        FROM visits v1 JOIN visits v2 ON v2.patient_id=v1.patient_id AND v2.registered_at>v1.registered_at
+        WHERE v1.visit_type='初诊' AND v1.registered_at BETWEEN ? AND ?" . str_replace('doctor_id', 'v1.doctor_id', $dw) . "
+        GROUP BY v1.id, v1.registered_at");
+    $st->execute(array_merge([$t0, $t1], $dp));
+    $gapBuckets = ['≤3天' => 0, '4-7天' => 0, '8-15天' => 0, '16-30天' => 0, '31-90天' => 0, '91-180天' => 0, '>180天' => 0];
+    $gapNone = 0; $gapSum = 0; $gapCnt = 0;
+    foreach ($st->fetchAll() as $r) {
+        if (empty($r['t2'])) { $gapNone++; continue; }
+        $d = (int)floor((strtotime((string)$r['t2']) - strtotime((string)$r['t1'])) / 86400);
+        if ($d <= 3) $gapBuckets['≤3天']++; elseif ($d <= 7) $gapBuckets['4-7天']++;
+        elseif ($d <= 15) $gapBuckets['8-15天']++; elseif ($d <= 30) $gapBuckets['16-30天']++;
+        elseif ($d <= 90) $gapBuckets['31-90天']++; elseif ($d <= 180) $gapBuckets['91-180天']++;
+        else $gapBuckets['>180天']++;
+        $gapSum += $d; $gapCnt++;
+    }
+    $revisitGap = [];
+    foreach ($gapBuckets as $k => $c) $revisitGap[] = ['bucket' => $k, 'c' => $c];
+    $revisitGap[] = ['bucket' => '未复诊', 'c' => $gapNone];
+
+    /* 日趋势（区间内） */
+    $st = $pdo->prepare("SELECT DATE(registered_at) d, COUNT(*) c, COALESCE(SUM(total_fee),0) f
+        FROM visits WHERE registered_at BETWEEN ? AND ?$dw GROUP BY d ORDER BY d");
+    $st->execute(array_merge([$t0, $t1], $dp));
+    $daily = [];
+    foreach ($st->fetchAll() as $r) {
+        $daily[] = ['date' => (string)$r['d'], 'visits' => (int)$r['c'], 'revenue' => round((float)$r['f'], 2)];
+    }
+
+    ok(['from' => $from, 'to' => $to, 'prev_from' => $pFrom, 'prev_to' => $pTo,
+        'scope' => $docId > 0 ? 'doctor' : 'all', 'doctor_id' => $docId,
+        'scope_note' => $docId > 0 ? '新增患者与收款金额为全院口径，不按医生切分' : '',
+        'summary' => $cur, 'compare' => $cmp,
+        'by_doctor' => $byDoc, 'item_book' => $itemBook, 'item_charged' => $itemCharged,
+        'by_tag' => $byTag, 'heat' => $heat, 'revisit_gap' => $revisitGap,
+        'revisit_gap_avg_days' => $gapCnt > 0 ? round($gapSum / $gapCnt, 1) : 0,
+        'revisit_gap_cnt' => $gapCnt, 'daily' => $daily]);
+}
+/* 业绩报表导出 CSV（Excel 兼容：UTF-8 BOM + CRLF），口径与 report_perf 一致 */
+case 'report_export': {
+    require_perm('report_view');
+    list($from, $to) = report_range();
+    $names = doctor_names();
+    $u = current_user();
+    $docId = (int)($_GET['doctor_id'] ?? 0);
+    if ($u['role'] === 'doctor' && (string)($_GET['scope'] ?? '') !== 'all') $docId = (int)$u['uid'];
+    $dw = $docId > 0 ? ' AND doctor_id=?' : '';
+    $cur = report_agg($from, $to, $docId);
+    $st = $pdo->prepare("SELECT doctor_id, COUNT(*) visits, COALESCE(SUM(total_fee),0) revenue,
+        COALESCE(SUM(reg_fee),0) reg, COALESCE(SUM(herb_fee),0) herb, COALESCE(SUM(treat_fee),0) treat,
+        COALESCE(SUM(drug_fee),0) drug, SUM(visit_type='初诊') first_cnt, SUM(visit_type='复诊') revisit_cnt
+        FROM visits WHERE registered_at BETWEEN ? AND ?$dw GROUP BY doctor_id ORDER BY revenue DESC");
+    $st->execute(array_merge([$from . ' 00:00:00', $to . ' 23:59:59'], $docId > 0 ? [$docId] : []));
+    $rows = [['医生', '就诊人次', '收入合计', '挂号费', '中药费', '治疗费', '西药费', '初诊', '复诊', '复诊率%']];
+    foreach ($st->fetchAll() as $r) {
+        $v = (int)$r['visits'];
+        $rows[] = [report_doctor_label((int)$r['doctor_id'], $names), $v,
+            number_format((float)$r['revenue'], 2, '.', ''), number_format((float)$r['reg'], 2, '.', ''),
+            number_format((float)$r['herb'], 2, '.', ''), number_format((float)$r['treat'], 2, '.', ''),
+            number_format((float)$r['drug'], 2, '.', ''), (int)$r['first_cnt'], (int)$r['revisit_cnt'],
+            $v > 0 ? round((int)$r['revisit_cnt'] / $v * 100, 1) : 0];
+    }
+    $rows[] = [];
+    $rows[] = ['区间合计', $cur['visits'], number_format($cur['revenue'], 2, '.', ''),
+        number_format($cur['reg'], 2, '.', ''), number_format($cur['herb'], 2, '.', ''),
+        number_format($cur['treat'], 2, '.', ''), number_format($cur['drug'], 2, '.', ''),
+        $cur['first_cnt'], $cur['revisit_cnt'], $cur['revisit_rate']];
+    $csv = '';
+    foreach ($rows as $r) {
+        $cells = [];
+        foreach ($r as $c) { $cells[] = '"' . str_replace('"', '""', (string)$c) . '"'; }
+        $csv .= implode(',', $cells) . "\r\n";
+    }
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="perf_' . $from . '_' . $to . '.csv"');
+    echo "\xEF\xBB\xBF" . $csv;
+    exit;
 }
 case 'visit_images': {
     $vid = (int)($_GET['visit_id'] ?? $_POST['visit_id'] ?? 0);
