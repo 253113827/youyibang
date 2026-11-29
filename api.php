@@ -5,6 +5,7 @@ require __DIR__ . '/presets.php';
 require __DIR__ . '/rules.php';
 require __DIR__ . '/lib/asr_clean.php';
 require __DIR__ . '/lib/pinyin.php';
+require __DIR__ . '/lib/perm.php';
 header('Content-Type: application/json; charset=utf-8');
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
@@ -128,36 +129,6 @@ function check_visit(int $vid): array {
 /* ==================== 权限与审计（阶段二第 5 项） ====================
  * 角色矩阵在代码内定义（可版本化），不依赖数据库配置，避免误改导致锁死。
  * 兼容：旧会话没有 role 时按 admin 处理，不会把现有账号锁在外面。 */
-function perm_matrix(): array {
-    return [
-        'admin'     => ['*'],
-        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view'],
-        'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view'],
-        'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view'],
-        'assistant' => ['patient_edit', 'queue_manage'],
-    ];
-}
-function perm_labels(): array {
-    return ['opd_edit' => '病历处方编辑', 'tpl_manage' => '模板管理', 'charge_pay' => '收款',
-        'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
-        'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
-        'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序',
-        'report_view' => '业绩报表查看', 'user_manage' => '账号管理'];
-}
-function current_user(): array {
-    $uid = (int)($_SESSION['uid'] ?? 1);
-    $uname = (string)($_SESSION['uname'] ?? '');
-    if ($uname === '' && defined('ADMIN_USER')) $uname = (string)ADMIN_USER;
-    $role = (string)($_SESSION['role'] ?? '');
-    if ($role === '') $role = 'admin'; /* 旧会话兜底：不锁死 */
-    return ['uid' => $uid, 'username' => $uname, 'role' => $role];
-}
-function can(string $cap): bool {
-    $role = current_user()['role'];
-    $m = perm_matrix();
-    $caps = $m[$role] ?? [];
-    return in_array('*', $caps, true) || in_array($cap, $caps, true);
-}
 function require_perm(string $cap): void {
     if (can($cap)) return;
     $lb = perm_labels();
@@ -727,6 +698,39 @@ function report_range(): array {
     if ($from > $to) { $t = $from; $from = $to; $to = $t; }
     return [$from, $to];
 }
+
+/* CSV 输出：不用 fputcsv 是因为它按流写且中文 Excel 需另加 BOM；这里一次性拼好再输出，
+ * 同时给 Content-Length，浏览器能显示进度而不是挂成未知大小。 */
+function csv_send(string $filename, array $rows): void {
+    $out = "\xEF\xBB\xBF";
+    foreach ($rows as $r) {
+        $cells = [];
+        foreach ($r as $c) $cells[] = '"' . str_replace('"', '""', (string)$c) . '"';
+        $out .= implode(',', $cells) . "\r\n";
+    }
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('Content-Length: ' . strlen($out));
+    echo $out;
+    exit;
+}
+/* 导出区间：与 report_range() 的「非法回退近 30 天」不同，导出允许留空表示全量，
+ * 否则想做全库归档时会被区间卡住。 */
+function export_range(): array {
+    $re = '/^\d{4}-\d{2}-\d{2}$/';
+    $f = trim((string)($_GET['from'] ?? ''));
+    $t = trim((string)($_GET['to'] ?? ''));
+    if ($f !== '' && !preg_match($re, $f)) fail('开始日期格式应为 YYYY-MM-DD');
+    if ($t !== '' && !preg_match($re, $t)) fail('结束日期格式应为 YYYY-MM-DD');
+    if ($f !== '' && $t !== '' && $f > $t) { $x = $f; $f = $t; $t = $x; }
+    return [$f, $t];
+}
+function export_where(array $w, array $args, string $col, string $f, string $t, bool $endOfDay = true): array {
+    if ($f !== '') { $w[] = "$col >= ?"; $args[] = $f . ' 00:00:00'; }
+    if ($t !== '') { $w[] = "$col <= ?"; $args[] = $t . ($endOfDay ? ' 23:59:59' : ''); }
+    return [$w, $args];
+}
+
 function report_prev_range(string $from, string $to): array {
     $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
     if ($days < 1) $days = 1;
@@ -3245,6 +3249,126 @@ case 'report_export': {
     echo "\xEF\xBB\xBF" . $csv;
     exit;
 }
+/* ==================== 数据导出中心 ====================
+ * 此前只有业绩报表能导出 CSV，就诊/患者/处方/收费/审计都没有出口——数据进得来出不去，
+ * 换系统、给上级报数、做年度归档都只能靠手抄。这里补齐五类导出。
+ * 统一口径：Excel 兼容（UTF-8 BOM + CRLF）、逐格加引号、文件名带区间，空区间=全量。 */
+
+/* 就诊明细：一行一次就诊，含诊断（取自病历）与费用构成 */
+case 'export_visits': {
+    require_perm('export_data');
+    list($f, $t) = export_range();
+    list($w, $args) = export_where([], [], 'v.registered_at', $f, $t);
+    $sql = "SELECT v.id, v.registered_at, v.patient_id, p.name, p.gender, p.age, p.phone, p.archive_no,
+            v.doctor_id, v.visit_type, v.status, v.reg_fee, v.herb_fee, v.treat_fee, v.drug_fee, v.total_fee,
+            v.pay_status, o.diagnosis
+        FROM visits v LEFT JOIN patients p ON p.id = v.patient_id
+        LEFT JOIN opd_records o ON o.visit_id = v.id"
+        . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY v.registered_at, v.id';
+    $st = $pdo->prepare($sql); $st->execute($args);
+    $names = doctor_names();
+    $PAY = ['unpaid' => '未付', 'paid' => '已付', 'refunded' => '已退'];
+    $ST = ['waiting' => '待诊', 'in_visit' => '就诊中', 'done' => '已诊'];
+    $rows = [['就诊号', '挂号时间', '患者ID', '姓名', '性别', '年龄', '电话', '建档号', '接诊医生',
+        '就诊类型', '状态', '挂号费', '中药费', '治疗费', '西药费', '合计', '支付状态', '诊断']];
+    foreach ($st->fetchAll() as $r) {
+        $rows[] = [$r['id'], (string)$r['registered_at'], $r['patient_id'], (string)$r['name'], (string)$r['gender'],
+            (string)$r['age'], (string)$r['phone'], (string)$r['archive_no'],
+            report_doctor_label((int)$r['doctor_id'], $names), (string)$r['visit_type'],
+            $ST[$r['status']] ?? $r['status'], $r['reg_fee'], $r['herb_fee'], $r['treat_fee'], $r['drug_fee'],
+            $r['total_fee'], $PAY[$r['pay_status']] ?? $r['pay_status'], strip_ai_note((string)$r['diagnosis'])];
+    }
+    csv_send('visits_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+}
+
+/* 处方逐味明细：一行一味，供药房抓药核对与用药审计。空处方保留一行（否则剂数/金额信息丢失） */
+case 'export_rx_items': {
+    require_perm('export_data');
+    list($f, $t) = export_range();
+    list($w, $args) = export_where([], [], 'rx.created_at', $f, $t);
+    $sql = "SELECT rx.id, rx.visit_id, v.patient_id, p.name, rx.created_at, rx.type, rx.doses, rx.total, rx.items
+        FROM prescriptions rx LEFT JOIN visits v ON v.id = rx.visit_id
+        LEFT JOIN patients p ON p.id = v.patient_id"
+        . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY rx.created_at, rx.id';
+    $st = $pdo->prepare($sql); $st->execute($args);
+    $TP = ['western' => '西药', 'chinese' => '中药', 'infusion' => '输液'];
+    $rows = [['处方ID', '就诊号', '患者ID', '姓名', '开方时间', '处方类型', '剂数', '处方金额',
+        '药味', '炮制/规格', '单味数量', '单位', '单价', '备注']];
+    foreach ($st->fetchAll() as $r) {
+        $items = json_decode((string)$r['items'], true);
+        $items = is_array($items) ? $items : [];
+        $base = [$r['id'], $r['visit_id'], $r['patient_id'], (string)$r['name'], (string)$r['created_at'],
+            $TP[$r['type']] ?? $r['type'], (string)$r['doses'], $r['total']];
+        if (!$items) { $rows[] = array_merge($base, ['（空处方）', '', '', '', '', '']); continue; }
+        foreach ($items as $it) {
+            /* 空药名也照原样输出一行，不跳过：导出是审计底稿，行数必须与库里逐味条目
+             * 一一对应。跳过空行会让「处方有几味」对不上账，比多一行噪音更难查。 */
+            $rows[] = array_merge($base, [trim((string)($it['name'] ?? '')), (string)($it['prep'] ?? ''),
+                (string)($it['qty'] ?? ''), (string)($it['qty_unit'] ?? ''), (string)($it['price'] ?? ''),
+                (string)($it['note'] ?? '')]);
+        }
+    }
+    csv_send('rx_items_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+}
+
+/* 患者档案：含身份证与过敏史（导出用途明确，不做脱敏；未建档删除的排除） */
+case 'export_patients': {
+    require_perm('export_data');
+    $st = $pdo->query("SELECT id, archive_no, name, gender, age, birthdate, phone, id_card, address, allergy,
+        past_history, family_history, tags, member_level, first_visit_at, last_visit_at, created_at, py_abbr
+        FROM patients WHERE is_deleted = 0 ORDER BY id");
+    $rows = [['患者ID', '建档号', '姓名', '性别', '年龄', '出生日期', '电话', '身份证', '地址', '过敏史',
+        '既往史', '家族史', '标签', '会员等级', '初诊时间', '末诊时间', '建档时间', '拼音简拼']];
+    foreach ($st->fetchAll() as $r) {
+        $rows[] = [$r['id'], (string)$r['archive_no'], (string)$r['name'], (string)$r['gender'], (string)$r['age'],
+            (string)$r['birthdate'], (string)$r['phone'], (string)$r['id_card'], (string)$r['address'],
+            (string)$r['allergy'], (string)$r['past_history'], (string)$r['family_history'], (string)$r['tags'],
+            (string)$r['member_level'], (string)$r['first_visit_at'], (string)$r['last_visit_at'],
+            (string)$r['created_at'], (string)$r['py_abbr']];
+    }
+    csv_send('patients_' . date('Ymd') . '.csv', $rows);
+}
+
+/* 收费流水：按开单时间，含支付/退款状态与操作员（对账与日结的底稿） */
+case 'export_charge': {
+    require_perm('export_data');
+    list($f, $t) = export_range();
+    list($w, $args) = export_where([], [], 'o.created_at', $f, $t);
+    $sql = "SELECT o.order_no, o.visit_id, o.patient_id, p.name, o.total, o.paid, o.change_amt, o.status,
+            o.pay_method, o.operator, o.paid_at, o.refund_at, o.refund_reason, o.created_at
+        FROM charge_orders o LEFT JOIN patients p ON p.id = o.patient_id"
+        . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY o.created_at, o.id';
+    $st = $pdo->prepare($sql); $st->execute($args);
+    $ST = ['pending' => '待付', 'paid' => '已付', 'refunded' => '已退', 'void' => '作废'];
+    $PM = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    $rows = [['单号', '就诊号', '患者ID', '姓名', '应收', '实收', '找零', '状态', '支付方式', '操作员',
+        '支付时间', '退款时间', '退款原因', '开单时间']];
+    foreach ($st->fetchAll() as $r) {
+        $rows[] = [$r['order_no'], $r['visit_id'], $r['patient_id'], (string)$r['name'], $r['total'], $r['paid'],
+            $r['change_amt'], $ST[$r['status']] ?? $r['status'], $PM[$r['pay_method']] ?? (string)$r['pay_method'],
+            (string)$r['operator'], (string)$r['paid_at'], (string)$r['refund_at'], (string)$r['refund_reason'],
+            (string)$r['created_at']];
+    }
+    csv_send('charge_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+}
+
+/* 审计日志：留痕导出（合规检查与纠纷复盘用），权限按 audit_view 单独判定 */
+case 'export_audit': {
+    require_perm('audit_view');
+    list($f, $t) = export_range();
+    list($w, $args) = export_where([], [], 'created_at', $f, $t);
+    $sql = "SELECT created_at, username, role, action, target_type, target_id, visit_id, patient_id, summary, ip
+        FROM audit_logs" . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY id';
+    $st = $pdo->prepare($sql); $st->execute($args);
+    $rows = [['时间', '操作人', '角色', '动作', '对象类型', '对象ID', '就诊号', '患者ID', '摘要', 'IP']];
+    foreach ($st->fetchAll() as $r) {
+        $rows[] = [(string)$r['created_at'], (string)$r['username'], (string)$r['role'], (string)$r['action'],
+            (string)$r['target_type'], (string)$r['target_id'], $r['visit_id'], $r['patient_id'],
+            (string)$r['summary'], (string)$r['ip']];
+    }
+    csv_send('audit_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+}
+
 case 'visit_images': {
     $vid = (int)($_GET['visit_id'] ?? $_POST['visit_id'] ?? 0);
     check_visit($vid);

@@ -1,0 +1,37 @@
+<?php
+/* 权限矩阵与身份判定（共享库）
+ * 抽出来的原因：矩阵原先只写在 api.php 里，页面（如导出中心）要按能力决定按钮可用性
+ * 就得复制一份矩阵——两处矩阵必然漂移。这里做成唯一来源，api.php 与页面都引它。
+ * 注意：本库不依赖 api.php 的 fail()；拒绝逻辑由调用方处理（api.php 的 require_perm）。 */
+
+function perm_matrix(): array {
+    return [
+        'admin'     => ['*'],
+        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data'],
+        'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data'],
+        'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data'],
+        'assistant' => ['patient_edit', 'queue_manage', 'export_data'],
+    ];
+}
+function perm_labels(): array {
+    return ['opd_edit' => '病历处方编辑', 'tpl_manage' => '模板管理', 'charge_pay' => '收款',
+        'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
+        'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
+        'patient_edit' => '患者档案', 'audit_view' => '审计查看', 'queue_manage' => '叫号与调序',
+        'report_view' => '业绩报表查看', 'user_manage' => '账号管理', 'export_data' => '数据导出'];
+}
+/* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
+function current_user(): array {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $uname = (string)($_SESSION['uname'] ?? '');
+    if ($uname === '' && defined('ADMIN_USER')) $uname = (string)ADMIN_USER;
+    $role = (string)($_SESSION['role'] ?? '');
+    if ($role === '') $role = 'admin'; /* 旧会话兜底：不锁死 */
+    return ['uid' => $uid, 'username' => $uname, 'role' => $role];
+}
+function can(string $cap): bool {
+    $role = current_user()['role'];
+    $m = perm_matrix();
+    $caps = $m[$role] ?? [];
+    return in_array('*', $caps, true) || in_array($cap, $caps, true);
+}

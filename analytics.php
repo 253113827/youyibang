@@ -55,6 +55,7 @@ table.dt a{color:#1f6f43;text-decoration:none}
   <a href="patients.php">患者管理</a>
   <a class="act" href="analytics.php">数据分析</a>
   <a href="report.php">业绩报表</a>
+  <a href="export.php">数据导出</a>
   <a href="upload.php">数据导入</a>
 <?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
   <a href="users.php">账号管理</a>
