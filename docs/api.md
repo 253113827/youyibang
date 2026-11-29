@@ -323,3 +323,32 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 ### 已知边界
 - 过号不自动发生，需人工点「过号」；如后续要自动，应在 `appt_admin_list` 之外加定时任务，且需保留人工覆盖能力。
 - 屏显为轮询而非推送，8 秒延迟可接受；若要秒级同步需上 SSE/WebSocket。
+
+## 患者标签与家庭档案（2026-11-30，阶段二第 4 项）
+
+新增 `patient_tags`（标签字典）、`patient_tag_links`（患者-标签关联）、`patient_family`（家庭关系），迁移脚本 `sql/migrate_tags_family.sql`（幂等，内置 12 条初始标签：慢病/人群/安全/服务/价值/家庭/来源/复诊分类）。前端：`patient_profile.php` 标签管理弹窗、`family.php` 家庭档案页。
+
+### 设计口径
+- **标签用字典 + 关联表，不用逗号串**：串无法统计、无法去重、改名要全表扫。`patients.tags` 保留为展示缓存，打标/去标后由关联表整体重写（`tag_sync_cache`），两边不会分叉。
+- **家庭关系单条记录**：一条 `patient_family` 表示「甲 的 某关系 是 乙」，查询时双向取并对反向记录做关系映射（甲的父亲是乙 ⇒ 乙的子女含甲）。这样家庭树不用存两份对称记录，也不会出现两边关系不一致。
+- 家庭合计：成员就诊次数与 `total_fee` 直接求和，成员按 `patient_id` 去重（同一人不会因双向关系被计两次）。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `tag_list` | GET | `kw` `category` | `{"rows":[{id,name,category,color,note,patient_cnt}],"categories":[{category,c}]}` |
+| `tag_save` | POST | `id`(0=新建) `name` `category` `color` `note` | `{"id","created"\|"updated"}`；同名拒绝 |
+| `tag_del` | POST | `id` | `{"id","unlinked"}`；连带清关联 |
+| `tag_set` | POST | `patient_id` `tag_id` `on`(1/0) | `{"patient_id","tags":[...]}`；幂等，写关联并重写展示缓存 |
+| `tag_of` | GET | `patient_id` | `{"patient_id","tags":[...]}` |
+| `tag_stats` | GET | — | `{"rows":[{name,category,patient_cnt,visit_cnt,revenue}]}` |
+| `family_get` | GET | `patient_id` | `{"self":{...},"members":[{patient_id,name,relation,visit_cnt,total_fee,...}],"family_stats":{member_cnt,visit_cnt,total_fee}}`；成员含反向关系 |
+| `family_link` | POST | `patient_id` `member_id` `relation`(配偶/父/母/子/女/兄弟姐妹/其他) `is_primary` `note` | `{"patient_id","member_id","relation"}` |
+| `family_unlink` | POST | `patient_id` `member_id` | `{"deleted"}`；双向都清 |
+
+### 验收对应
+「患者可打标签并按标签筛诊/统计」= 标签管理弹窗勾选即写库、`tag_stats` 出人数/就诊/消费；「家庭档案可聚合一家人的就诊与消费」= `family_get` 双向关系与家庭合计（实测 41 号视角 父 吴妍妍 + 配偶 曾丽惠，家庭合计 22 次就诊 / ¥13792.09；368 号视角自动显示「配偶 唐敏」；30 号视角自动显示「子女 唐敏」）。
+
+### 已知边界
+- 家庭关系不建「家庭」实体（无家庭 ID），同一人多重关系靠记录组合表达；跨家庭（如再婚家庭）需靠备注区分。
+- 标签不参与处方规则判断（规则库只认药名与剂量），「药物过敏」标签目前是提示性质，不做开方硬拦。

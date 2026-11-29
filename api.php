@@ -609,6 +609,21 @@ function queue_row_ext(array $r): array {
     return $r;
 }
 
+function tag_sync_cache(int $pid): void {
+    global $pdo;
+    $st = $pdo->prepare("SELECT t.name FROM patient_tag_links l JOIN patient_tags t ON t.id=l.tag_id
+        WHERE l.patient_id=? ORDER BY t.category, t.name");
+    $st->execute([$pid]);
+    $names = array_map(fn($r) => (string)$r['name'], $st->fetchAll());
+    $pdo->prepare('UPDATE patients SET tags=? WHERE id=?')->execute([implode(',', $names), $pid]);
+}
+/* 反向关系：用于从成员视角还原「他是我什么人」 */
+function family_inv(string $rel): string {
+    $m = ['配偶' => '配偶', '父' => '子女', '母' => '子女', '子' => '父母', '女' => '父母',
+        '兄弟姐妹' => '兄弟姐妹', '其他' => '其他'];
+    return $m[$rel] ?? '其他';
+}
+
 switch ($act) {
 
 /* ---------- 拉取增量（轮询同步） ---------- */
@@ -1742,6 +1757,179 @@ case 'queue': {
         FROM appointments WHERE visit_date = CURDATE() AND status IN ('pending','called')
         ORDER BY FIELD(time_period,'上午','下午'), time_slot");
     ok(['today' => $today->fetchAll(), 'history' => $hist->fetchAll(), 'appt_today' => $apt->fetchAll()]);
+}
+
+/* ==================== 患者标签与家庭档案（阶段二第 4 项） ====================
+ * 口径：
+ *  - 标签是字典 + 关联两张表，不做「逗号串」直改：串无法统计、无法去重、改名要全表扫。
+ *    patients.tags 保留为展示缓存，打标/去标后由关联表整体重写，保证两边不打架；
+ *  - 家庭关系一条记录表示「甲 的 某关系 是 乙」，查询时双向取并做反向关系映射
+ *    （甲的父亲是乙 ⇒ 乙的子女含甲），这样家庭树不用存两份对称记录；
+ *  - 家庭合计口径：成员的就诊次数与 total_fee 直接求和，不按人次去重。
+ */
+case 'tag_list': {
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $cat = trim((string)($_GET['category'] ?? ''));
+    $w = '1'; $args = [];
+    if ($kw !== '') { $w .= ' AND t.name LIKE ?'; $args[] = '%' . $kw . '%'; }
+    if ($cat !== '') { $w .= ' AND t.category=?'; $args[] = $cat; }
+    $st = $pdo->prepare("SELECT t.*, (SELECT COUNT(*) FROM patient_tag_links l WHERE l.tag_id=t.id) patient_cnt
+        FROM patient_tags t WHERE $w ORDER BY t.category, t.name");
+    $st->execute($args);
+    $cats = $pdo->query('SELECT category, COUNT(*) c FROM patient_tags GROUP BY category ORDER BY c DESC')->fetchAll();
+    ok(['rows' => $st->fetchAll(), 'categories' => $cats]);
+}
+case 'tag_save': {
+    $id = (int)($_POST['id'] ?? 0);
+    $name = trim((string)($_POST['name'] ?? ''));
+    $cat = trim((string)($_POST['category'] ?? '')) ?: '自定义';
+    $color = trim((string)($_POST['color'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    if ($name === '') fail('标签名不能为空');
+    if (mb_strlen($name) > 30) fail('标签名过长（≤30 字）');
+    /* 同名唯一：改名撞已有标签直接拒绝，避免关联表被拆成两个同名标签 */
+    $st = $pdo->prepare('SELECT id FROM patient_tags WHERE name=? AND id<>?');
+    $st->execute([$name, $id]);
+    if ($st->fetchColumn()) fail('已存在同名标签「' . $name . '」');
+    if ($id > 0) {
+        $pdo->prepare('UPDATE patient_tags SET name=?, category=?, color=?, note=? WHERE id=?')
+            ->execute([$name, $cat, $color, $note, $id]);
+        ok(['id' => $id, 'updated' => true]);
+    }
+    $pdo->prepare('INSERT INTO patient_tags (name, category, color, note) VALUES (?,?,?,?)')
+        ->execute([$name, $cat, $color, $note]);
+    ok(['id' => (int)$pdo->lastInsertId(), 'created' => true]);
+}
+case 'tag_del': {
+    $id = (int)($_POST['id'] ?? 0);
+    $st = $pdo->prepare('SELECT COUNT(*) FROM patient_tag_links WHERE tag_id=?');
+    $st->execute([$id]);
+    $cnt = (int)$st->fetchColumn();
+    $pdo->prepare('DELETE FROM patient_tag_links WHERE tag_id=?')->execute([$id]);
+    $pdo->prepare('DELETE FROM patient_tags WHERE id=?')->execute([$id]);
+    ok(['id' => $id, 'unlinked' => $cnt]);
+}
+/* 给患者打标/去标：写关联表并重写 patients.tags 展示缓存 */
+case 'tag_set': {
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $tid = (int)($_POST['tag_id'] ?? 0);
+    $on = (int)($_POST['on'] ?? 1);
+    $st = $pdo->prepare('SELECT name FROM patient_tags WHERE id=?');
+    $st->execute([$tid]);
+    $tag = (string)$st->fetchColumn();
+    if ($tag === '') fail('标签不存在', 404);
+    $st = $pdo->prepare('SELECT name FROM patients WHERE id=?');
+    $st->execute([$pid]);
+    if ($st->fetchColumn() === false) fail('患者不存在', 404);
+    if ($on) {
+        $pdo->prepare('INSERT INTO patient_tag_links (patient_id, tag_id, uid) VALUES (?,?,?)
+            ON DUPLICATE KEY UPDATE created_at=created_at')->execute([$pid, $tid, (int)($_SESSION['uid'] ?? 1)]);
+    } else {
+        $pdo->prepare('DELETE FROM patient_tag_links WHERE patient_id=? AND tag_id=?')->execute([$pid, $tid]);
+    }
+    tag_sync_cache($pid);
+    $st = $pdo->prepare("SELECT t.id, t.name, t.category, t.color FROM patient_tag_links l
+        JOIN patient_tags t ON t.id=l.tag_id WHERE l.patient_id=? ORDER BY t.category, t.name");
+    $st->execute([$pid]);
+    ok(['patient_id' => $pid, 'tags' => $st->fetchAll()]);
+}
+case 'tag_of': {
+    $pid = (int)($_GET['patient_id'] ?? 0);
+    $st = $pdo->prepare("SELECT t.id, t.name, t.category, t.color, l.created_at FROM patient_tag_links l
+        JOIN patient_tags t ON t.id=l.tag_id WHERE l.patient_id=? ORDER BY t.category, t.name");
+    $st->execute([$pid]);
+    ok(['patient_id' => $pid, 'tags' => $st->fetchAll()]);
+}
+/* 标签经营口径：每个标签下的人数、就诊次数、消费合计 */
+case 'tag_stats': {
+    $rows = $pdo->query("SELECT t.id, t.name, t.category, t.color,
+        COUNT(DISTINCT l.patient_id) patient_cnt,
+        COALESCE((SELECT COUNT(*) FROM visits v JOIN patient_tag_links l2 ON l2.patient_id=v.patient_id WHERE l2.tag_id=t.id),0) visit_cnt,
+        COALESCE((SELECT SUM(v.total_fee) FROM visits v JOIN patient_tag_links l2 ON l2.patient_id=v.patient_id WHERE l2.tag_id=t.id),0) revenue
+        FROM patient_tags t LEFT JOIN patient_tag_links l ON l.tag_id=t.id
+        GROUP BY t.id ORDER BY patient_cnt DESC, revenue DESC")->fetchAll();
+    foreach ($rows as &$r) { $r['revenue'] = round((float)$r['revenue'], 2); }
+    ok(['rows' => $rows]);
+}
+
+/* 家庭成员：双向取关系并做反向映射，成员带标签与就诊/消费概况 */
+case 'family_get': {
+    $pid = (int)($_GET['patient_id'] ?? 0);
+    $st = $pdo->prepare('SELECT id, name, gender, age, phone, tags, member_level, last_visit_at, allergy FROM patients WHERE id=?');
+    $st->execute([$pid]);
+    $self = $st->fetch();
+    if (!$self) fail('患者不存在', 404);
+    $st = $pdo->prepare("SELECT f.relation, f.is_primary, f.note, p.id, p.name, p.gender, p.age, p.phone, p.tags,
+        p.last_visit_at, p.is_deleted,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id=p.id) visit_cnt,
+        (SELECT COALESCE(SUM(v.total_fee),0) FROM visits v WHERE v.patient_id=p.id) total_fee
+        FROM patient_family f JOIN patients p ON p.id = f.member_id
+        WHERE f.patient_id=? AND p.is_deleted=0 ORDER BY f.is_primary DESC, f.relation, p.name");
+    $st->execute([$pid]);
+    $fwd = $st->fetchAll();
+    $st = $pdo->prepare("SELECT f.relation, f.is_primary, f.note, p.id, p.name, p.gender, p.age, p.phone, p.tags,
+        p.last_visit_at, p.is_deleted,
+        (SELECT COUNT(*) FROM visits v WHERE v.patient_id=p.id) visit_cnt,
+        (SELECT COALESCE(SUM(v.total_fee),0) FROM visits v WHERE v.patient_id=p.id) total_fee
+        FROM patient_family f JOIN patients p ON p.id = f.patient_id
+        WHERE f.member_id=? AND p.is_deleted=0 ORDER BY f.is_primary DESC, f.relation, p.name");
+    $st->execute([$pid]);
+    $rev = $st->fetchAll();
+    $members = [];
+    foreach ($fwd as $r) { $members[] = ['patient_id' => (int)$r['id'], 'name' => $r['name'], 'relation' => $r['relation'],
+        'gender' => $r['gender'], 'age' => $r['age'], 'phone' => $r['phone'], 'tags' => $r['tags'],
+        'last_visit_at' => $r['last_visit_at'], 'visit_cnt' => (int)$r['visit_cnt'],
+        'total_fee' => round((float)$r['total_fee'], 2), 'is_primary' => (int)$r['is_primary'], 'note' => $r['note']]; }
+    foreach ($rev as $r) {
+        /* 反向关系：对方记录里我是「甲」，则对方是我的 family_inv(relation) */
+        $seen = false;
+        foreach ($members as $m) if ($m['patient_id'] === (int)$r['id']) { $seen = true; break; }
+        if ($seen) continue;
+        $members[] = ['patient_id' => (int)$r['id'], 'name' => $r['name'], 'relation' => family_inv((string)$r['relation']),
+            'gender' => $r['gender'], 'age' => $r['age'], 'phone' => $r['phone'], 'tags' => $r['tags'],
+            'last_visit_at' => $r['last_visit_at'], 'visit_cnt' => (int)$r['visit_cnt'],
+            'total_fee' => round((float)$r['total_fee'], 2), 'is_primary' => (int)$r['is_primary'], 'note' => $r['note']];
+    }
+    /* 家庭合计：本人 + 成员（成员数已去重，同一人不会因双向关系被计两次） */
+    $vst = $pdo->prepare('SELECT COUNT(*) c, COALESCE(SUM(total_fee),0) s FROM visits WHERE patient_id=?');
+    $vst->execute([$pid]);
+    $selfv = $vst->fetch() ?: ['c' => 0, 's' => 0];
+    $sumVisit = (int)$selfv['c']; $sumFee = (float)$selfv['s'];
+    foreach ($members as $m) { $sumVisit += (int)$m['visit_cnt']; $sumFee += (float)$m['total_fee']; }
+    ok(['self' => ['patient_id' => (int)$self['id'], 'name' => $self['name'], 'gender' => $self['gender'],
+        'age' => $self['age'], 'phone' => $self['phone'], 'tags' => $self['tags'],
+        'visit_cnt' => (int)$selfv['c'], 'total_fee' => round((float)$selfv['s'], 2)],
+        'members' => $members,
+        'family_stats' => ['member_cnt' => count($members), 'visit_cnt' => $sumVisit, 'total_fee' => round($sumFee, 2)]]);
+}
+case 'family_link': {
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $mid = (int)($_POST['member_id'] ?? 0);
+    $rel = trim((string)($_POST['relation'] ?? ''));
+    $allow = ['配偶', '父', '母', '子', '女', '兄弟姐妹', '其他'];
+    if (!in_array($rel, $allow, true)) fail('关系类型错误');
+    if ($pid === $mid) fail('不能与自己建立家庭关系');
+    $st = $pdo->prepare('SELECT COUNT(*) FROM patients WHERE id IN (?,?) AND is_deleted=0');
+    $st->execute([$pid, $mid]);
+    if ((int)$st->fetchColumn() < 2) fail('患者不存在', 404);
+    $pdo->prepare('INSERT INTO patient_family (patient_id, member_id, relation, is_primary, note, uid)
+        VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE relation=VALUES(relation), is_primary=VALUES(is_primary), note=VALUES(note)')
+        ->execute([$pid, $mid, $rel, (int)($_POST['is_primary'] ?? 0), trim((string)($_POST['note'] ?? '')), (int)($_SESSION['uid'] ?? 1)]);
+    audit_write('family_link', 'patient', (string)$pid, [
+        'summary' => '建立家庭关系：' . $rel . ' → 患者 #' . $mid,
+        'before' => null, 'after' => ['relation' => $rel, 'member_id' => $mid],
+    ]);
+    ok(['patient_id' => $pid, 'member_id' => $mid, 'relation' => $rel]);
+}
+case 'family_unlink': {
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $mid = (int)($_POST['member_id'] ?? 0);
+    $st = $pdo->prepare('DELETE FROM patient_family WHERE (patient_id=? AND member_id=?) OR (patient_id=? AND member_id=?)');
+    $st->execute([$pid, $mid, $mid, $pid]);
+    audit_write('family_unlink', 'patient', (string)$pid, [
+        'summary' => '解除家庭关系：患者 #' . $mid, 'before' => ['member_id' => $mid], 'after' => null,
+    ]);
+    ok(['patient_id' => $pid, 'member_id' => $mid, 'deleted' => $st->rowCount()]);
 }
 
 /* 保存结构化病历（opd_records + 可选处方批量保存） */

@@ -29,6 +29,14 @@ body{background:#f5f6f7;color:#1f2d3d}
 .chip.g{background:#e6f4ec;color:#1f6f43}
 .chip.r{background:#fdecec;color:#e5484d}
 .chip.y{background:#fff6e5;color:#b76e00}
+.chip.tg{cursor:pointer}
+.chip.tg:hover{opacity:.8}
+.tagm .grp{margin-top:10px}
+.tagm .gt{font-size:12px;color:#66707a;margin-bottom:6px}
+.tagm .tl{display:flex;flex-wrap:wrap;gap:6px}
+.tagm .titem{font-size:12px;padding:4px 10px;border-radius:12px;border:1px solid #e6e9ee;background:#fff;cursor:pointer;color:#44505c}
+.tagm .titem.on{background:#e8f4ee;border-color:#00b578;color:#0a7a52;font-weight:600}
+.tagm .titem .c{font-size:10px;color:#99a1ad;margin-left:4px}
 .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:14px}
 .kpi{background:#fafbfc;border:1px solid #f0f2f5;border-radius:8px;padding:9px 10px}
 .kpi b{display:block;font-size:17px;color:#1f2d3d}
@@ -153,6 +161,16 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
 </div>
 
 <div class="modal" id="mDetail"><div class="mbox" id="mBox"></div></div>
+<div class="modal" id="mTags"><div class="mbox tagm">
+  <h3 style="margin:0 0 6px;font-size:15px">🏷 患者标签</h3>
+  <p style="font-size:12px;color:#66707a;margin:0 0 10px">勾选即打标、取消即去标，改动立即写入；标签用于筛诊与经营统计。</p>
+  <div id="tagBody"><div class="empty">加载中…</div></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+    <input type="text" id="newTag" placeholder="新建标签名" style="flex:1;padding:6px 8px;border:1px solid #d9d9d9;border-radius:6px;font:inherit;font-size:12px">
+    <button class="btn sm" onclick="createTag()">＋ 新建</button>
+    <button class="btn sm primary" onclick="closeTags()">完成</button>
+  </div>
+</div></div>
 
 <script>
 const A = 'api.php?act=';
@@ -198,12 +216,14 @@ function renderHead(j) {
         ${p.member_card ? `<span class="chip">卡号 ${esc(p.member_card)}</span>` : ''}
         ${p.source ? `<span class="chip">来源：${esc(p.source)}</span>` : ''}
         ${p.allergy ? `<span class="chip r">过敏：${esc(p.allergy)}</span>` : '<span class="chip y">过敏史未填写</span>'}
-        ${tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}
+        ${tags.map(t => `<span class="chip tg" title="点击移除该标签" onclick="quickUntag('${esc(t)}')">${esc(t)} ×</span>`).join('')}
+        <button class="btn sm" style="padding:1px 8px;font-size:11px" onclick="openTags()">🏷 管理标签</button>
         ${p.birthdate ? `<span class="chip">生日 ${esc(p.birthdate)}${p.birthdate_est == 1 ? '（推算）' : ''}</span>` : ''}
       </div>
     </div>
     <div style="flex:none;display:flex;gap:6px">
       <a class="btn sm" href="patients.php">← 返回列表</a>
+      <a class="btn sm" href="family.php?id=${p.id}">👨‍👩‍👧 家庭档案</a>
       <button class="btn sm primary" onclick="tab('base')">编辑档案</button>
     </div>
   </div>
@@ -250,7 +270,7 @@ function renderForm(p) {
     fld('血压', 'e_bp', p.blood_pressure, { attrs: 'placeholder="如 120/80"' }),
     fld('紧急联系人', 'e_cname', p.contact_name),
     fld('联系人电话', 'e_cphone', p.contact_phone),
-    fld('标签（逗号分隔）', 'e_tags', p.tags, { attrs: 'placeholder="如 高血压,长期复诊"', full: true }),
+    fld('标签（由「管理标签」维护）', 'e_tags', p.tags, { attrs: 'readonly placeholder="点上方「管理标签」勾选"', full: true }),
     fld('住址', 'e_addr', p.address, { full: true }),
     fld('过敏史', 'e_al', p.allergy, { type: 'textarea' }),
     fld('既往史', 'e_past', p.past_history, { type: 'textarea' }),
@@ -348,6 +368,81 @@ async function openDetail(vid, idx) {
 }
 function sec(t, v) { return v ? `<div class="sec"><h4>${t}</h4><p>${esc(v)}</p></div>` : ''; }
 function closeDetail() { $('mDetail').classList.remove('show'); }
+
+/* ---------- 患者标签（阶段二第 4 项）：字典 + 关联表，勾选即打标 ----------
+ * 标签以关联表为准，patients.tags 只是展示缓存；这里每次动作后按接口返回重绘芯片，
+ * 不本地拼接，避免前端缓存与服务端不一致。 */
+let TAGDICT = null;
+function openTags() { $('mTags').classList.add('show'); loadTags(); }
+function closeTags() { $('mTags').classList.remove('show'); load(); }
+function loadTags() {
+  Promise.all([
+    fetch(A + 'tag_list').then(r => r.json()),
+    fetch(A + 'tag_of&patient_id=' + PID).then(r => r.json())
+  ]).then(([dict, mine]) => {
+    if (!dict.ok) { $('tagBody').innerHTML = '<div class="empty">标签字典加载失败</div>'; return; }
+    const on = new Set(((mine && mine.tags) || []).map(t => t.id));
+    const groups = {};
+    (dict.rows || []).forEach(t => { (groups[t.category] = groups[t.category] || []).push(t); });
+    TAGDICT = dict.rows || [];
+    $('tagBody').innerHTML = Object.keys(groups).map(cat =>
+      '<div class="grp"><div class="gt">' + esc(cat) + '</div><div class="tl">' +
+      groups[cat].map(t => '<span class="titem' + (on.has(t.id) ? ' on' : '') + '" data-tid="' + t.id + '" onclick="toggleTag(' + t.id + ',this)">' +
+        esc(t.name) + '<span class="c">' + (t.patient_cnt || 0) + ' 人</span></span>').join('') +
+      '</div></div>').join('') || '<div class="empty">标签字典为空</div>';
+  }).catch(() => { $('tagBody').innerHTML = '<div class="empty">加载失败</div>'; });
+}
+function toggleTag(tid, el) {
+  const on = el.classList.contains('on') ? 0 : 1;
+  const fd = new FormData(); fd.append('patient_id', PID); fd.append('tag_id', tid); fd.append('on', on);
+  fetch(A + 'tag_set', { method: 'POST', body: fd }).then(r => r.json()).then(j => {
+    if (!j.ok) { alert('❌ ' + (j.error || '打标失败')); return; }
+    el.classList.toggle('on', !!on);
+    renderHeadTags(j.tags || []);
+  }).catch(() => alert('❌ 打标失败'));
+}
+function createTag() {
+  const n = $('newTag').value.trim();
+  if (!n) return;
+  const fd = new FormData(); fd.append('name', n); fd.append('category', '自定义');
+  fetch(A + 'tag_save', { method: 'POST', body: fd }).then(r => r.json()).then(j => {
+    if (!j.ok) { alert('❌ ' + (j.error || '新建失败')); return; }
+    $('newTag').value = '';
+    loadTags();
+  }).catch(() => alert('❌ 新建失败'));
+}
+/* 快速去标：按名字查字典 id 后调用同一接口（芯片上的 × 用这个入口） */
+function quickUntag(name) {
+  const t = (TAGDICT || []).find(x => x.name === name);
+  if (!t) { /* 未开过弹窗时字典为空：先取字典再重试，避免把空 tag_id 传上去 */
+    fetch(A + 'tag_list').then(r => r.json()).then(j => {
+      TAGDICT = (j && j.rows) || [];
+      quickUntag(name);
+    });
+    return;
+  }
+  const fd = new FormData(); fd.append('patient_id', PID);
+  fd.append('tag_id', t.id); fd.append('on', 0);
+  fetch(A + 'tag_set', { method: 'POST', body: fd }).then(r => r.json()).then(j => {
+    if (!j.ok) { alert('❌ ' + (j.error || '去标失败')); return; }
+    renderHeadTags(j.tags || []);
+  }).catch(() => alert('❌ 去标失败'));
+}
+/* 只替换芯片区，不整页重绘（避免打断正在编辑的表单） */
+function renderHeadTags(tags) {
+  const box = document.querySelector('.chips');
+  if (!box) return;
+  box.querySelectorAll('.chip.tg').forEach(el => el.remove());
+  const btn = box.querySelector('button');
+  (tags || []).forEach(t => {
+    const sp = document.createElement('span');
+    sp.className = 'chip tg';
+    sp.title = '点击移除该标签';
+    sp.textContent = t.name + ' ×';
+    sp.onclick = () => quickUntag(t.name);
+    box.insertBefore(sp, btn);
+  });
+}
 $('mDetail').onclick = e => { if (e.target.id === 'mDetail') closeDetail(); };
 
 function renderFee(j) {
