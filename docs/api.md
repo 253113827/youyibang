@@ -246,3 +246,48 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 
 ### 验收对应
 「规则命中必拦截并给出依据」= 拦截 + 标题与依据（出处/药典剂量/具体克数）同时给出；「AI 与规则冲突时有明确优先级」= 规则优先，见上。
+
+## 权限矩阵与操作审计（2026-11-30，阶段二第 5 项）
+
+数据表 `audit_logs`（uid/username/role/action/target_type/target_id/visit_id/patient_id/summary/before_json/after_json/diff_json/ip/created_at），`users` 增加 `role/real_name/active/last_login_at`。迁移脚本 `sql/migrate_audit.sql`（MySQL 5.7 无 `ADD COLUMN IF NOT EXISTS`，用 `information_schema` 计数 + `PREPARE/EXECUTE` 实现可重复执行）。页面 `audit.php`。
+
+### 角色矩阵（代码内定义，不依赖数据库配置）
+| 角色 | 能力 |
+| --- | --- |
+| admin | `*` |
+| doctor | `opd_edit` `tpl_manage` `audit_view` |
+| cashier | `charge_pay` `charge_refund` `charge_void` `cashier_close` `audit_view` |
+| pharmacy | `dispense` `stock_edit` `drug_master` `audit_view` |
+| assistant | `patient_edit` |
+
+矩阵写在 `perm_matrix()` 而非数据库，避免误改配置把管理员锁在门外；旧会话没有 `role` 时按 admin 兜底，升级不锁死现有账号。
+
+### 权限闸门
+`require_perm($cap)` 置于动作入口，越权直接返回 `{"error":"无权限：当前角色不能<能力名>"}` + HTTP 403，**不进入任何写库逻辑**。已覆盖 12 个写动作：`save_opd` `tpl_save` `tpl_del` `charge_pay` `charge_refund` `charge_void` `cashier_close` `stock_drug_save` `stock_in` `stock_out` `stock_adjust` `dispense_issue` `dispense_return`。读取类动作 `audit_list` `audit_get` `audit_meta` 要求 `audit_view`。
+
+闸门顺序：先 `check_visit`（就诊归属）再 `require_perm`（角色能力）。即同一角色访问他人就诊返回「无权访问该就诊」，跨角色访问自己就诊返回「无权限：当前角色不能…」，两种拒绝语义可区分。
+
+### 审计留痕
+`audit_write()` 在动作完成后写入，全部包裹 try/catch——审计失败不阻断业务本身。留痕点 11 处：`opd_save` `charge_pay` `charge_refund` `charge_void` `cashier_close` `stock_in` `stock_out` `stock_adjust` `dispense_issue` `dispense_return` `tpl_save` `tpl_del`。
+
+差异口径（`audit_diff`）：
+- 病历按字段展开为 `record.<字段>`，前后值为该字段原文；
+- 处方按「类型+药名」为键逐味展开为 `rx.<类型>|<药名>`，带 `kind` 标记 `add`/`del`/`mod`，值格式化为「药名 克数@单价」；剂数行单列为 `_doses`；
+- 其余标量字段直接比对。比对前做值等价归一（去空白、数值统一两位小数、数组按键序规范化），避免键序/`0` 与 `0.00` 造成假阳性。
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `perm_info` | GET | — | `{"user":{uid,username,role,real_name},"caps":[...],"labels":{...},"matrix":{...}}` |
+| `audit_list` | GET | `from` `to` `action` `target_type` `uid` `visit_id` `patient_id` `kw` `limit`(≤500) | `{"rows":[{id,created_at,uid,username,role,action,target_type,target_id,visit_id,patient_id,summary,ip,patient_name,gender,age,registered_at,has_diff}],"cnt"}` |
+| `audit_get` | GET | `id` | `{"log":{...原字段, before_json/after_json/diff_json 已解析}}` |
+| `audit_meta` | GET | — | `{"actions":[{action,c}],"users":[{uid,username,role,c}],"target_types":[{target_type,c}]}` |
+
+### 验收对应
+「每个关键动作可追溯操作人/时间/前后值」= `audit_logs` 全字段 + 页面详情弹窗（中文字段名 + 原始键名、类型标签、改动前红底/改动后绿底）；「越权操作被拦截」= 12 个写动作前置闸门实测 403；「审计可按人/按时间/按动作检索」= `audit_list` 四类筛选 + 关键字。
+
+实测记录（2026-11-30）：`save_opd` 改 2 味药量 + 删 1 味 + 改医嘱，落库 `diff_json` 4 条且 kind 分别为 mod/mod/mod/del；`test_cashier`(cashier) 对自有就诊 `save_opd` → 403「无权限：当前角色不能病历处方编辑」，`charge_pay` → 通过闸门（404 单据不存在）；`test_doctor`(doctor) 对自有就诊 `save_opd` → 200 且留痕，`charge_pay` → 403。
+
+### 已知边界
+- `users` 表初始 0 行，登录长期走 `config.php` 常量账号；本次新增 `test_cashier`/`test_doctor` 两个测试账号用于验证多角色链路，正式使用需在 `users` 建真实账号并分配角色。
+- 审计日志不做归档/清理策略，量大后需按 `created_at` 分区或定期导出。

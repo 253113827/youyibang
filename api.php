@@ -123,6 +123,149 @@ function check_visit(int $vid): array {
     return $v;
 }
 
+/* ==================== 权限与审计（阶段二第 5 项） ====================
+ * 角色矩阵在代码内定义（可版本化），不依赖数据库配置，避免误改导致锁死。
+ * 兼容：旧会话没有 role 时按 admin 处理，不会把现有账号锁在外面。 */
+function perm_matrix(): array {
+    return [
+        'admin'     => ['*'],
+        'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view'],
+        'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view'],
+        'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view'],
+        'assistant' => ['patient_edit'],
+    ];
+}
+function perm_labels(): array {
+    return ['opd_edit' => '病历处方编辑', 'tpl_manage' => '模板管理', 'charge_pay' => '收款',
+        'charge_refund' => '退费', 'charge_void' => '作废', 'cashier_close' => '日结关账',
+        'dispense' => '发药退药', 'stock_edit' => '库存出入库/盘点', 'drug_master' => '药品主数据',
+        'patient_edit' => '患者档案', 'audit_view' => '审计查看'];
+}
+function current_user(): array {
+    $uid = (int)($_SESSION['uid'] ?? 1);
+    $uname = (string)($_SESSION['uname'] ?? '');
+    if ($uname === '' && defined('ADMIN_USER')) $uname = (string)ADMIN_USER;
+    $role = (string)($_SESSION['role'] ?? '');
+    if ($role === '') $role = 'admin'; /* 旧会话兜底：不锁死 */
+    return ['uid' => $uid, 'username' => $uname, 'role' => $role];
+}
+function can(string $cap): bool {
+    $role = current_user()['role'];
+    $m = perm_matrix();
+    $caps = $m[$role] ?? [];
+    return in_array('*', $caps, true) || in_array($cap, $caps, true);
+}
+function require_perm(string $cap): void {
+    if (can($cap)) return;
+    $lb = perm_labels();
+    fail('无权限：当前角色不能' . ($lb[$cap] ?? $cap), 403);
+}
+
+/* 逐字段差异：返回 [{field, before, after}]，仅含实际变化项 */
+/* 差异计算：病历逐字段展开（record.xxx）、处方逐味展开（rx.药名），
+ * 否则整块 JSON 比对既会因键序差异误报，也无法在审计页读出「改了哪一味、改了多少」。 */
+function audit_diff(array $b, array $a): array {
+    $out = [];
+    $keys = array_unique(array_merge(array_keys($b), array_keys($a)));
+    foreach ($keys as $k) {
+        $vb = $b[$k] ?? null; $va = $a[$k] ?? null;
+        /* 病历：按字段逐个比对 */
+        if ($k === 'record' && is_array($vb) && is_array($va)) {
+            foreach (array_unique(array_merge(array_keys($vb), array_keys($va))) as $f) {
+                $x = $vb[$f] ?? ''; $y = $va[$f] ?? '';
+                if (audit_same($x, $y)) continue;
+                $out[] = ['field' => 'record.' . $f, 'before' => $x, 'after' => $y];
+            }
+            continue;
+        }
+        /* 处方：按「类型+药名」为键逐味比对，增删改三种情形分别标注 */
+        if ($k === 'rx' && is_array($vb) && is_array($va)) {
+            $mb = []; foreach ($vb as $it) { if (is_array($it)) $mb[audit_rx_key($it)] = $it; }
+            $ma = []; foreach ($va as $it) { if (is_array($it)) $ma[audit_rx_key($it)] = $it; }
+            foreach (array_unique(array_merge(array_keys($mb), array_keys($ma))) as $nk) {
+                $x = $mb[$nk] ?? null; $y = $ma[$nk] ?? null;
+                if ($x === null) { $out[] = ['field' => 'rx.' . $nk, 'kind' => 'add', 'before' => null, 'after' => audit_rx_fmt($y)]; continue; }
+                if ($y === null) { $out[] = ['field' => 'rx.' . $nk, 'kind' => 'del', 'before' => audit_rx_fmt($x), 'after' => null]; continue; }
+                $fx = audit_rx_fmt($x); $fy = audit_rx_fmt($y);
+                if ($fx === $fy) continue;
+                $out[] = ['field' => 'rx.' . $nk, 'kind' => 'mod', 'before' => $fx, 'after' => $fy];
+            }
+            continue;
+        }
+        if (audit_same($vb, $va)) continue;
+        $out[] = ['field' => $k, 'before' => $vb, 'after' => $va];
+    }
+    return $out;
+}
+
+/* 值等价判断：标量按去空白后字符串比；数组按规范化 JSON 比（键序不影响） */
+function audit_same($x, $y): bool {
+    if (is_array($x) || is_array($y)) return audit_norm_json($x) === audit_norm_json($y);
+    return trim((string)$x) === trim((string)$y);
+}
+function audit_norm_json($v): string {
+    if (!is_array($v)) return trim((string)$v);
+    $v = audit_norm_rec($v);
+    return json_encode($v, JSON_UNESCAPED_UNICODE);
+}
+function audit_norm_rec(array $v): array {
+    foreach ($v as $k => $x) if (is_array($x)) $v[$k] = audit_norm_rec($x);
+    ksort($v);
+    return $v;
+}
+/* 处方条目指纹：类型+药名（剂数行单独成键），用于增删改识别 */
+function audit_rx_key(array $it): string {
+    if (($it['type'] ?? '') === '_doses') return '_doses';
+    return (string)($it['type'] ?? '') . '|' . (string)($it['name'] ?? '');
+}
+/* 处方条目可读化：药名 克数@单价/剂（数值统一两位小数，避免 0 与 0.00 误报） */
+function audit_rx_fmt(array $it): string {
+    if (($it['type'] ?? '') === '_doses') return '剂数 ' . (int)($it['doses'] ?? 0);
+    $qty = rtrim(rtrim(number_format((float)($it['qty'] ?? 0), 2, '.', ''), '0'), '.');
+    $price = number_format((float)($it['price'] ?? 0), 2, '.', '');
+    return (string)($it['name'] ?? '') . ' ' . $qty . (string)($it['qty_unit'] ?? '') . ' @¥' . $price;
+}
+
+/* 写审计日志：任何异常都不得影响业务动作本身 */
+function audit_write(string $action, string $targetType, string $targetId, array $opt = []): void {
+    global $pdo;
+    try {
+        $u = current_user();
+        $before = $opt['before'] ?? null;
+        $after = $opt['after'] ?? null;
+        $diff = (is_array($before) && is_array($after)) ? audit_diff($before, $after) : null;
+        $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            ->execute([
+                $u['uid'], $u['username'], $u['role'], $action, $targetType, (string)$targetId,
+                (int)($opt['visit_id'] ?? 0), (int)($opt['patient_id'] ?? 0),
+                mb_substr((string)($opt['summary'] ?? ''), 0, 250),
+                is_array($before) ? json_encode($before, JSON_UNESCAPED_UNICODE) : null,
+                is_array($after) ? json_encode($after, JSON_UNESCAPED_UNICODE) : null,
+                $diff !== null ? json_encode($diff, JSON_UNESCAPED_UNICODE) : null,
+                mb_substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45),
+            ]);
+    } catch (Throwable $e) { /* 审计失败不阻断业务 */ }
+}
+
+/* 病历/处方的当前快照（用于留痕前后值对比） */
+function opd_snapshot(int $vid): array {
+    global $pdo;
+    $st = $pdo->prepare('SELECT chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, notes, inspection, tcm_checklist FROM opd_records WHERE visit_id=?');
+    $st->execute([$vid]);
+    $rec = $st->fetch() ?: [];
+    $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([$vid]);
+    $rx = [];
+    foreach ($st->fetchAll() as $r) {
+        $items = json_decode((string)$r['items'], true) ?: [];
+        foreach ($items as $it) { unset($it['type']); $rx[] = $it + ['type' => $r['type']]; }
+        if ($r['type'] === 'chinese' && (int)$r['doses'] > 0) $rx[] = ['type' => '_doses', 'doses' => (int)$r['doses']];
+    }
+    return ['record' => $rec, 'rx' => $rx];
+}
+
+
 /* ==================== 收费结算（阶段一第 1 项） ====================
  * 口径：金额一律由服务端按库内价格重算，不信任前端传入；
  *      中药按「每克价 × 克数 × 剂数」，西药/输液按「单价 × 数量」，检查/治疗按「单价 × 次数」。
@@ -1462,9 +1605,84 @@ case 'rx_review': {
     ok(['hits' => $hits, 'block_cnt' => count($block), 'warn_cnt' => count($warn), 'pregnant' => $pregnant]);
 }
 
+/* ============ 审计查询（阶段二第 5 项） ============ */
+case 'perm_info': {
+    $u = current_user();
+    ok(['user' => $u, 'caps' => perm_matrix()[$u['role']] ?? [], 'labels' => perm_labels(), 'matrix' => perm_matrix()]);
+}
+
+case 'audit_list': {
+    require_perm('audit_view');
+    $from = trim((string)($_GET['from'] ?? ''));
+    $to = trim((string)($_GET['to'] ?? ''));
+    $action = trim((string)($_GET['action'] ?? ''));
+    $ttype = trim((string)($_GET['target_type'] ?? ''));
+    $uidF = (int)($_GET['uid'] ?? 0);
+    $vidF = (int)($_GET['visit_id'] ?? 0);
+    $pidF = (int)($_GET['patient_id'] ?? 0);
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $limit = min(500, max(1, (int)($_GET['limit'] ?? 100)));
+    $w = '1=1';
+    $args = [];
+    foreach ([[$from, '>='], [$to, '<=']] as [$d, $op]) {
+        if ($d === '') continue;
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) fail('日期格式错误');
+        $w .= " AND DATE(a.created_at) $op ?";
+        $args[] = $d;
+    }
+    if ($action !== '') { $w .= ' AND a.action=?'; $args[] = $action; }
+    if ($ttype !== '') { $w .= ' AND a.target_type=?'; $args[] = $ttype; }
+    if ($uidF > 0) { $w .= ' AND a.uid=?'; $args[] = $uidF; }
+    if ($vidF > 0) { $w .= ' AND a.visit_id=?'; $args[] = $vidF; }
+    if ($pidF > 0) { $w .= ' AND a.patient_id=?'; $args[] = $pidF; }
+    if ($kw !== '') {
+        $w .= ' AND (a.summary LIKE ? OR a.username LIKE ? OR a.target_id LIKE ?)';
+        $like = '%' . $kw . '%';
+        array_push($args, $like, $like, $like);
+    }
+    $cntSt = $pdo->prepare("SELECT COUNT(*) FROM audit_logs a WHERE $w");
+    $cntSt->execute($args);
+    $sql = "SELECT a.id, a.created_at, a.uid, a.username, a.role, a.action, a.target_type, a.target_id, a.visit_id, a.patient_id,
+                   a.summary, a.ip, p.name AS patient_name,
+                   CASE WHEN a.diff_json IS NULL THEN 0 ELSE 1 END AS has_diff
+            FROM audit_logs a LEFT JOIN patients p ON p.id = a.patient_id
+            WHERE $w ORDER BY a.id DESC LIMIT $limit";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    ok(['rows' => $st->fetchAll(), 'cnt' => (int)$cntSt->fetchColumn()]);
+}
+
+case 'audit_get': {
+    require_perm('audit_view');
+    $id = (int)($_GET['id'] ?? 0);
+    $st = $pdo->prepare('SELECT a.*, p.name AS patient_name, p.gender, p.age, v.registered_at
+        FROM audit_logs a LEFT JOIN patients p ON p.id = a.patient_id LEFT JOIN visits v ON v.id = a.visit_id WHERE a.id=?');
+    $st->execute([$id]);
+    $r = $st->fetch();
+    if (!$r) fail('日志不存在', 404);
+    foreach (['before_json', 'after_json', 'diff_json'] as $k) {
+        $r[$k] = $r[$k] === null || $r[$k] === '' ? null : json_decode((string)$r[$k], true);
+    }
+    ok(['log' => $r]);
+}
+
+case 'audit_meta': {
+    require_perm('audit_view');
+    $acts = $pdo->query('SELECT action, COUNT(*) c FROM audit_logs GROUP BY action ORDER BY c DESC')->fetchAll();
+    $users = $pdo->query('SELECT uid, username, role, COUNT(*) c FROM audit_logs GROUP BY uid, username, role ORDER BY c DESC')->fetchAll();
+    $ttypes = $pdo->query('SELECT target_type, COUNT(*) c FROM audit_logs GROUP BY target_type ORDER BY c DESC')->fetchAll();
+    ok(['actions' => $acts, 'users' => $users, 'target_types' => $ttypes]);
+}
+
 case 'save_opd': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);
+    require_perm('opd_edit');
+    /* 留痕前置：改动前快照（含病历字段与逐味处方），保存后比对差异 */
+    $beforeSnap = opd_snapshot($vid);
+    $stPid = $pdo->prepare('SELECT patient_id FROM visits WHERE id=?');
+    $stPid->execute([$vid]);
+    $auditPid = (int)($stPid->fetchColumn() ?: 0);
     $aux = $_POST['auxiliary_exam'] ?? '[]';
     $trt = $_POST['treatments'] ?? '[]';
     foreach ([$aux, $trt] as $raw) { json_decode($raw); if (json_last_error() !== JSON_ERROR_NONE) fail('JSON 格式错误'); }
@@ -1561,7 +1779,15 @@ case 'save_opd': {
     $pdo->prepare('UPDATE visits SET total_fee = ?, herb_fee = ?, drug_fee = ?, treat_fee = ? WHERE id = ?')
         ->execute([round($regFee + $total, 2), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
-    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)]]);
+    /* 留痕：记录改动前后的差异（谁、何时、改了哪几个字段、前后值） */
+    $afterSnap = opd_snapshot($vid);
+    $diffCnt = count(audit_diff($beforeSnap, $afterSnap));
+    audit_write('opd_save', 'visit', (string)$vid, [
+        'visit_id' => $vid, 'patient_id' => $auditPid,
+        'summary' => $diffCnt ? ('保存病历与处方，' . $diffCnt . ' 处字段变更') : '保存病历与处方（无字段变化）',
+        'before' => $beforeSnap, 'after' => $afterSnap,
+    ]);
+    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)], 'diff_cnt' => $diffCnt]);
 }
 
 /* 读取接诊数据：患者 + 病历 + 处方 + 历史就诊 */
@@ -2327,6 +2553,7 @@ case 'tpl_get': {
 /* 存模板：优先用前端传来的当前表单值（含未保存的编辑），缺项回落到该就诊已存病历 */
 case 'tpl_save': {
     $uid = (int)($_SESSION['uid'] ?? 1);
+    require_perm('tpl_manage');
     $id = (int)($_POST['id'] ?? 0);
     $name = trim((string)($_POST['name'] ?? ''));
     if ($name === '') fail('模板名必填');
@@ -2378,15 +2605,19 @@ case 'tpl_save': {
     $pdo->prepare('INSERT INTO opd_templates (doctor_id, name, category, chief_complaint, present_illness, physical_exam, inspection, diagnosis, notes, rx_items, aux, treatments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
         ->execute([$uid, $name, $cat, $rec['chief_complaint'], $rec['present_illness'], $rec['physical_exam'], $insJson,
             $rec['diagnosis'], $rec['notes'], $rxRaw, $auxRaw === '' ? '[]' : $auxRaw, $trtRaw === '' ? '[]' : $trtRaw]);
-    ok(['id' => (int)$pdo->lastInsertId(), 'created' => true]);
+    $newId = (int)$pdo->lastInsertId();
+    audit_write('tpl_save', 'template', (string)$newId, ['summary' => '新建模板「' . $name . '」']);
+    ok(['id' => $newId, 'created' => true]);
 }
 
 case 'tpl_del': {
     $uid = (int)($_SESSION['uid'] ?? 1);
+    require_perm('tpl_manage');
     $id = (int)($_POST['id'] ?? 0);
     $st = $pdo->prepare('DELETE FROM opd_templates WHERE id=? AND doctor_id=?');
     $st->execute([$id, $uid]);
     if (!$st->rowCount()) fail('模板不存在', 404);
+    audit_write('tpl_del', 'template', (string)$id, ['summary' => '删除模板 #' . $id]);
     ok(['id' => $id, 'deleted' => true]);
 }
 
@@ -2481,6 +2712,7 @@ case 'charge_create': {
 /* 收款：行锁防重复收款，实收不足直接拒绝，找零服务端计算 */
 case 'charge_pay': {
     $oid = (int)($_POST['order_id'] ?? 0);
+    require_perm('charge_pay');
     $method = (string)($_POST['pay_method'] ?? '');
     $paidIn = round((float)($_POST['paid'] ?? 0), 2);
     $allowed = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
@@ -2503,6 +2735,8 @@ case 'charge_pay': {
         ->execute(['paid', $paidIn, $change, $method, charge_operator(), $oid]);
     $pdo->prepare("UPDATE visits SET pay_status='paid' WHERE id=?")->execute([(int)$o['visit_id']]);
     $pdo->commit();
+    audit_write('charge_pay', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '收款 ' . $o['order_no'] . ' 应收 ¥' . $total . ' 实收 ¥' . $paidIn . '（' . ($allowed[$method] ?? $method) . '）']);
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'total' => $total, 'paid' => $paidIn,
         'change' => $change, 'pay_method' => $method, 'pay_method_cn' => $allowed[$method], 'paid_at' => date('Y-m-d H:i:s')]);
 }
@@ -2510,6 +2744,7 @@ case 'charge_pay': {
 /* 退费：仅整单全额退（不做部分退），须已收款 */
 case 'charge_refund': {
     $oid = (int)($_POST['order_id'] ?? 0);
+    require_perm('charge_refund');
     $reason = trim((string)($_POST['reason'] ?? ''));
     $pdo->beginTransaction();
     $abort = function (string $m, int $code = 400) use ($pdo) {
@@ -2525,18 +2760,23 @@ case 'charge_refund': {
         ->execute([mb_substr($reason, 0, 200), $oid]);
     $pdo->prepare("UPDATE visits SET pay_status='refunded' WHERE id=?")->execute([(int)$o['visit_id']]);
     $pdo->commit();
+    audit_write('charge_refund', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '整单退费 ' . $o['order_no'] . ' ¥' . round((float)$o['total'], 2) . ($reason !== '' ? '，原因：' . $reason : '')]);
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'refund_amount' => round((float)$o['total'], 2), 'reason' => $reason]);
 }
 
 /* 作废：仅未收款单可作废，作废后该就诊可重新建单 */
 case 'charge_void': {
     $oid = (int)($_POST['order_id'] ?? 0);
+    require_perm('charge_void');
     $st = $pdo->prepare('SELECT * FROM charge_orders WHERE id=?');
     $st->execute([$oid]);
     $o = $st->fetch();
     if (!$o) fail('收费单不存在', 404);
     if ($o['status'] !== 'pending') fail('仅待收费单据可作废，当前「' . $o['status'] . '」');
     $pdo->prepare("UPDATE charge_orders SET status='void' WHERE id=?")->execute([$oid]);
+    audit_write('charge_void', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '作废待收费单 ' . $o['order_no']]);
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'status' => 'void']);
 }
 
@@ -2612,6 +2852,7 @@ case 'cashier_day': {
 /* 关账：写入日结台账，重复关账覆盖当日数字（补收款后可重关），closed_at 每次刷新 */
 case 'cashier_close': {
     $day = trim((string)($_POST['date'] ?? date('Y-m-d')));
+    require_perm('cashier_close');
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) fail('日期格式错误');
     $s = cashier_summary($day);
     $pdo->prepare('INSERT INTO cashier_days (day, orders_cnt, amount, refund_cnt, refund_amount, by_method, operator, closed_at)
@@ -2620,6 +2861,7 @@ case 'cashier_close': {
         refund_amount=VALUES(refund_amount), by_method=VALUES(by_method), operator=VALUES(operator), closed_at=NOW()')
         ->execute([$day, $s['orders_cnt'], $s['amount'], $s['refund_cnt'], $s['refund_amount'],
                    json_encode($s['by_method'], JSON_UNESCAPED_UNICODE), charge_operator()]);
+    audit_write('cashier_close', 'day', $day, ['summary' => '日结关账 ' . $day . ' 收款 ¥' . $s['amount'] . ' / 退费 ¥' . $s['refund_amount']]);
     ok($s + ['date' => $day, 'closed_at' => date('Y-m-d H:i:s')]);
 }
 
@@ -2662,6 +2904,7 @@ case 'stock_list': {
 /* 药品主数据维护：新增/编辑名称、规格、单位、价格、低库存阈值（库存不在此改，只走流水） */
 case 'stock_drug_save': {
     $id = (int)($_POST['id'] ?? 0);
+    require_perm('drug_master');
     $name = trim((string)($_POST['name'] ?? ''));
     if ($name === '') fail('药品名称必填');
     $type = ($_POST['type'] ?? 'western') === 'chinese' ? 'chinese' : 'western';
@@ -2686,6 +2929,7 @@ case 'stock_drug_save': {
 /* 入库：建批次（含效期/进价/供应商）+ 流水，库存随之增加 */
 case 'stock_in': {
     $drugId = (int)($_POST['drug_id'] ?? 0);
+    require_perm('stock_edit');
     $qty = round((float)($_POST['qty'] ?? 0), 2);
     $batch = mb_substr(trim((string)($_POST['batch_no'] ?? '')), 0, 40);
     $supplier = mb_substr(trim((string)($_POST['supplier'] ?? '')), 0, 60);
@@ -2706,12 +2950,14 @@ case 'stock_in': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
+    audit_write('stock_in', 'drug', (string)$drugId, ['summary' => '入库 ' . $qty . '（批次 ' . ($batch !== '' ? $batch : '—') . '），结存 ' . $r['after']]);
     ok(['batch_id' => $bid, 'drug_id' => $drugId, 'qty' => $qty, 'stock' => $r['after']]);
 }
 
 /* 出库：领用/报损/退供应商，按效期先到期先出扣批次 */
 case 'stock_out': {
     $drugId = (int)($_POST['drug_id'] ?? 0);
+    require_perm('stock_edit');
     $qty = round((float)($_POST['qty'] ?? 0), 2);
     $type = (string)($_POST['type'] ?? 'use');
     $note = trim((string)($_POST['note'] ?? ''));
@@ -2732,12 +2978,14 @@ case 'stock_out': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
+    audit_write('stock_out', 'drug', (string)$drugId, ['summary' => '出库 ' . $qty . '（' . $type . '），结存 ' . $r['after']]);
     ok(['drug_id' => $drugId, 'qty' => -$qty, 'stock' => $r['after'], 'batches' => $taken]);
 }
 
 /* 盘点：按实盘数量调整总库存，差额走 adjust 流水（盘亏扣批次、盘盈建批次） */
 case 'stock_adjust': {
     $drugId = (int)($_POST['drug_id'] ?? 0);
+    require_perm('stock_edit');
     $actual = round((float)($_POST['qty_actual'] ?? -1), 2);
     $note = trim((string)($_POST['note'] ?? ''));
     if ($drugId <= 0) fail('缺少药品');
@@ -2764,6 +3012,7 @@ case 'stock_adjust': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
+    audit_write('stock_adjust', 'drug', (string)$drugId, ['summary' => '盘点调整 差额 ' . $delta . '，' . $r['before'] . '→' . $r['after']]);
     ok(['drug_id' => $drugId, 'delta' => $delta, 'before' => $r['before'], 'after' => $r['after']]);
 }
 
@@ -2838,6 +3087,7 @@ case 'dispense_preview': {
 /* 发药：仅已收款就诊可发；逐味扣批次库存并留痕；同一就诊已发药则拒绝重复 */
 case 'dispense_issue': {
     $vid = (int)($_POST['visit_id'] ?? 0);
+    require_perm('dispense');
     check_visit($vid);
     try {
         $pdo->beginTransaction();
@@ -2872,12 +3122,15 @@ case 'dispense_issue': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
+    audit_write('dispense_issue', 'dispense_order', (string)$oid, ['visit_id' => $vid,
+        'summary' => '发药 ' . count($items) . ' 项']);
     ok(['order_id' => $oid, 'visit_id' => $vid, 'items' => count($items), 'status' => 'issued']);
 }
 
 /* 退药：按发药时记录的批次明细回补库存，整单退 */
 case 'dispense_return': {
     $oid = (int)($_POST['order_id'] ?? 0);
+    require_perm('dispense');
     $reason = trim((string)($_POST['reason'] ?? ''));
     try {
         $pdo->beginTransaction();
@@ -2906,6 +3159,8 @@ case 'dispense_return': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
+    audit_write('dispense_return', 'dispense_order', (string)$oid, ['visit_id' => $vid,
+        'summary' => '整单退药回库' . ($reason !== '' ? '，原因：' . $reason : '')]);
     ok(['order_id' => $oid, 'status' => 'returned', 'reason' => $reason]);
 }
 

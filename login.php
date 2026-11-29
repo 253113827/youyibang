@@ -1,10 +1,34 @@
 <?php
 require __DIR__ . '/config.php';
+$pdo = db();
 $err = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (($_POST['username'] ?? '') === ADMIN_USER && ($_POST['password'] ?? '') === ADMIN_PASS) {
+    $u = trim((string)($_POST['username'] ?? ''));
+    $p = (string)($_POST['password'] ?? '');
+    /* 1) 内置管理员：保留常量账号，避免改库后把自己锁在外面 */
+    if ($u === ADMIN_USER && $p === ADMIN_PASS) {
         $_SESSION['login'] = true;
-        $_SESSION['uid'] = 1; // 单医生账号固定 uid=1
+        $_SESSION['uid'] = 1;
+        $_SESSION['uname'] = ADMIN_USER;
+        $_SESSION['role'] = 'admin';
+        header('Location: index.php'); exit;
+    }
+    /* 2) users 表账号：支持多角色（医生/收费/药房/前台），密码兼容 hash 与明文 */
+    $st = $pdo->prepare('SELECT id, username, password, role, active, real_name FROM users WHERE username=? LIMIT 1');
+    $st->execute([$u]);
+    $row = $st->fetch();
+    $okPass = false;
+    if ($row) {
+        $hash = (string)$row['password'];
+        if ($hash !== '' && (password_verify($p, $hash) || $hash === $p)) $okPass = true;
+    }
+    if ($row && $okPass && (int)$row['active'] === 1) {
+        $_SESSION['login'] = true;
+        $_SESSION['uid'] = (int)$row['id'];
+        $_SESSION['uname'] = (string)$row['username'];
+        $_SESSION['role'] = (string)$row['role'];
+        $_SESSION['real_name'] = (string)($row['real_name'] ?? '');
+        $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([(int)$row['id']]);
         header('Location: index.php'); exit;
     }
     $err = '账号或密码错误';
