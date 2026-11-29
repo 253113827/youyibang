@@ -12,7 +12,23 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse
 import faster_whisper
 
+# 繁→简转换：whisper 中文输出会混入繁体（实测「脹满」「飯後」），
+# 病历要的是简体。opencc 不可用时跳过，不阻断服务。
+try:
+    from opencc import OpenCC
+    _CC = OpenCC("t2s")
+except Exception:
+    _CC = None
+
 MODEL_SIZE = os.environ.get("ASR_MODEL", "small")
+# 中医门诊热词：给解码器做偏置，既提升专业词准确率，也把输出拉回简体
+# （实测无热词时 base 会把「饭后加重」识成「飯後加種」繁体错字）。
+# 可用 ASR_HOTWORDS 环境变量覆盖。
+HOTWORDS = os.environ.get("ASR_HOTWORDS", (
+    "患者诉 胃脘 胃脘胀满 胃脘痛 脘腹胀满 舌淡红 苔薄白 苔薄黄 脉弦 脉细 脉沉 主诉 现病史 既往史 过敏史 "
+    "复诊 初诊 痛经 月经不调 头晕 头痛 咳嗽 咳痰 大便 小便 睡眠 纳差 乏力 口干 口苦 "
+    "心悸 失眠 多梦 恶心 呕吐 腹胀 腹泻 便秘 盗汗 自汗 畏寒 手足冰凉 中药 处方 针灸 饭后加重"
+))
 app = FastAPI()
 print(f"loading faster-whisper {MODEL_SIZE} ...", flush=True)
 model = faster_whisper.WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
@@ -36,12 +52,27 @@ def _do_transcribe(data: bytes) -> str:
     except Exception as e:
         magic = data[:16].hex()
         raise HTTPException(400, f"decode audio failed: {e} | size={len(data)} magic={magic}")
+    # 幻觉/重复抑制（实测反馈：分片里会出现「中文门诊医患对话」这类引导语复述、
+    # 「今天今天还好」这类片内重复，以及「谢谢观看」这类训练语料套话）：
+    #  - 不设 initial_prompt：短片段会把引导语当内容复述（实测「问诊问诊问诊」）；
+    #    language=zh 已足够约束语种与简体
+    #  - temperature 固定 0：禁止回退采样，回退时更容易胡说
+    #  - VAD 细粒度剪静音：底噪片段不参与解码
     segments, info = model.transcribe(audio_arr, language="zh", vad_filter=True,
-                                      initial_prompt="以下是普通话简体中文门诊医患对话。",
+                                      vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=200),
                                       condition_on_previous_text=False,
+                                      temperature=[0.0],
                                       no_speech_threshold=0.6,
-                                      log_prob_threshold=-1.0)
-    return "".join(s.text for s in segments).strip()
+                                      log_prob_threshold=-1.0,
+                                      repetition_penalty=1.1,
+                                      hotwords=HOTWORDS)
+    text = "".join(s.text for s in segments).strip()
+    if text and _CC is not None:
+        try:
+            text = _CC.convert(text)
+        except Exception:
+            pass
+    return text
 
 # 同步 def：FastAPI 自动放线程池，不阻塞事件循环
 @app.post("/v1/audio/transcriptions")

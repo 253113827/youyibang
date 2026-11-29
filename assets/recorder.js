@@ -185,7 +185,23 @@
       }
 
       /* ---- 通道2：云端分片转写（不依赖浏览器 SR，任何网络可用） ---- */
+      /* 分片边界去重：2s 独立分片在语音边界常重复同一句（「今天今天还好」），
+       * 新片文本若与前文尾部重叠 ≥6 字则截掉重叠段；整片已被前文包含则丢弃。 */
+      function asrDedupe(prev, t) {
+        t = String(t || '').trim();
+        if (!t) return '';
+        var p = String(prev || '');
+        if (!p) return t;
+        var maxOv = Math.min(p.length, t.length, 40);
+        for (var n = maxOv; n >= 6; n--) {
+          if (p.slice(-n) === t.slice(0, n)) { t = t.slice(n).trim(); break; }
+        }
+        if (t.length >= 8 && p.indexOf(t) >= 0) return '';
+        return t;
+      }
       function appendFinal(t) {
+        t = asrDedupe(fullText, t);
+        if (!t) { count(); setInterim(''); return; }
         fullText += t;
         count();
         setInterim('');
@@ -193,7 +209,8 @@
       }
       /* ---- 云端分片：WebAudio 采集 PCM，前端切片编码 WAV（绕开 WebKit MediaRecorder 不支持 timeslice 的缺陷） ---- */
       var asrCtx = null, asrProc = null, asrSrc = null, asrBuf = [], asrBufLen = 0, asrMuted = false;
-      var CHUNK_SEC = 2, TARGET_RATE = 16000;
+      var asrMaxRMS = 0; /* 本段录音最大能量：静音片门限按它自适应，避免误丢轻声说话 */
+      var CHUNK_SEC = 4, TARGET_RATE = 16000; /* 2s 片上下文太少，base/small 都容易把句子切碎；4s 明显提升成句质量 */
       var asrSentSec = 0, asrRetryQ = [], asrRetryTimer = null;
       /* 分段转写记录：window._recSegments = [{offset: 片起始秒, text: 转写文本}]，供逐句回放 */
       function encodeWAV(f32, rate) {
@@ -272,7 +289,7 @@
           var boost = makeBoost(asrCtx); /* 远距增益链 */
           asrProc = asrCtx.createScriptProcessor(4096, 1, 1);
           var mute = asrCtx.createGain(); mute.gain.value = 0;
-          asrBuf = []; asrBufLen = 0; asrMuted = false;
+          asrBuf = []; asrBufLen = 0; asrMuted = false; asrMaxRMS = 0;
           var target = TARGET_RATE * CHUNK_SEC;
           asrProc.onaudioprocess = function (e) {
             if (!live || srHadText || asrMuted) return;
@@ -285,7 +302,19 @@
               asrBuf = []; asrBufLen = 0;
               var secOffset = asrSentSec;
               asrSentSec += merged.length / asrCtx.sampleRate;
-              uploadChunk(encodeWAV(merged, asrCtx.sampleRate), secOffset, 0);
+              /* 静音/底噪门限：能量过低的分片不上传（whisper 在弱语音片上会吐
+               * 「谢谢观看」这类套话）。offset 仍照常推进，逐句回放不错位。
+               * 门限自适应本段最大能量，轻声说话不会被误丢。 */
+              var sum = 0, peak = 0;
+              for (var q = 0; q < merged.length; q++) {
+                var av = Math.abs(merged[q]);
+                if (av > peak) peak = av;
+                sum += merged[q] * merged[q];
+              }
+              var rms = Math.sqrt(sum / merged.length);
+              if (rms > asrMaxRMS) asrMaxRMS = rms;
+              var floor = Math.max(0.004 * (farMode() ? 6 : 1), asrMaxRMS * 0.08);
+              if (rms >= floor) uploadChunk(encodeWAV(merged, asrCtx.sampleRate), secOffset, 0);
             }
           };
           asrSrc.connect(boost.input); boost.output.connect(asrProc);

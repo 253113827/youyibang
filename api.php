@@ -3,6 +3,7 @@
 require __DIR__ . '/config.php';
 require __DIR__ . '/presets.php';
 require __DIR__ . '/rules.php';
+require __DIR__ . '/lib/asr_clean.php';
 header('Content-Type: application/json; charset=utf-8');
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
@@ -1481,7 +1482,11 @@ case 'asr_full': {
         curl_close($ch);
         if ($body !== false && $http === 200) {
             $j = json_decode($body, true);
-            if (isset($j['text']) && trim((string)$j['text']) !== '') ok(['text' => trim((string)$j['text'], " |　")]);
+            if (isset($j['text']) && trim((string)$j['text']) !== '') {
+                /* 整段模式只做保守清洗：剔引导语泄漏 + 标点归一，不整句丢内容 */
+                $clean = asr_clean(trim((string)$j['text'], " |　"), false);
+                ok(['text' => $clean]);
+            }
         }
         $err = $cerr ?: "HTTP {$http} {$body}";
     }
@@ -2017,7 +2022,9 @@ case 'asr_chunk': {
             $j = json_decode($body, true);
             /* text 字段存在即成功（空 text = 静音分片或 ASR 忙丢弃，属正常） */
             if (is_array($j) && array_key_exists('text', $j)) {
-                ok(['text' => trim((string)$j['text'], " |　"), 'note' => (string)($j['note'] ?? '')]);
+                /* 分片清洗：剔引导语泄漏、训练语料套话、纯语气词片（详见 lib/asr_clean.php） */
+                $clean = asr_clean((string)$j['text'], true);
+                ok(['text' => $clean, 'note' => (string)($j['note'] ?? '')]);
             }
         }
         $err = $cerr ?: "HTTP {$http} {$body}";

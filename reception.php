@@ -14,10 +14,10 @@ $uid = (int)($_SESSION['uid'] ?? 1);
 <title>有医帮 - 接诊工作台</title>
 <link rel="stylesheet" href="assets/style.css?v=2">
 <link rel="preload" href="assets/speech.js?v=3" as="script">
-<link rel="preload" href="assets/recorder.js?v=13" as="script">
+<link rel="preload" href="assets/recorder.js?v=14" as="script">
 <script>var YYB_ASR = <?= empty($ASR_ENDPOINTS) ? 'false' : 'true' ?>;</script>
 <script defer src="assets/speech.js?v=3"></script>
-<script defer src="assets/recorder.js?v=13"></script>
+<script defer src="assets/recorder.js?v=14"></script>
 <style>
 :root {
   --nav-blue: #33538f; --primary: #2b7de1; --green: #00b578; --warn: #d48806;
