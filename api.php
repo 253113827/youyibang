@@ -3127,19 +3127,29 @@ $ruleJson
 3. 输出 JSON 之外不得有任何解释文字；disclaimer 字段原样保留。
 P;
     $r = llm_chat([['role' => 'user', 'content' => $prompt]], 120);
-    $aiWarnings = [];
+    $aiWarnings = []; $aiPass = null; $checkedScope = '';
     if ($r !== null) {
         $s = strpos($r, '{'); $e = strrpos($r, '}');
         $j = ($s !== false && $e !== false) ? json_decode(substr($r, $s, $e - $s + 1), true) : null;
-        if (is_array($j) && isset($j['warnings']) && is_array($j['warnings'])) {
-            foreach ($j['warnings'] as $w) {
-                if (($w['source'] ?? 'ai_review') === 'rule_engine') continue; // 规则命中不重复
-                $aiWarnings[] = $w + ['source' => 'ai_review'];
+        if (is_array($j)) {
+            if (array_key_exists('pass', $j)) $aiPass = (bool)$j['pass'];
+            $checkedScope = (string)($j['checked_scope'] ?? '');
+            if (isset($j['warnings']) && is_array($j['warnings'])) {
+                foreach ($j['warnings'] as $w) {
+                    if (($w['source'] ?? 'ai_review') === 'rule_engine') continue; // 规则命中不重复
+                    $aiWarnings[] = $w + ['source' => 'ai_review'];
+                }
             }
         }
     }
-    ok(['pass' => !array_filter($alerts, fn($a) => $a['severity'] === 'critical') && empty($aiWarnings),
+    /* pass 口径：存在 critical 或 high 级命中即不放行。不能只看 critical——
+       过敏交叉、十八反这类 high 命中若仍报「通过」，前端会显示「✅ 审查通过」
+       同时列出警示，临床上是误导。AI 明确判 false 时同样不放行。 */
+    $blocking = array_filter(array_merge($alerts, $aiWarnings),
+        fn($a) => in_array((string)($a['severity'] ?? ''), ['critical', 'high'], true));
+    ok(['pass' => empty($blocking) && $aiPass !== false,
         'warnings' => array_merge($alerts, $aiWarnings),
+        'checked_scope' => $checkedScope,
         'note' => $r === null ? 'AI 服务暂不可用（上游模型离线中，数据已保留；恢复后功能自动生效），仅返回规则引擎结果' : 'AI 建议仅供参考',
         'disclaimer' => '本审查由 AI 与规则库生成，仅供开方医生参考，不能替代医生的临床判断与药典核对，开方前请再次核对药品说明书。']);
 }

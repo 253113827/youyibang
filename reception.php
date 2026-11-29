@@ -1833,7 +1833,10 @@ async function aiRxReview() {
   const r = await fetch(A + 'ai_rx_review', { method: 'POST', body: fd }); const j = await r.json();
   if (!j.ok) { $('aiResult').innerHTML = '<p class="hint">' + esc(j.error || '失败') + '</p>'; return; }
   const sevC = { critical: '#c0392b', high: '#d48806', medium: '#2563eb', info: '#888' };
-  $('aiResult').innerHTML = '<div class="aibox"><b>' + (j.pass ? '✅ 审查通过' : '⚠️ 存在警示') + '</b><span class="hint">（' + esc(j.note || '') + '）</span></div>'
+  const hiCnt = (j.warnings || []).filter(w => w.severity === 'critical' || w.severity === 'high').length;
+  $('aiResult').innerHTML = '<div class="aibox"><b>' + (j.pass ? '✅ 审查通过' : '⚠️ 存在警示') + '</b>'
+    + (hiCnt ? `<span class="pill" style="background:#d48806;color:#fff">${hiCnt} 条须处理</span>` : '')
+    + '<span class="hint">（' + esc(j.note || '') + (j.checked_scope ? '，' + esc(j.checked_scope) : '') + '）</span></div>'
     + (j.warnings || []).map(w =>
       `<div class="aibox"><span class="pill" style="background:${sevC[w.severity] || '#888'};color:#fff">${esc((w.severity || '').toUpperCase())}</span>
        <span class="hint">[${esc(w.source || '')}] ${esc(w.type || '')}</span>
