@@ -62,7 +62,7 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
   <a class="act" href="index.php">医案问诊</a>
   <a href="patient_query.php">🔎 患者查询</a>
   <a href="appointment.php">📅 预约挂号</a>
-  <span class="mod">预约</span><span class="mod">收费</span><span class="mod">药房</span><span class="mod">库存</span><span class="mod">统计</span>
+  <a href="charge.php">收费</a><span class="mod">药房</span><span class="mod">库存</span><span class="mod">统计</span>
   <span class="right"><a href="logout.php">退出</a></span>
 </nav>
 <header class="top">
