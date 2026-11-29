@@ -59,7 +59,7 @@ body { background:#f5f6f7; }
   <a href="index.php">医案问诊</a>
   <a href="patients.php">患者管理</a>
   <a class="act" href="appointment_admin.php">预约管理</a>
-  <span class="right"><a href="logout.php">退出</a></span>
+  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
 </nav>
 
 <div class="awrap">

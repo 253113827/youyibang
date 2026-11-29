@@ -79,7 +79,7 @@ table.t td.r, table.t th.r { text-align:right; }
   <a class="act" href="dispense.php">药房</a>
   <a href="stock.php">库存</a>
   <a href="reconcile.php">核销</a>
-  <span class="right"><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
+  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>
 
 <div class="subbar">

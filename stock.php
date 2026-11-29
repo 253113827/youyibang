@@ -95,7 +95,7 @@ table.t td.r, table.t th.r { text-align:right; }
   <a href="charge.php">收费</a>
   <a class="act" href="stock.php">库存</a>
   <span class="mod dis">药房</span><span class="mod dis">执行</span><span class="mod dis">检查</span>
-  <span class="right"><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
+  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>
 
 <div class="subbar">

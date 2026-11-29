@@ -2384,6 +2384,28 @@ case 'user_reset_pw': {
 }
 
 
+case 'user_change_pw': {
+    /* 自助改密：任何登录角色都能改自己的密码，必须验证当前密码（防止会话被劫持后
+     * 直接换掉密码把原主挡在外面）。内置管理员不在 users 表，密码由 config.php 常量
+     * 控制，此处拒绝并提示去改配置文件——否则改了库也无效，只会让人困惑。 */
+    $me = current_user();
+    if ($me['username'] !== '' && defined('ADMIN_USER') && $me['username'] === (string)ADMIN_USER)
+        fail('内置管理员的密码由配置文件控制，请修改 config.php 的 ADMIN_PASS');
+    $cur = (string)($_POST['current_password'] ?? '');
+    $new = (string)($_POST['new_password'] ?? '');
+    if (mb_strlen($new) < 8) fail('新密码至少 8 位');
+    if ($new === $cur) fail('新密码不能与当前密码相同');
+    $st = $pdo->prepare('SELECT password FROM users WHERE id=?');
+    $st->execute([(int)$me['uid']]);
+    $hash = (string)$st->fetchColumn();
+    if ($hash === '') fail('账号不存在', 404);
+    if (!password_verify($cur, $hash) && $hash !== $cur) fail('当前密码不正确');
+    $pdo->prepare('UPDATE users SET password=? WHERE id=?')
+        ->execute([password_hash($new, PASSWORD_BCRYPT), (int)$me['uid']]);
+    audit_write('user_chpwd', 'user', (string)$me['uid'], ['summary' => '账号 ' . $me['username'] . ' 自助修改密码']);
+    ok(['username' => $me['username']]);
+}
+
 case 'save_opd': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);

@@ -2,6 +2,8 @@
 require __DIR__ . '/config.php';
 $pdo = db();
 $err = '';
+/* 被踢下线的会话会带上 off=1：账号停用或已被删除，说明白比只说「请登录」有用 */
+if (($_GET['off'] ?? '') === '1') $err = '账号已停用或已失效，请重新登录';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $u = trim((string)($_POST['username'] ?? ''));
     $p = (string)($_POST['password'] ?? '');

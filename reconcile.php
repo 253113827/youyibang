@@ -74,7 +74,7 @@ table.t tr.clickable:hover { background:#f7faff; }
   <a href="charge.php">收费</a>
   <a href="stock.php">库存</a>
   <a class="act" href="reconcile.php">核销</a>
-  <span class="right"><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
+  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>
 
 <div class="subbar">

@@ -97,7 +97,7 @@ table.items td.r, table.items th.r { text-align:right; }
   <a href="appointment_admin.php">预约管理</a>
   <a class="act" href="charge.php">收费</a>
   <span class="mod dis">药房</span><span class="mod dis">执行</span><span class="mod dis">检查</span><span class="mod dis">库存</span>
-  <span class="right"><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
+  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>
 
 <div class="subbar">

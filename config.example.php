@@ -44,8 +44,41 @@ function need_login(): void {
         if (is_api()) { http_response_code(401); header('Content-Type: application/json; charset=utf-8'); echo json_encode(['error' => '未登录']); exit; }
         header('Location: login.php'); exit;
     }
+    session_revalidate();
 }
 function is_api(): bool { return str_contains($_SERVER['SCRIPT_NAME'] ?? '', 'api.php'); }
+
+/* 会话复核：停用账号、变更角色必须即时生效。
+ * 会话里存的是登录瞬间的角色快照，若不回源核对，被停用的账号在 cookie 有效期内
+ * 仍能继续操作、被降级的管理员仍持管理员权限——账号管理页上的「停用/降级」就成了
+ * 只管下一次登录的空话。这里按 uid 回查 users 表，active=0 直接踢下线，角色以库为准。
+ * 内置管理员（ADMIN_USER 常量账号）不在 users 表，跳过复核；库异常不打断业务。 */
+function session_revalidate(): void {
+    $uname = (string)($_SESSION['uname'] ?? '');
+    if ($uname !== '' && defined('ADMIN_USER') && $uname === (string)ADMIN_USER) return;
+    $uid = (int)($_SESSION['uid'] ?? 0);
+    if ($uid <= 0) return;
+    try {
+        $st = db()->prepare('SELECT username, role, active FROM users WHERE id=? LIMIT 1');
+        $st->execute([$uid]);
+        $row = $st->fetch();
+    } catch (Throwable $e) {
+        return;
+    }
+    if (!$row || (int)$row['active'] !== 1) {
+        $_SESSION = [];
+        session_destroy();
+        if (is_api()) {
+            http_response_code(401);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => '账号已停用，请重新登录'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        header('Location: login.php?off=1'); exit;
+    }
+    $_SESSION['role'] = (string)$row['role'];
+    $_SESSION['uname'] = (string)$row['username'];
+}
 
 /* 调用大模型（非流式），自动故障切换；失败返回 null */
 function llm_chat(array $messages, float $timeout = 120): ?string {

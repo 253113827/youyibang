@@ -112,7 +112,7 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
 <?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
   <a href="users.php">账号管理</a>
 <?php endif; ?>
-  <span class="right"><a href="logout.php">退出</a></span>
+  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
 </nav>
 
 <div class="wrap">

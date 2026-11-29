@@ -79,7 +79,7 @@ table.t tr.row:hover { background:#f7faff; cursor:pointer; }
   <a href="stock.php">库存</a>
   <a href="reconcile.php">核销</a>
   <a class="act" href="audit.php">审计</a>
-  <span class="right"><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
+  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>
 
 <div class="subbar">
