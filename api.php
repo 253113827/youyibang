@@ -47,7 +47,8 @@ function q_text(array $q): string { return $q[1]; }
 function q_is_female(array $q): bool { return !empty($q[2]); }
 
 /* 导出打印版式（A4）
- * 注：OFD-H 版式为 2027 国家标准预留，当前为打印/PDF 过渡方案（window.print 出 PDF）。 */
+ * 注：本函数产出打印友好 HTML（window.print 出 PDF）；合规版式另走 export_ofd
+ * 导出 OFD-H（GB/T 48666-2026）单文档包，两者并存，前者用于现场打印。 */
 function export_html(array $c, array $rec, array $emr, array $parsed, array $res): string {
     $e = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
     $drugs = $parsed['drugs'] ?? [];
@@ -95,7 +96,7 @@ pre { white-space: pre-wrap; font: inherit; }
         ? '<div class="hash">归档时间：' . $e($emr['created_at']) . ' ｜ 内容哈希：' . $e($emr['content_hash']) . '<br>前序哈希：' . $e($emr['prev_hash']) . '</div>'
         : '<div style="color:#8a6d00">尚未归档（EMR 落库后显示哈希指纹）</div>') . '
 ' . (($er || $w) ? '<h2>校验提示</h2><ul>' . $er . $w . '</ul>' : '') . '
-<div class="foot">免责声明：本病历由 AI 辅助整理并经执业医师审核确认，仅供参考，不构成对任何人的诊疗指令。打印版式说明：OFD-H 版式为 2027 国家标准预留，当前为打印/PDF 过渡方案。有医帮 youyibang.com</div>
+<div class="foot">免责声明：本病历由 AI 辅助整理并经执业医师审核确认，仅供参考，不构成对任何人的诊疗指令。打印版式说明：本页为 A4 打印版式（可另存 PDF）；合规版式文档可另按就诊导出 OFD-H（GB/T 48666-2026）单文档包。有医帮 youyibang.com</div>
 </body></html>';
 }
 
@@ -1024,6 +1025,124 @@ case 'export': {
     $res = validate_record($parsed);
     header('Content-Type: text/html; charset=utf-8');
     echo export_html($c, $rec, $emr, $parsed, $res);
+    exit;
+}
+
+/* ---------- 导出 OFD-H 病历版式文档（GB/T 48666-2026） ----------
+ * 单文档 OFD 容器 + OFD-H 类型标识 + 机读信息附件；字体引用系统字体（未嵌入字形），
+ * 国密签名未接（留待后续），其余按规范组织包内目录。 */
+case 'export_ofd': {
+    require_once __DIR__ . '/lib/ofd.php';
+    $vid = (int)($_GET['visit_id'] ?? 0);
+    $v = check_visit($vid);
+    $st = $pdo->prepare('SELECT * FROM patients WHERE id=?'); $st->execute([(int)$v['patient_id']]);
+    $p = $st->fetch() ?: [];
+    $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
+    $rec = $st->fetch() ?: [];
+    $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
+    $st->execute([$vid]); $rxs = $st->fetchAll();
+
+    /* ---- 版式内容（人读） ---- */
+    $lines = [];
+    $lines[] = ['text' => '门诊病历（OFD-H）', 'size' => 7, 'bold' => true];
+    $lines[] = ['text' => '文档类型标识：OFD-H　依据 GB/T 48666-2026 / GB/T 33190-2016', 'size' => 3.2];
+    $lines[] = ['text' => ''];
+    $lines[] = ['text' => '医疗机构：' . ((string)($v['clinic_name'] ?? '') ?: '有医帮'), 'size' => 4];
+    $lines[] = ['text' => '就诊号：' . $vid . '　　挂号时间：' . (string)($v['registered_at'] ?? ''), 'size' => 4];
+    $lines[] = ['text' => '患者：' . (string)($p['name'] ?? '') . '　性别：' . (string)($p['gender'] ?? '')
+        . '　年龄：' . (string)($p['age'] ?? '') . '　建档号：' . (string)($p['archive_no'] ?? ''), 'size' => 4];
+    $lines[] = ['text' => '联系电话：' . ((string)($p['phone'] ?? '') ?: '—') . '　过敏史：' . ((string)($p['allergy'] ?? '') ?: '—'), 'size' => 4];
+    $lines[] = ['text' => ''];
+
+    $section = function (string $title, string $body) use (&$lines) {
+        $lines[] = ['text' => $title, 'size' => 4.6, 'bold' => true];
+        $body = trim($body);
+        if ($body === '') { $lines[] = ['text' => '（未填写）', 'size' => 3.6]; $lines[] = ['text' => '']; return; }
+        foreach (ofd_wrap($body, 3.8, 170) as $ln) $lines[] = ['text' => $ln, 'size' => 3.8];
+        $lines[] = ['text' => ''];
+    };
+    $section('主诉', (string)($rec['chief_complaint'] ?? ''));
+    $section('现病史', (string)($rec['present_illness'] ?? ''));
+    $section('体格检查', (string)($rec['physical_exam'] ?? ''));
+    $section('诊断', (string)($rec['diagnosis'] ?? ''));
+
+    /* 牙位（FDI） */
+    $dentalTxt = '';
+    $dc = json_decode((string)($rec['dental_chart'] ?? ''), true);
+    if (is_array($dc) && !empty($dc['teeth'])) {
+        $LAB = ['caries' => '龋齿', 'missing' => '缺失', 'filled' => '充填', 'crown' => '冠修复',
+                'rct' => '根管', 'extracted' => '拔除', 'mobile' => '松动', 'impacted' => '阻生'];
+        $ks = array_keys($dc['teeth']); sort($ks);
+        $parts = [];
+        foreach ($ks as $k) $parts[] = '牙位' . $k . ($LAB[$dc['teeth'][$k]] ?? '');
+        $dentalTxt = implode('；', $parts);
+    }
+    $section('牙位记录（FDI）', $dentalTxt);
+
+    /* 处方 */
+    $lines[] = ['text' => '处方', 'size' => 4.6, 'bold' => true];
+    $rxCnt = 0;
+    foreach ($rxs as $r) {
+        $items = json_decode((string)$r['items'], true) ?: [];
+        $typeCn = ['western' => '西药', 'chinese' => '中药', 'infusion' => '输液'][$r['type']] ?? $r['type'];
+        foreach ($items as $it) {
+            $rxCnt++;
+            $lines[] = ['text' => $rxCnt . '. [' . $typeCn . '] ' . (string)($it['name'] ?? '') . ' '
+                . (string)($it['spec'] ?? '') . '　单次' . (string)($it['dose'] ?? '') . '　'
+                . (string)($it['freq'] ?? '') . '　' . (string)($it['usage'] ?? '') . '　'
+                . (string)($it['days'] ?? '') . '天', 'size' => 3.6];
+        }
+        if ($r['type'] === 'chinese' && (int)$r['doses'] > 0) $lines[] = ['text' => '　共 ' . (int)$r['doses'] . ' 剂', 'size' => 3.6];
+    }
+    if (!$rxCnt) $lines[] = ['text' => '（本次未开处方）', 'size' => 3.6];
+    $lines[] = ['text' => ''];
+
+    /* 签名区与归档信息 */
+    $hashSrc = json_encode([$rec, $p['id'] ?? 0, $vid], JSON_UNESCAPED_UNICODE);
+    $contentHash = hash('sha256', (string)$hashSrc);
+    $lines[] = ['text' => '接诊医生：' . ((string)($v['doctor_id'] ?? '') ? '医生#' . $v['doctor_id'] : '—')
+        . '　　归档时间：' . date('Y-m-d H:i:s'), 'size' => 4];
+    $lines[] = ['text' => '内容哈希（SHA-256 前 16 位）：' . substr($contentHash, 0, 16), 'size' => 3.2];
+    $lines[] = ['text' => '国密签名：待接入（SM2/SM3 预留位）', 'size' => 3.2];
+    $lines[] = ['text' => ''];
+    $lines[] = ['text' => '免责声明：本病历由 AI 辅助整理并经执业医师审核确认，仅供参考，不构成对任何人的诊疗指令。', 'size' => 3.0];
+    $lines[] = ['text' => '有医帮 youyibang.com', 'size' => 3.0];
+
+    /* ---- 机读信息（结构化字段，随包以 XML 附件分发） ---- */
+    $machine = [
+        'visit_id' => $vid,
+        'patient_id' => (string)($p['id'] ?? ''),
+        'patient_name' => (string)($p['name'] ?? ''),
+        'gender' => (string)($p['gender'] ?? ''),
+        'age' => (string)($p['age'] ?? ''),
+        'archive_no' => (string)($p['archive_no'] ?? ''),
+        'allergy' => (string)($p['allergy'] ?? ''),
+        'registered_at' => (string)($v['registered_at'] ?? ''),
+        'chief_complaint' => (string)($rec['chief_complaint'] ?? ''),
+        'present_illness' => (string)($rec['present_illness'] ?? ''),
+        'physical_exam' => (string)($rec['physical_exam'] ?? ''),
+        'diagnosis' => (string)($rec['diagnosis'] ?? ''),
+        'dental_chart' => (string)($rec['dental_chart'] ?? ''),
+        'prescriptions' => json_encode($rxs, JSON_UNESCAPED_UNICODE),
+        'content_hash' => $contentHash,
+        'doc_type' => 'OFD-H',
+        'standard' => 'GB/T 48666-2026',
+    ];
+
+    $tmp = sys_get_temp_dir() . '/yyb_ofd_' . $vid . '_' . getmypid() . '.ofd';
+    $res = ofd_build($lines, [
+        'doc_id' => 'EMR-' . $vid . '-' . $contentHash,
+        'creator' => '有医帮 youyibang.com',
+        'title' => '门诊病历 ' . (string)($p['name'] ?? ''),
+    ], $machine, $tmp);
+    if (!$res['ok']) fail('OFD 生成失败：' . $res['error'], 500);
+
+    $fname = 'EMR_' . $vid . '_' . date('YmdHis') . '.ofd';
+    header('Content-Type: application/ofd');
+    header('Content-Disposition: attachment; filename="' . $fname . '"');
+    header('Content-Length: ' . filesize($tmp));
+    readfile($tmp);
+    @unlink($tmp);
     exit;
 }
 

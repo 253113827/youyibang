@@ -39,7 +39,7 @@
 | `validate` | GET/POST | `case_id` | `{"parsed":{chief_complaint,present_illness,tongue,pulse,syndrome,drugs:[{name,dose,raw}],pregnant},"errors":["<阻断项>"],"warnings":["<提示项>"],"archived":bool,"ok":true}`；无草稿 → 404。仅作提示面板，不阻断任何操作 |
 | `commit_emr` | POST | `case_id` | `{"emr_id","content_hash":"<SHA256(content_md|prev_hash)>","prev_hash","ok":true}`。追加式落库（代码中不存在 UPDATE/DELETE 路径），首条 prev_hash=`EMR_SEED`（config.php 种子 `youyibang-emr-genesis-2026`） |
 | `verify_emr` | GET | `case_id` | `{"valid":bool,"broken_at":<首个被篡改记录id,0=完整>,"total":<归档总数>,"ok":true}`（重算全表哈希链） |
-| `export` | GET | `case_id` | A4 打印友好 HTML（抬头/患者信息/病历全文/处方表/归档时间戳/EMR content_hash/prev_hash/免责声明），浏览器 window.print() 出 PDF；OFD-H 版式为 2027 国标预留，当前过渡方案 |
+| `export` | GET | `case_id` | A4 打印友好 HTML（抬头/患者信息/病历全文/处方表/归档时间戳/EMR content_hash/prev_hash/免责声明），浏览器 window.print() 出 PDF；合规版式另走 `export_ofd` 导出 OFD-H 单文档包 |
 
 ### 规则引擎（rules.php）
 
@@ -534,3 +534,48 @@ ok(['pass' => empty($blocking) && $aiPass !== false, ...]);
 - 每颗牙位只能记一个主状态，同一颗牙「龋 + 松动」并存时只能取其一；需要并存时应改多值结构（当前未做）。
 - 打印单据通过现病史的 `【牙位】` 文字摘要体现，**未做牙位图的可视化打印**（纸面仍是文字描述，非牙弓图形）。
 - 牙位图随病历保存，属接诊工作台功能，未做独立页面；患者档案侧只透出原始 JSON，未渲染图形。
+
+## OFD-H 病历版式文档导出（2026-11-30，路线图项）
+
+依据 GB/T 48666-2026《电子病历版式文档技术要求》（行业简称 OFD-H，2027-04-01 实施），底层格式 GB/T 33190-2016（OFD）。接诊页新增「📄 OFD-H」按钮，按就诊导出单文档 OFD 包。
+
+### 包结构（实测生成）
+```
+OFD.xml                                 主入口，DocInfo/CustomDatas 标注 DocType=OFD-H
+Doc_0/Document.xml                      文档结构 + 页面列表 + 附件登记
+Doc_0/PublicRes.xml                     字体资源（SimSun/SimHei，引用系统字体）
+Doc_0/DocumentRes.xml                   文档级资源（当前无图片）
+Doc_0/Pages/Page_0/Content.xml          页面内容流（文字对象）
+Doc_0/Pages/Page_0/Page.xml             页面区域定义
+Doc_0/Pages/Page_N/...                  多页按此结构递增
+Doc_0/Attachments/emr_data.xml          机读信息（17 个结构化字段）
+```
+
+### 接口
+| act | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| `export_ofd` | GET | `visit_id` | `application/ofd` 附件下载（`EMR_<vid>_<时间>.ofd`） |
+
+### 版式内容（人读）
+标题「门诊病历（OFD-H）」+ 类型标识行 + 医疗机构/就诊号/挂号时间/患者/建档号/联系电话/过敏史 + 主诉 + 现病史 + 体格检查 + 诊断 + 牙位记录（FDI）+ 处方逐条 + 接诊医生与归档时间 + 内容哈希（SHA-256 前 16 位）+ 国密签名预留位 + 免责声明。
+
+### 机读信息
+`Attachments/emr_data.xml` 以独立命名空间 `urn:youyibang:emr:1.0` 承载 17 个字段：`visit_id/patient_id/patient_name/gender/age/archive_no/allergy/registered_at/chief_complaint/present_illness/physical_exam/diagnosis/dental_chart/prescriptions/content_hash/doc_type/standard`。人读与机读同包，符合标准「兼顾人读与机读」要求。
+
+### 关键实现约束
+- **文字对象 ID 必须文档内唯一**：按页号分段编号（页号×1000+序号），避免跨页重复导致严格阅读器拒收。
+- **换行必须先按行拆分再切宽**：`TextCode` 内的换行符在部分阅读器中不产生换行，整段塞进一个文字对象会挤压重叠。`ofd_wrap()` 先按 `\r\n|\r|\n` 分段，再按 `170mm/字号` 切分。
+- **行距取 1.7 倍字号**：低于 1.5 倍相邻文字对象会互相压叠，高于 2 倍版面松散。
+- **类型标识策略**：`DocType` 保持 `OFD` 以兼容既有阅读器，OFD-H 类型在 `DocInfo/CustomDatas` 中以 `CustomData Name="DocType">OFD-H` 声明，同时标注 `Standard=GB/T 48666-2026`。
+- 坐标单位毫米，A4 版面 210×297、边距 20mm，超出页面自动分页。
+
+### 验收对应
+「可导出 OFD-H 版式文档」= 实测导出就诊 43：9 个包内文件、2 页、40 个文字对象，**0 个重复 ID、0 个越界对象、0 个含换行符的文字对象**，全部 XML 经 DOMDocument 解析合法；机读附件 17 字段齐全，`doc_type=OFD-H`、`standard=GB/T 48666-2026`、`content_hash` 完整。
+版面目检（按包内真实坐标渲染两页）：标题与类型标识行、患者信息、主诉/现病史/体格检查/诊断/牙位/处方各段独立成行无重叠，第 2 页承接处方续行（6-10 条 + 共 7 剂）并输出签名区、哈希、免责声明。
+
+### 已知边界
+- **字体未嵌入**：`PublicRes` 引用系统字体 SimSun/SimHei，未做 TTF 字形子集嵌入。阅读器缺该字体时字形会回退，版面可能与预期有差异；完全自包含需后续嵌入字体子集。
+- **国密签名未接**：标准要求 SM2/SM3 签名签章，当前仅在版式中留「国密签名：待接入」占位，文件本身未带签名；签名验证能力需后续补齐。
+- **未做线性化与特殊压缩**：走普通 zip deflate，`OFD.xml` 作为首个条目写入（满足基本线性化要求），未做标准里的数据压缩组织优化。
+- 未支持医学影像/音视频附件（标准允许整合，当前只带结构化 XML 附件）；牙位图与四诊以文字摘要进版式，未做图形化绘制。
+- 未在国产 OFD 阅读器（数科/福昕）实测：服务器无 GUI，验证依据为包结构、XML 合法性、ID 唯一性、坐标越界检查与按真实坐标的本地渲染目检；阅读器实机验收待后续补。

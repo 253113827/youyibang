@@ -425,6 +425,7 @@ table.rx .rowdel:hover { color:var(--danger); }
     <button class="btn primary sm" onclick="saveOpd()">保存</button>
     <button class="btn outline sm" onclick="cancelOpd()">取消</button>
     <button class="btn outline sm" onclick="printOpd()">🖨 打印</button>
+    <button class="btn outline sm" onclick="exportOfd()">📄 OFD-H</button>
   </div>
 </div>
 
@@ -2264,6 +2265,11 @@ function fmtSec(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) +
 function printOpd() {
   if (!CUR.visit) return alert('未选择患者');
   window.open(A + 'print_opd&visit_id=' + CUR.visit);
+}
+/* 导出 OFD-H 病历版式文档（附件下载，不离开当前页） */
+function exportOfd() {
+  if (!CUR.visit) return alert('未选择患者');
+  location.href = A + 'export_ofd&visit_id=' + CUR.visit;
 }
 async function finishVisit() {
   if (!CUR.visit) return alert('未选择患者');
