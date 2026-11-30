@@ -3256,6 +3256,22 @@ case 'report_export': {
     echo "\xEF\xBB\xBF" . $csv;
     exit;
 }
+/* ==================== AI 缓存命中率 ====================
+ * 缓存本身早就有了（同参数 15 分钟内复用），但一直是「黑盒省调用」：没人知道到底省了多少、
+ * 哪类生成在反复烧钱、缓存里是否躺着一堆再也不会被复用的条目。这里把命中率摆出来对照。 */
+case 'ai_cache_stats': {
+    require_perm('report_view');
+    $days = (int)($_GET['days'] ?? 7);
+    if ($days < 1) $days = 1;
+    if ($days > 14) $days = 14; /* 统计文件本身只留 14 天，问更长区间没有意义 */
+    ok(ai_cache_stats($days));
+}
+case 'ai_cache_purge': {
+    if (!can('*')) fail('无权限：仅管理员可清理缓存');
+    $n = ai_cache_purge();
+    audit_write('ai_cache_purge', 'cache', 'all', ['summary' => '清理 AI 结果缓存 ' . $n . ' 条']);
+    ok(['ok' => true, 'purged' => $n]);
+}
 /* ==================== 数据导出中心 ====================
  * 此前只有业绩报表能导出 CSV，就诊/患者/处方/收费/审计都没有出口——数据进得来出不去，
  * 换系统、给上级报数、做年度归档都只能靠手抄。这里补齐五类导出。

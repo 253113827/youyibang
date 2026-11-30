@@ -4,7 +4,9 @@
  * 口径全部由 api.php?act=report_perf 计算，本页不做任何金额重算，避免前后端两套数字。
  */
 require __DIR__ . '/config.php';
+require __DIR__ . '/lib/perm.php'; /* 缓存清理按钮仅管理员可见，判定走与 api.php 同一份矩阵 */
 need_login();
+$isAdmin = can('*');
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!DOCTYPE html>
@@ -142,6 +144,14 @@ table.dt td.num{text-align:right}
       <div class="sub">区间内按日人次与收入，柱高为收入。</div>
       <div id="daily"></div>
     </div>
+  </div>
+
+  <div class="card" id="sec-aicache">
+    <h3>🤖 AI 生成与缓存命中率
+      <?php if ($isAdmin): ?><button class="qkbtn" id="purgeBtn" onclick="purgeCache()" style="float:right;font-size:12px;padding:4px 9px;border:1px solid #dde1e6;background:#fff;border-radius:6px;color:#66707a;cursor:pointer">清理缓存</button><?php endif; ?>
+    </h3>
+    <div class="sub">同参数 15 分钟内复用缓存，命中即不调大模型。「实际生成」次数等于真实 LLM 调用次数，命中率 = 复用 /（复用 + 生成），近 7 日口径。</div>
+    <div id="aiCacheBox"><div class="empty">加载中…</div></div>
   </div>
 </div>
 
@@ -302,7 +312,45 @@ async function load() {
   }
 }
 
+/* ---------- AI 缓存命中率 ----------
+ * 缓存省了多少次模型调用，原来没人知道；这里把命中/生成摆到报表上做对照。
+ * 口径与 api.php?act=ai_cache_stats 一致，不在前端重算。 */
+const ACTION_LABEL = {aidx: '智能诊断', trt: '治疗方案', org: '病历整理'};
+async function loadAiCache() {
+  const box = $('aiCacheBox'); if (!box) return;
+  try {
+    const r = await fetch(A + 'ai_cache_stats&days=7'); const j = await r.json();
+    if (!j.ok) { box.innerHTML = '<div class="empty">' + esc(j.error || '加载失败') + '</div>'; return; }
+    const acts = Object.keys(j.by_action || {});
+    box.innerHTML = `<div class="kpis" style="margin-bottom:8px">
+        <div class="kpi"><span class="t">命中率（近 7 日）</span><b>${j.hit_rate}%</b></div>
+        <div class="kpi"><span class="t">缓存复用</span><b>${num(j.hit)} 次</b></div>
+        <div class="kpi"><span class="t">实际生成（LLM 调用）</span><b>${num(j.miss)} 次</b></div>
+        <div class="kpi"><span class="t">缓存条目 / 已过期</span><b>${num(j.entries)} / ${num(j.stale_entries)}</b></div>
+      </div>
+      <table class="dt"><thead><tr><th>业务动作</th><th>复用</th><th>实际生成</th><th>命中率</th></tr></thead><tbody>
+      ${acts.length ? acts.map(a => {
+        const h = Number(j.by_action[a].hit) || 0, m = Number(j.by_action[a].miss) || 0, t = h + m;
+        return `<tr><td>${esc(ACTION_LABEL[a] || a)}</td><td>${num(h)}</td><td>${num(m)}</td><td>${t ? (h / t * 100).toFixed(1) : '0.0'}%</td></tr>`;
+      }).join('') : '<tr><td colspan="4" class="empty">近 7 日无 AI 调用</td></tr>'}
+      </tbody></table>
+      <div class="sub" style="margin-top:6px">缓存 TTL ${j.ttl} 秒；目录 ${esc(j.dir)} ${j.writable ? '可写' : '不可写（缓存已降级为直连）'}；最老条目 ${num(j.oldest_age)} 秒前生成</div>`;
+  } catch (e) { box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'; }
+}
+async function purgeCache() {
+  if (!confirm('清理全部 AI 结果缓存？统计计数保留，仅删除缓存条目。')) return;
+  const btn = $('purgeBtn'); if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(A + 'ai_cache_purge'); const j = await r.json();
+    if (!j.ok) alert(j.error || '清理失败');
+    else alert('已清理 ' + j.purged + ' 条缓存');
+  } catch (e) { alert('清理失败：' + e.message); }
+  if (btn) btn.disabled = false;
+  loadAiCache();
+}
+
 quick(30);
+loadAiCache();
 </script>
 </body>
 </html>

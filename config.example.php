@@ -80,6 +80,11 @@ function session_revalidate(): void {
     $_SESSION['uname'] = (string)$row['username'];
 }
 
+/* AI 结果缓存与命中率统计（实现在 lib/aicache.php，随版本库走）。
+ * 必须引：ai_dx/ai_treatment/ai_dx_org 都直接调用 ai_cache_get/ai_cache_set，
+ * 缺这段就是 undefined function，AI 功能整条链路 500。 */
+require_once __DIR__ . '/lib/aicache.php';
+
 /* 调用大模型（非流式），自动故障切换；失败返回 null */
 function llm_chat(array $messages, float $timeout = 120): ?string {
     global $LLM_ENDPOINTS;
