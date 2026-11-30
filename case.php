@@ -70,6 +70,19 @@ if (!$case) { http_response_code(404); exit('医案不存在'); }
       <button id="verifyBtn">🔐 验证哈希链</button>
       <button id="exportBtn">🖨 导出打印版</button>
     </div>
+
+    <!-- 电子病历规范合规面板：签名/撤销/解锁修订/版本留痕。
+         这些动作都要留痕（含被拒的那次），所以全部走 api 的 emr_* 接口，页面不做本地判断。 -->
+    <div id="emrPanel" style="margin-top:10px;padding:10px 12px;background:#f6faf8;border-radius:8px;border:1px solid #e2ece6">
+      <div id="emrState" style="font-size:13px;color:#66707a">病历合规状态加载中…</div>
+      <div class="send-row" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+        <button id="signBtn">✍️ 电子签名</button>
+        <button id="revokeBtn">↩️ 撤销签名</button>
+        <button id="reopenBtn">🔓 解锁修订</button>
+        <button id="verBtn">📜 版本留痕</button>
+      </div>
+      <div id="emrVerBox" style="margin-top:8px"></div>
+    </div>
   </section>
 
   <section class="card">
@@ -216,6 +229,66 @@ $('#verifyBtn').onclick=async()=>{
 };
 $('#exportBtn').onclick=()=>window.open('api.php?act=export&case_id='+CASE_ID,'_blank');
 
+// ---------- 电子病历合规面板（签名 / 撤销 / 解锁修订 / 版本留痕） ----------
+// 判断全在服务端：页面只是按状态把按钮置灰，避免"看着能点、点了被拒"。
+async function refreshEmr(){
+  const j=await (await fetch('api.php?act=emr_state&case_id='+CASE_ID)).json();
+  const box=$('#emrState');
+  if(j.error){box.innerHTML='<span style="color:#c00">'+esc(j.error)+'</span>';return;}
+  const tag=(on,t)=>'<span style="display:inline-block;padding:1px 7px;border-radius:3px;font-size:12px;'
+    +(on?'background:#e6f9ef;color:#00794d':'background:#f0f2f4;color:#66707a')+'">'+t+'</span>';
+  box.innerHTML='<b>病历合规状态</b>：'+tag(j.archived,'归档')+tag(j.signed,'已签名')+tag(j.has_draft,'有草稿')
+    +'　版本 '+esc(j.versions)+' 条 · 有效签名 '+esc(j.sign_count)+' 份'
+    +'<div style="margin-top:4px">最近版本 '+(j.last_emr_id?('#'+esc(j.last_emr_id)+'（'+(j.last_kind==='commit'?'归档':'草稿')+'）'):'—')
+    +(j.last_hash?'　哈希 '+esc(j.last_hash.slice(0,12))+'…':'')+'</div>'
+    +(j.lock_reason?'<div style="color:#c0392b;margin-top:4px">🔒 '+esc(j.lock_reason)+'</div>':'')
+    +(j.access&&j.access.length?('<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px">使用留痕（最近 '+j.access.length+' 条）</summary>'
+      +j.access.map(a=>'<div style="font-size:12px;padding:2px 0;border-bottom:1px dashed #eee">'+esc(a.created_at)+' · '+esc(a.action_cn)
+      +' · '+esc(a.uname||('#'+a.uid))+(a.ok?'':' <b style="color:#c0392b">被拒</b>')+(a.msg?' · '+esc(a.msg):'')+'</div>').join('')+'</details>'):'');
+  $('#signBtn').disabled = !j.has_draft || j.signed;
+  $('#revokeBtn').disabled = !j.signed;
+  $('#reopenBtn').disabled = !j.archived || j.signed;
+}
+$('#signBtn').onclick=async()=>{
+  const name=prompt('签名人姓名（留空则用当前账号）','');
+  if(name===null)return;
+  const j=await post({act:'emr_sign',case_id:CASE_ID,signer_name:name});
+  if(j.error)alert(j.error);
+  else{alert('已签名\n签名哈希：'+j.content_hash+'\n签名时间：'+j.signed_at);refreshEmr();refreshStatus();}
+};
+$('#revokeBtn').onclick=async()=>{
+  const r=prompt('撤销签名原因（必填，监管追问时要能回答）','');
+  if(!r)return;
+  const j=await post({act:'emr_revoke_sign',case_id:CASE_ID,reason:r});
+  if(j.error)alert(j.error);else{alert('已撤销签名');refreshEmr();refreshStatus();}
+};
+$('#reopenBtn').onclick=async()=>{
+  const r=prompt('解锁修订原因（必填，会记入使用留痕）','');
+  if(!r)return;
+  const j=await post({act:'emr_reopen',case_id:CASE_ID,reason:r});
+  if(j.error)alert(j.error);else{alert('已解锁，可继续修改（改完记得重新归档）');refreshEmr();refreshStatus();}
+};
+$('#verBtn').onclick=async()=>{
+  const j=await (await fetch('api.php?act=emr_versions&case_id='+CASE_ID)).json();
+  const box=$('#emrVerBox');
+  if(j.error){box.innerHTML='<span style="color:#c00">'+esc(j.error)+'</span>';return;}
+  const rows=j.rows||[];
+  if(!rows.length){box.innerHTML='<small>还没有版本记录</small>';return;}
+  box.innerHTML='<div style="font-size:12px;overflow-x:auto"><table style="width:100%;border-collapse:collapse">'
+    +'<thead><tr style="color:#66707a"><th style="text-align:left;padding:3px 6px">版本</th><th style="text-align:left;padding:3px 6px">类型</th>'
+    +'<th style="text-align:left;padding:3px 6px">时间</th><th style="text-align:left;padding:3px 6px">操作人</th>'
+    +'<th style="text-align:left;padding:3px 6px">哈希</th><th style="text-align:left;padding:3px 6px">说明</th></tr></thead><tbody>'
+    +rows.map(v=>'<tr><td style="padding:3px 6px">#'+esc(v.id)+'</td>'
+      +'<td style="padding:3px 6px">'+(v.kind==='commit'?'归档':'草稿')+'</td>'
+      +'<td style="padding:3px 6px">'+esc(v.created_at)+'</td>'
+      +'<td style="padding:3px 6px">'+esc(v.uname||('#'+v.uid))+'</td>'
+      +'<td style="padding:3px 6px;font-family:monospace">'+esc(String(v.content_hash).slice(0,12))+'…</td>'
+      +'<td style="padding:3px 6px">'+esc(v.note||'')+'</td></tr>').join('')
+    +'</tbody></table></div>'
+    +(j.signatures&&j.signatures.length?('<div style="font-size:12px;margin-top:6px"><b>签名记录</b>：'
+      +j.signatures.map(s=>esc(s.signed_at)+' '+esc(s.signer_name)+(s.revoked?'（已撤销）':'（有效）')).join(' · ')+'</div>'):'');
+};
+
 // ---------- 归档状态 ----------
 let emrState={archived:false};
 async function refreshStatus(){
@@ -238,7 +311,7 @@ async function poll(){
     if(j.preset&&j.preset.length){PRESET=j.preset;renderPreset();}
   }catch(e){}
 }
-setInterval(poll,3000);poll();refreshStatus();
+setInterval(poll,3000);poll();refreshStatus();refreshEmr();
 </script>
 </body>
 </html>

@@ -14,6 +14,8 @@ require __DIR__ . '/lib/therapy.php';
 require __DIR__ . '/lib/trace.php';
 require __DIR__ . '/lib/insurance.php';
 require __DIR__ . '/lib/rxcheck.php';
+require __DIR__ . '/lib/emr.php';
+require __DIR__ . '/lib/reg.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1001,14 +1003,18 @@ case 'record': {
     ok(['content_md' => $r]);
 }
 
-/* ---------- 保存编辑病案 ---------- */
+/* ---------- 保存编辑病案 ----------
+ * 走 emr_save_draft：每次保存都进哈希链（修改留痕），归档/签名后拒改。
+ * 原先这里直接覆盖 records，改了什么、谁改的、什么时候改的全都留不下。 */
 case 'record_save': {
     $cid = (int)($_POST['case_id'] ?? 0);
     check_owner($cid);
     $md = $_POST['content_md'] ?? '';
-    $pdo->prepare('INSERT INTO records (case_id, content_md) VALUES (?,?) ON DUPLICATE KEY UPDATE content_md=VALUES(content_md)')
-        ->execute([$cid, $md]);
-    ok(['ver' => time()]);
+    $u = current_user();
+    try {
+        $res = emr_save_draft($pdo, $cid, (string)$md, $u['uid'], $u['username'], (string)($_POST['note'] ?? ''));
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['ver' => time(), 'emr_id' => $res['emr_id'], 'content_hash' => $res['content_hash']]);
 }
 
 /* ---------- 规则引擎校验 ---------- */
@@ -1037,39 +1043,124 @@ case 'validate': {
     ]);
 }
 
-/* ---------- EMR 防篡改归档（追加式，仅 INSERT） ---------- */
+/* ---------- EMR 防篡改归档（追加式，仅 INSERT） ----------
+ * 走 emr_commit：已归档拒重复归档（重复归档会白占一条链），归档即锁定。 */
 case 'commit_emr': {
     $cid = (int)($_POST['case_id'] ?? 0);
     check_owner($cid);
-    $st = $pdo->prepare('SELECT content_md FROM records WHERE case_id=?'); $st->execute([$cid]);
-    $rec = $st->fetch();
-    if (!$rec || trim((string)$rec['content_md']) === '') fail('尚无病历草稿可归档', 404);
-    $content = (string)$rec['content_md'];
-    $prev = $pdo->query('SELECT content_hash FROM emr_records ORDER BY id DESC LIMIT 1')->fetchColumn();
-    $prevHash = $prev ?: EMR_SEED;
-    $hash = hash('sha256', $content . '|' . $prevHash);
-    $uid = (int)($_SESSION['uid'] ?? 1);
-    $pdo->prepare('INSERT INTO emr_records (case_id, uid, content_md, content_hash, prev_hash, created_at) VALUES (?,?,?,?,?,NOW())')
-        ->execute([$cid, $uid, $content, $hash, $prevHash]);
-    // lastInsertId 必须在 INSERT 后立即取（紧随其后的 UPDATE 会重置 last_insert_id）
-    $emr_id = (int)$pdo->lastInsertId();
-    $pdo->prepare('UPDATE records SET archived=1 WHERE case_id=?')->execute([$cid]);
-    ok(['emr_id' => $emr_id, 'content_hash' => $hash, 'prev_hash' => $prevHash]);
+    $u = current_user();
+    try { $res = emr_commit($pdo, $cid, $u['uid'], $u['username'], (string)($_POST['note'] ?? '')); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($res);
 }
 
 /* ---------- EMR 哈希链完整性验证 ---------- */
 case 'verify_emr': {
     $cid = (int)($_GET['case_id'] ?? 0);
     check_owner($cid);
-    $rows = $pdo->query('SELECT id, case_id, content_md, content_hash, prev_hash FROM emr_records ORDER BY id')->fetchAll();
-    $prev = EMR_SEED; $broken = 0;
-    foreach ($rows as $i => $r) {
-        if ($r['prev_hash'] !== $prev || hash('sha256', $r['content_md'] . '|' . $r['prev_hash']) !== $r['content_hash']) {
-            $broken = (int)$r['id']; break;
-        }
-        $prev = $r['content_hash'];
-    }
-    ok(['valid' => $broken === 0, 'broken_at' => $broken, 'total' => count($rows)]);
+    $u = current_user();
+    $r = emr_verify_chain($pdo, $cid);
+    emr_access($pdo, $cid, 'verify', $u['uid'], $u['username'], $r['valid'], $r['valid'] ? '链完整' : ('断在 #' . $r['broken_at']));
+    ok($r);
+}
+
+/* ---------- 病历合规状态（归档/签名/版本数/锁原因） ---------- */
+case 'emr_state': {
+    $cid = (int)($_GET['case_id'] ?? 0);
+    check_owner($cid);
+    $u = current_user();
+    $st = emr_state($pdo, $cid);
+    emr_access($pdo, $cid, 'view', $u['uid'], $u['username']);
+    $st['actions'] = emr_action_map();
+    $st['access'] = emr_recent_access($pdo, $cid);
+    ok($st);
+}
+
+/* ---------- 病历版本列表（修改留痕逐条） ---------- */
+case 'emr_versions': {
+    $cid = (int)($_GET['case_id'] ?? 0);
+    check_owner($cid);
+    ok(['case_id' => $cid, 'rows' => emr_versions($pdo, $cid),
+        'signatures' => emr_signatures($pdo, $cid), 'actions' => emr_action_map()]);
+}
+
+/* ---------- 电子签名 ----------
+ * 校验快照由服务端自己跑一遍规则生成，不取前端传值——前端传的快照可能被改，
+ * 而签名要证明的正是"签名那一刻病历是合规的"。 */
+case 'emr_sign': {
+    require_perm('emr_sign');
+    $cid = (int)($_POST['case_id'] ?? 0);
+    check_owner($cid);
+    $u = current_user();
+    $st = $pdo->prepare('SELECT content_md FROM records WHERE case_id=? LIMIT 1'); $st->execute([$cid]);
+    $md = (string)($st->fetchColumn() ?: '');
+    $parsed = parse_record($md);
+    $chk = validate_record($parsed, !empty($parsed['pregnant']));
+    $snapshot = ['errors' => $chk['errors'], 'warnings' => $chk['warnings'], 'at' => date('Y-m-d H:i:s')];
+    try {
+        $res = emr_sign($pdo, $cid, $u['uid'], $u['username'], (string)($_POST['signer_name'] ?? ''),
+            (string)($_POST['sign_path'] ?? ''), $snapshot);
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($res + ['state' => emr_state($pdo, $cid)]);
+}
+
+case 'emr_revoke_sign': {
+    require_perm('emr_sign');
+    $cid = (int)($_POST['case_id'] ?? 0);
+    check_owner($cid);
+    $u = current_user();
+    try { $res = emr_revoke_sign($pdo, $cid, $u['uid'], $u['username'], (string)($_POST['reason'] ?? '')); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($res + ['state' => emr_state($pdo, $cid)]);
+}
+
+/* ---------- 解锁修订（归档后要改，必须先解锁并写明原因） ---------- */
+case 'emr_reopen': {
+    require_perm('emr_sign');
+    $cid = (int)($_POST['case_id'] ?? 0);
+    check_owner($cid);
+    $u = current_user();
+    try { $res = emr_reopen($pdo, $cid, $u['uid'], $u['username'], (string)($_POST['reason'] ?? '')); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($res + ['state' => emr_state($pdo, $cid)]);
+}
+
+/* ============ 卫健监管上报（诊所化监管平台对接） ============ */
+case 'reg_metrics': {
+    require_perm('reg_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-01')));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    try { $m = reg_metrics($pdo, $from, $to); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['from' => $m['from'], 'to' => $m['to'], 'days' => $m['days'], 'rows' => $m['rows'], 'total' => $m['total'],
+        'metrics' => reg_metric_map(), 'org_code' => reg_org_code(), 'statuses' => reg_status_map()]);
+}
+case 'reg_report': {
+    require_perm('reg_edit');
+    $from = trim((string)($_POST['from'] ?? ''));
+    $to = trim((string)($_POST['to'] ?? ''));
+    $u = current_user();
+    try { $r = reg_report($pdo, $from, $to, $u['uid'], $u['username'], (string)($_POST['note'] ?? '')); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['report' => $r, 'statuses' => reg_status_map()]);
+}
+case 'reg_list': {
+    require_perm('reg_view');
+    ok(['rows' => reg_list($pdo, (int)($_GET['limit'] ?? 60)), 'statuses' => reg_status_map(),
+        'metrics' => reg_metric_map(), 'org_code' => reg_org_code()]);
+}
+case 'reg_recon': {
+    require_perm('reg_view');
+    $id = (int)($_GET['id'] ?? 0);
+    if ($id <= 0) fail('缺批次');
+    try { $recon = reg_reconcile($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok(['recon' => $recon, 'metrics' => reg_metric_map()]);
+}
+case 'reg_stats': {
+    require_perm('reg_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-01')));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['from' => $from, 'to' => $to, 'stats' => reg_stats($pdo, $from, $to), 'statuses' => reg_status_map()]);
 }
 
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
@@ -1084,6 +1175,9 @@ case 'export': {
     $emr->execute([$cid]); $emr = $emr->fetch() ?: [];
     $parsed = parse_record((string)($rec['content_md'] ?? ''));
     $res = validate_record($parsed);
+    /* 打印/导出也是"使用"，必须留痕——病历被谁导出过，监管和患者追问时都要能答 */
+    $u = current_user();
+    emr_access($pdo, $cid, 'export', $u['uid'], $u['username'], true, 'A4 打印版');
     header('Content-Type: text/html; charset=utf-8');
     echo export_html($c, $rec, $emr, $parsed, $res);
     exit;

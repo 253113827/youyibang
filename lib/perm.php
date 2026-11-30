@@ -9,14 +9,15 @@ function perm_matrix(): array {
         'admin'     => ['*'],
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
                         'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view',
-                        'therapy_view', 'trace_view', 'ins_view'],
+                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
                         'followup_view', 'queue_manage', 'decoction_view', 'decoction_edit',
-                        'member_view', 'member_edit', 'therapy_view', 'therapy_edit', 'trace_view', 'trace_edit', 'ins_view', 'ins_edit'],
+                        'member_view', 'member_edit', 'therapy_view', 'therapy_edit', 'trace_view', 'trace_edit', 'ins_view', 'ins_edit',
+                        'reg_view'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data',
-                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view'],
+                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view', 'reg_view'],
         'assistant' => ['patient_edit', 'queue_manage', 'export_data', 'followup_view', 'followup_edit',
-                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view'],
+                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view', 'reg_view'],
     ];
 }
 function perm_labels(): array {
@@ -30,7 +31,9 @@ function perm_labels(): array {
         'member_view' => '会员储值/积分查看', 'member_edit' => '会员开卡/充值/消费/卡项',
         'therapy_view' => '理疗预约/执行单查看', 'therapy_edit' => '理疗预约排期与执行划扣',
         'trace_view' => '药品追溯码查看', 'trace_edit' => '追溯码采集与上报',
-        'ins_view' => '医保对码/结算查看', 'ins_edit' => '医保对码维护与结算上报'];
+        'ins_view' => '医保对码/结算查看', 'ins_edit' => '医保对码维护与结算上报',
+        'emr_sign' => '电子签名与归档解锁',
+        'reg_view' => '卫健监管上报查看', 'reg_edit' => '卫健监管上报提交'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {

@@ -66,8 +66,9 @@ bt, dt = tabs(base), tabs(db)
 need=['appointments','appt_settings','visit_images','visit_recordings','followup_tasks',
       'charge_orders','stock_moves','patient_tags','audit_logs',
       'decoction_orders','decoction_logs','member_cards','member_logs','member_package_orders',
-      'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports','insurance_catalog','insurance_settlements','rx_check_logs']
-for cond,name in [(len(bt)>=53,'基线表数≥53（实际%d）'%len(bt)), (len(dt)>=53,'db.sql 表数≥53（实际%d）'%len(dt))]:
+      'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports','insurance_catalog','insurance_settlements','rx_check_logs',
+      'emr_access_logs','reg_reports','reg_report_logs']
+for cond,name in [(len(bt)>=56,'基线表数≥56（实际%d）'%len(bt)), (len(dt)>=56,'db.sql 表数≥56（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
@@ -95,7 +96,7 @@ HARD=$(grep -l 'href="therapy.php">理疗执行' *.php | wc -l | tr -d ' ')
 if [ "$HARD" = "0" ]; then ok "无页面残留硬编码导航链接"; else bad "$HARD 个页面仍有硬编码导航链接"; fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 8. 线上冒烟 =="
+    echo "== 9. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -103,7 +104,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判

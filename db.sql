@@ -212,14 +212,71 @@ CREATE TABLE IF NOT EXISTS `drug_dict` (
 CREATE TABLE IF NOT EXISTS `emr_records` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `case_id` int(11) NOT NULL,
+  `visit_id` int(11) NOT NULL DEFAULT '0' COMMENT '关联就诊（便于按监管口径统计）',
   `uid` int(11) NOT NULL,
+  `uname` varchar(50) NOT NULL DEFAULT '' COMMENT '操作人账号快照',
   `content_md` longtext NOT NULL,
   `content_hash` char(64) NOT NULL COMMENT 'SHA256(content_md|prev_hash)',
   `prev_hash` char(64) NOT NULL COMMENT '上一条 hash，首条为 EMR_SEED 种子',
+  `kind` enum('draft','commit') NOT NULL DEFAULT 'commit' COMMENT 'draft=草稿修改留痕，commit=归档',
+  `note` varchar(255) NOT NULL DEFAULT '' COMMENT '本次版本说明',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  KEY `case_id` (`case_id`,`id`)
+  KEY `case_id` (`case_id`,`id`),
+  KEY `idx_kind` (`kind`)
 ) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4;
+-- ---------- emr_access_logs ----------
+CREATE TABLE IF NOT EXISTS `emr_access_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL DEFAULT '0',
+  `action` varchar(24) NOT NULL COMMENT 'view/print/export/verify/save/commit/sign/revoke/reopen/reject',
+  `ok` tinyint(1) NOT NULL DEFAULT '1' COMMENT '0=动作被拒',
+  `msg` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `ip` varchar(45) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_case` (`case_id`,`id`),
+  KEY `idx_time` (`created_at`),
+  KEY `idx_action` (`action`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='病历使用留痕（查看/修改/签名/归档/修订）';
+
+-- ---------- reg_reports ----------
+CREATE TABLE IF NOT EXISTS `reg_reports` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `batch_no` varchar(32) NOT NULL,
+  `from_date` date NOT NULL,
+  `to_date` date NOT NULL,
+  `days` int(11) NOT NULL DEFAULT '0',
+  `metrics_json` mediumtext NOT NULL COMMENT '上报指标快照',
+  `total_json` mediumtext COMMENT '区间合计快照',
+  `status` enum('pending','reported','failed') NOT NULL DEFAULT 'pending',
+  `receipt_no` varchar(40) NOT NULL DEFAULT '' COMMENT '平台回执号',
+  `report_msg` varchar(255) NOT NULL DEFAULT '',
+  `reported_at` datetime DEFAULT NULL,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_batch_no` (`batch_no`),
+  UNIQUE KEY `uk_range` (`from_date`,`to_date`),
+  KEY `idx_status` (`status`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='卫健监管上报批次';
+
+-- ---------- reg_report_logs ----------
+CREATE TABLE IF NOT EXISTS `reg_report_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `report_id` int(11) NOT NULL DEFAULT '0',
+  `ok` tinyint(1) NOT NULL DEFAULT '0',
+  `msg` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_report` (`report_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='卫健监管上报留痕';
+
 
 -- ---------- followup_logs ----------
 CREATE TABLE IF NOT EXISTS `followup_logs` (
@@ -481,7 +538,7 @@ CREATE TABLE IF NOT EXISTS `patients` (
 CREATE TABLE IF NOT EXISTS `prescriptions` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `visit_id` int(11) NOT NULL,
-  `type` enum('western','chinese','infusion') NOT NULL DEFAULT 'western',
+  `type` enum('western','chinese','infusion','external') NOT NULL DEFAULT 'western',
   `items` json DEFAULT NULL,
   `doses` int(11) DEFAULT NULL,
   `total` decimal(10,2) NOT NULL DEFAULT '0.00',
