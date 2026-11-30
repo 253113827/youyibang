@@ -21,6 +21,7 @@ $navItems = [
     ['trace.php',     '追溯码',   'trace_view'],
     ['insurance.php', '医保合规', 'ins_view'],
     ['followup.php',  '客户维护', 'followup_view'],
+    ['mkt.php',       '营销触达', 'mkt_view'],
     ['dispense.php',  '药房',     'dispense'],
     ['decoction.php', '代煎快递', 'decoction_view'],
     ['stock.php',     '库存',     ['stock_edit', 'drug_master']],

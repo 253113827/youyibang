@@ -78,7 +78,7 @@ async function doQuery() {
     const r = await fetch('api.php?act=patient_self_query', { method: 'POST', body: fd });
     const j = await r.json();
     if (!j.ok) { err.textContent = j.error || '查询失败'; err.style.display = 'block'; return; }
-    render(j.patient, j.visits || []);
+    render(j.patient, j.visits || [], j.messages || []);
   } catch (e) {
     err.textContent = '网络异常，请稍后重试'; err.style.display = 'block';
   } finally {
@@ -87,14 +87,25 @@ async function doQuery() {
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const rxType = t => ({western:'西药处方', chinese:'中药处方', infusion:'输液处方'}[t] || t);
-function render(name, visits) {
+function render(name, visits, messages) {
   document.getElementById('formCard').style.display = 'none';
   const box = document.getElementById('results');
   if (!visits.length) {
     box.innerHTML = '<div class="card"><h2>📭 暂无记录</h2><p style="font-size:13px;color:#99a1ad">' + esc(name) + '，您最近 7 日内没有就诊记录。如有疑问请联系诊所。</p><button onclick="location.reload()">返回重新查询</button></div>';
     return;
   }
-  let html = '<div class="card"><h2>📋 ' + esc(name) + ' 的就诊记录（近 7 日 ' + visits.length + ' 次）</h2></div>';
+  let html = '';
+  /* 站内信（营销触达 inbox 渠道）：按时间倒序，标明已读状态 */
+  if (messages && messages.length) {
+    html += '<div class="card"><h2>💌 诊所消息（' + messages.length + ' 条）</h2>';
+    for (const m of messages) {
+      html += '<div style="border-top:1px solid #f0f0f0;padding:9px 0;font-size:14px;line-height:1.7">'
+        + '<div style="font-size:11px;color:#99a1ad;margin-bottom:3px">' + esc(m.campaign) + ' · ' + esc(m.sent_at) + (m.read ? ' · 已读' : '') + '</div>'
+        + esc(m.content) + '</div>';
+    }
+    html += '</div>';
+  }
+  html += '<div class="card"><h2>📋 ' + esc(name) + ' 的就诊记录（近 7 日 ' + visits.length + ' 次）</h2></div>';
   for (const v of visits) {
     const ins = v.inspection || {};
     const insLine = [ins.face ? '面色' + ins.face : '', ins.tongue_body ? '舌质' + ins.tongue_body : '', ins.tongue_coat ? '舌苔' + ins.tongue_coat : ''].filter(Boolean).join('，');
@@ -123,6 +134,17 @@ function render(name, visits) {
   box.innerHTML = html;
   window.scrollTo(0, 0);
 }
+/* 深链直查：带 ?name=&phone=&id_card= 打开就直接出结果（医生把链接发给患者、或从短信里点进来）。
+ * 三要素不全会退回表单，不报错——患者自己补填即可。 */
+(function initFromUrl(){
+  const q = new URLSearchParams(location.search);
+  const n = q.get('name'), p = q.get('phone'), i = q.get('id_card');
+  if (!n || !p || !i) return;
+  document.getElementById('q_name').value = n;
+  document.getElementById('q_phone').value = p;
+  document.getElementById('q_idc').value = i;
+  doQuery();
+})();
 </script>
 </body>
 </html>

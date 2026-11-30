@@ -23,6 +23,7 @@ require __DIR__ . '/lib/report.php'; /* 经营口径单一实现：业绩报表/
 require __DIR__ . '/lib/dailyreport.php';
 require __DIR__ . '/lib/tongue.php';
 require __DIR__ . '/lib/lab.php';
+require __DIR__ . '/lib/mkt.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1413,6 +1414,102 @@ case 'lab_adopt': {
     ok($r);
 }
 
+/* ---------- 营销触达（人群筛选 → 批量触达 → 到店归因） ---------- */
+case 'mkt_stats': {
+    require_perm('mkt_view');
+    ok(['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100), 'rules' => mkt_rules($pdo),
+        'channels' => mkt_channels(), 'org' => mkt_org_name()]);
+}
+/* 人群预览：给条件，回人数 + 前几条渲染效果（发之前先看看会发给谁、长什么样） */
+case 'mkt_preview': {
+    require_perm('mkt_view');
+    $aud = json_decode((string)($_POST['audience'] ?? ($_GET['audience'] ?? '')), true);
+    if (!is_array($aud)) $aud = [];
+    $tpl = trim((string)($_POST['template'] ?? ($_GET['template'] ?? '')));
+    $cnt = mkt_audience_count($pdo, $aud);
+    $rows = $cnt > 0 ? mkt_audience_rows($pdo, $aud, 5) : [];
+    $sample = [];
+    foreach ($rows as $r) {
+        $sample[] = ['name' => $r['name'], 'phone' => $r['phone'], 'cnt' => (int)$r['cnt'],
+            'fee' => (float)$r['fee'], 'gap' => $r['last_at'] ? (int)floor((strtotime(date('Y-m-d')) - strtotime(substr((string)$r['last_at'], 0, 10))) / 86400) : null,
+            'content' => $tpl !== '' ? mkt_render($tpl, $r) : ''];
+    }
+    ok(['count' => $cnt, 'sample' => $sample]);
+}
+case 'mkt_save': {
+    require_perm('mkt_edit');
+    $u = current_user();
+    $d = $_POST;
+    if (isset($d['audience']) && !is_array($d['audience'])) $d['audience'] = json_decode((string)$d['audience'], true) ?: [];
+    try { $r = mkt_campaign_save($pdo, $d, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+case 'mkt_run': {
+    require_perm('mkt_edit');
+    $u = current_user();
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺活动 id');
+    try { $r = mkt_run($pdo, $id, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+case 'mkt_get': {
+    require_perm('mkt_view');
+    $id = (int)($_GET['id'] ?? 0);
+    try { $r = mkt_get($pdo, $id, (int)($_GET['limit'] ?? 300)); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok($r);
+}
+case 'mkt_cancel': {
+    require_perm('mkt_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺活动 id');
+    try { $r = mkt_cancel($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok($r + ['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+case 'mkt_push': {
+    require_perm('mkt_edit');
+    $u = current_user();
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺活动 id');
+    try { $r = mkt_push_batch($pdo, $id, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+case 'mkt_attr': {
+    require_perm('mkt_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺活动 id');
+    try { $r = mkt_attr($pdo, $id, (int)($_POST['window'] ?? 30)); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+case 'mkt_rule_save': {
+    require_perm('mkt_edit');
+    try { $r = mkt_rule_save($pdo, $_POST); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
+}
+case 'mkt_auto': {
+    require_perm('mkt_edit');
+    $u = current_user();
+    ok(['result' => mkt_auto_scan($pdo, $u['uid'], $u['username']), 'stats' => mkt_stats($pdo), 'campaigns' => mkt_campaigns($pdo, 100)]);
+}
+/* 导出待发队列 CSV：短信/微信交给服务商（导出即视为交付，目标标记已发并写明由服务商发送） */
+case 'mkt_export': {
+    require_perm('mkt_view');
+    $id = (int)($_GET['id'] ?? 0);
+    if ($id <= 0) fail('缺活动 id');
+    $st = $pdo->prepare('SELECT * FROM mkt_campaigns WHERE id=?');
+    $st->execute([$id]);
+    $c = $st->fetch();
+    if (!$c) fail('活动不存在', 404);
+    $rows = mkt_export_rows($pdo, $id, true);
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="mkt_' . $id . '_' . date('Ymd_His') . '.csv"');
+    echo "\xEF\xBB\xBF"; /* BOM：Excel 直接双击打开不乱码 */
+    $out = fopen('php://output', 'w');
+    fputcsv($out, ['手机号', '姓名', '正文', '渠道', '活动']);
+    foreach ($rows as $r) fputcsv($out, [$r['phone'], $r['name'], $r['content'], mkt_channel_cn((string)$c['channel']), $c['name']]);
+    fclose($out);
+    exit;
+}
+
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
 case 'export': {
     $cid = (int)($_GET['case_id'] ?? 0);
@@ -1707,7 +1804,17 @@ case 'patient_self_query': {
             'prescriptions' => $rxs,
         ];
     }
-    ok(['patient' => $name, 'visits' => $out]);
+    /* 站内信：三要素验证通过才读得到（营销触达的 inbox 渠道落在这里）。
+     * 读到即记已读——患者能看到"什么时候发的、读没读过"，诊所也能确认消息确实送达。 */
+    $msgs = [];
+    foreach ($pids as $pid) {
+        foreach (mkt_inbox($pdo, (int)$pid, 20) as $m) {
+            $msgs[] = ['campaign' => $m['campaign'], 'content' => $m['content'], 'sent_at' => substr((string)$m['sent_at'], 0, 16),
+                'read' => $m['read_at'] !== null];
+            if ($m['read_at'] === null) $pdo->prepare('UPDATE mkt_targets SET read_at=NOW() WHERE id=?')->execute([(int)$m['id']]);
+        }
+    }
+    ok(['patient' => $name, 'visits' => $out, 'messages' => $msgs]);
 }
 
 /* ===== 药材价格源（如：福俭堂国医馆） ===== */

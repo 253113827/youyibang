@@ -20,6 +20,7 @@ function webhook_events(): array {
         'stock.changed' => '库存变动',
         'emr.committed' => '病历归档',
         'report.daily' => '经营日报（定时推送）',
+        'mkt.batch' => '营销触达批次（整批推给短信/微信网关）',
     ];
 }
 

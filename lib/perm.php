@@ -9,15 +9,15 @@ function perm_matrix(): array {
         'admin'     => ['*'],
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
                         'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view',
-                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit', 'kb_view', 'clinic_view', 'daily_view', 'daily_push', 'tongue_view', 'tongue_edit', 'lab_view', 'lab_edit'],
+                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit', 'kb_view', 'clinic_view', 'daily_view', 'daily_push', 'tongue_view', 'tongue_edit', 'lab_view', 'lab_edit', 'mkt_view', 'mkt_edit'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
                         'followup_view', 'queue_manage', 'decoction_view', 'decoction_edit',
                         'member_view', 'member_edit', 'therapy_view', 'therapy_edit', 'trace_view', 'trace_edit', 'ins_view', 'ins_edit',
-                        'reg_view', 'kb_view', 'clinic_view', 'daily_view', 'tongue_view', 'lab_view'],
+                        'reg_view', 'kb_view', 'clinic_view', 'daily_view', 'tongue_view', 'lab_view', 'mkt_view', 'mkt_edit'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data',
-                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view', 'reg_view', 'kb_view', 'kb_edit', 'clinic_view'],
+                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view', 'reg_view', 'kb_view', 'kb_edit', 'clinic_view', 'mkt_view'],
         'assistant' => ['patient_edit', 'queue_manage', 'export_data', 'followup_view', 'followup_edit',
-                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view', 'reg_view', 'kb_view', 'clinic_view'],
+                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view', 'reg_view', 'kb_view', 'clinic_view', 'mkt_view', 'mkt_edit'],
     ];
 }
 function perm_labels(): array {
@@ -39,7 +39,8 @@ function perm_labels(): array {
         'webhook_view' => '事件回调与开放 API 查看', 'webhook_edit' => '回调订阅/密钥/重试维护',
         'daily_view' => '经营日报查看', 'daily_push' => '经营日报生成与推送配置',
         'tongue_view' => 'AI 舌诊查看', 'tongue_edit' => '舌诊识别/保存/写入病历',
-        'lab_view' => '检验结果查看', 'lab_edit' => '检验结果录入与写入病历'];
+        'lab_view' => '检验结果查看', 'lab_edit' => '检验结果录入与写入病历',
+        'mkt_view' => '营销触达查看（人群/活动/效果）', 'mkt_edit' => '营销活动创建/执行/导出推送'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {
