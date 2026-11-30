@@ -1576,3 +1576,94 @@ ABC 有「连锁门店/多机构」一档：总部看各店数据、各店接诊
 - 一个人只能属于一家店（跨店兼职按主店算），没有「一人多店」授权表。
 - 门店级配置（挂号费、药品价格、模板）尚未按门店分开，仍是全站一套。
 - 医保/监管的机构代码已按门店存字段，但上报适配点仍用全局常量 `REG_ORG_CODE`，未按当前门店取。
+
+## 业务事件回调与开放 API（2026-12-01）
+
+ABC 有「业务事件回调（webhook）」和「第三方接口/密钥」两档能力，本项目原先只有网页会话接口 `api.php`：
+外部系统（HIS、ERP、短信、对账平台）想拿数据只能靠人工导出，业务发生了也推不出去。
+本项补齐两件事：**业务结果主动推给第三方**（`lib/webhook.php` + `webhook.php`）、**第三方用密钥只读拉数据**（`openapi.php`）。
+
+### 数据口径
+- 订阅表 `webhook_subs`：事件名、回调地址、签名密钥、启停、备注、操作人。
+- 投递表 `webhook_deliveries`：事件、完整载荷、状态（pending/retry/ok/failed）、HTTP 码、响应片段、尝试次数、下次重试时间。
+  留痕不删是硬要求——"到底推没推出去、对方回了什么"必须可查，否则出问题只能靠猜。
+- 密钥表 `api_keys`：只存 `prefix`（明文可见，用于定位是哪把钥匙）与 `sha256(secret)`。
+  **明文不落库**：创建时返回一次，之后只能看到前缀；丢了只能吊销重建。
+- 事件载荷按业务事实给最小必要字段（患者姓名/性别/年龄/手机/建档号、就诊号/医生/费用构成、收费单号/金额/支付方式），
+  不带身份证等敏感项——第三方要再加字段就开新路由，不做"一把塞满"。
+
+### 规则
+- 签名：`X-YYB-Signature: sha256=<HMAC-SHA256(secret, 原始body)>`，第三方按同一算法验签即可确认来源与完整性。
+- 投递超时 5 秒；失败按指数退避重试（60·2^(n-1) 秒），累计 5 次后置 `failed` 不再重试，避免对挂掉的接收端无限打。
+- 订阅删除连带删投递留痕：口径统一，不留"订阅没了但投递记录还挂着一个不存在的地址"。
+- 孤儿投递（订阅已删但队列里还有）就地置 `failed` 并写明原因，不让一条脏数据炸掉整轮投递。
+- 事件名必须是字典值（`*` 表示全部）；回调地址必须是 http/https；密钥范围必须是字典值，至少给一个。
+
+### 事件清单（`webhook_events()`）
+| 事件 | 触发点 | 载荷要点 |
+|---|---|---|
+| `patient.created` | 建档成功提交后 | 患者 id/姓名/性别/年龄/手机/建档号/门店 |
+| `visit.finished` | 就诊完成（`finish_visit`） | 就诊 id/患者/医生/费用构成/完成时间 |
+| `charge.paid` | 收费成功（`charge_pay`） | 收费单号/就诊/患者/金额/支付方式 |
+| `charge.refunded` | 退费（`charge_refund`） | 收费单号/退款金额/原因 |
+
+事件挂载全部走 `try { webhook_emit(...) } catch (Throwable $e) {}` 旁路：**推不出去不能影响业务本身**，
+第三方接收端挂了也不能让收费/接诊失败。
+
+### 接口（`api.php`）
+| act | 方法 | 说明 | 权限 |
+|---|---|---|---|
+| `webhook_stats` | GET | 订阅/投递/密钥汇总 + 列表 | `webhook_view` |
+| `webhook_sub_save` | POST | 新增/编辑订阅（`event`/`url`/`active`/`note`） | `webhook_edit` |
+| `webhook_sub_delete` | POST | 删订阅（连带删投递留痕） | `webhook_edit` |
+| `webhook_deliver` | POST | 立即重投某条投递（`id`） | `webhook_edit` |
+| `webhook_drain` | POST | 跑一轮待投递队列（重试到期项） | `webhook_edit` |
+| `webhook_key_create` | POST | 新建密钥（`name`/`scopes`），返回明文一次 | `webhook_edit` |
+| `webhook_key_revoke` | POST | 吊销密钥（`id`） | `webhook_edit` |
+
+### 开放 API 路由（`openapi.php`，只读）
+密钥取 `Authorization: Bearer yyb_<prefix>_<secret>` 或 `X-Api-Key`；路由按 `scopes` 判权，没这个范围一律 403。
+
+| 路由 | 范围 | 说明 |
+|---|---|---|
+| `patients.list` | patients | 患者列表（`kw` 模糊于姓名/手机/建档号，`limit`≤200） |
+| `patients.get` | patients | 单个患者（`id`） |
+| `visits.list` | visits | 按就诊日期区间（`from`/`to`，默认本月至今） |
+| `visits.get` | visits | 单个就诊 + 处方（`id`） |
+| `drugs.list` | drugs | 药品字典（`kw` 模糊于药名/规格/厂家） |
+| `stock.list` | stock | 库存与缺货/低库存状态 |
+| `charges.list` | charges | 收费单区间查询 |
+| `stats.daily` | stats | 单日就诊人次/收入/新增患者（与监管、业绩同口径） |
+
+调用示例：
+
+```
+curl -H "Authorization: Bearer yyb_k820d20_<secret>" \
+     "https://youyibang.com/openapi.php?r=patients.list&limit=20"
+```
+
+### 部署注意（踩过的坑）
+`openapi.php` 的 401/404 是 **JSON 错误体**，不能被 nginx 的 `error_page 404 /404.html` 顶掉。
+站点配置里必须给它单独一段 `location ~ ^/openapi\.php$ { fastcgi_intercept_errors off; ... }`（与 `api.php` 同样处理），
+否则客户端拿到的是 HTML 404 页面，解析 JSON 直接崩。
+
+### 验收对应（线上实测）
+- 订阅：创建 `patient.created → https://youyibang.com/login.php`（密钥自动生成）200；
+  非法事件名 → 400「事件不识别：foo.bar」；非法地址 → 400；改地址后立即生效。
+- 触发：建档事件真实触发 2 条投递并留痕；失败端（404/401）记录 HTTP 码与响应片段、写入退避时间；
+  地址改为公开页后投递成功 `http 200`、状态 `ok`。
+- 队列：`webhook_drain` 遇到订阅已删的孤儿投递不再抛异常（就地置 `failed` 并写「订阅已删除，无法投递」），
+  一轮结果 `ok=0 bad=2 fail_cnt=2 pend=0`。
+- 密钥：创建返回明文一次（`yyb_k820d20_662e…`，范围 patients,visits,stats）；吊销后立即 401「密钥不存在或已吊销」；
+  `call_cnt`/`last_used_at` 随调用累加（实测 14 次）。
+- 开放 API：`patients.list`/`visits.list`/`stats.daily` 200；`drugs.list` 无范围 → 403「没有「drugs」范围的访问权」；
+  全范围密钥下 `drugs.list`（kw=片 命中 3 条）/`stock.list`/`charges.list` 200；
+  无密钥 → 401「缺少密钥」；格式错 → 401「密钥格式不正确」；不识别路由 → 404；资源不存在 → 404 JSON。
+- 界面：订阅表/投递留痕/密钥表三块，密钥明文只在创建弹层显示一次；操作按钮不折行（「吊销」曾竖排成两行，已修）。
+
+### 已知边界
+- 只做只读开放 API。写操作仍走网页/`api.php`，避免外部系统把库改乱——不做"看着能写其实半套"的东西。
+- 投递是同步直连，没有消息队列：接收端慢会拖住当次请求（已限 5 秒超时）。量大时再加异步队列。
+- 事件只有 4 个（建档/就诊完成/收费/退费），预约变更、库存变动、会员变动尚未出事件。
+- 开放 API 不按门店切（全店口径），连锁场景下第三方拿到的是全部门店数据；要按店筛需另加 `clinic_id` 参数。
+- 密钥没有过期时间，也没有 IP 白名单；吊销是唯一收回手段。

@@ -18,6 +18,7 @@ require __DIR__ . '/lib/emr.php';
 require __DIR__ . '/lib/reg.php';
 require __DIR__ . '/lib/kb.php';
 require __DIR__ . '/lib/chain.php';
+require __DIR__ . '/lib/webhook.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1265,6 +1266,52 @@ case 'clinic_assign': {
     ok($r + ['users' => chain_users($pdo)]);
 }
 
+/* ---------- 业务事件回调与开放 API ----------
+ * 回调是旁路：投递异常不影响业务（emit 内部已 try/catch）；密钥只存哈希，明文只在创建时返回一次。 */
+case 'webhook_stats': {
+    require_perm('webhook_view');
+    ok(['stats' => wh_stats($pdo), 'subs' => wh_sub_list($pdo), 'keys' => api_key_list($pdo),
+        'logs' => wh_logs($pdo, 100), 'events' => webhook_events()]);
+}
+case 'webhook_sub_save': {
+    require_perm('webhook_edit');
+    $u = current_user();
+    try { $r = wh_sub_save($pdo, $_POST, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['row' => $r, 'subs' => wh_sub_list($pdo)]);
+}
+case 'webhook_sub_delete': {
+    require_perm('webhook_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺订阅 id');
+    wh_sub_delete($pdo, $id);
+    ok(['subs' => wh_sub_list($pdo)]);
+}
+case 'webhook_deliver': {
+    require_perm('webhook_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    try { $r = wh_deliver($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok($r + ['stats' => wh_stats($pdo)]);
+}
+case 'webhook_drain': {
+    require_perm('webhook_edit');
+    ok(wh_drain($pdo, (int)($_POST['limit'] ?? 20)) + ['stats' => wh_stats($pdo)]);
+}
+case 'webhook_key_create': {
+    require_perm('webhook_edit');
+    $u = current_user();
+    $scopes = array_filter(array_map('trim', explode(',', (string)($_POST['scopes'] ?? ''))));
+    try { $k = api_key_create($pdo, (string)($_POST['name'] ?? ''), $scopes, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['key' => $k, 'keys' => api_key_list($pdo)]);
+}
+case 'webhook_key_revoke': {
+    require_perm('webhook_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    api_key_revoke($pdo, $id);
+    ok(['keys' => api_key_list($pdo)]);
+}
+
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
 case 'export': {
     $cid = (int)($_GET['case_id'] ?? 0);
@@ -1446,6 +1493,8 @@ case 'create_patient': {
         ->execute([$pid, $uid, 'waiting', $regFee, $cid]);
     $vid = (int)$pdo->lastInsertId();
     $pdo->commit();
+    /* 旁路事件：第三方（短信/CRM）靠这条建档通知做欢迎与随访 */
+    try { webhook_emit($pdo, 'patient.created', ['patient_id' => $pid, 'visit_id' => $vid, 'name' => $name, 'clinic_id' => $cid]); } catch (Throwable $e) {}
     ok(['patient_id' => $pid, 'visit_id' => $vid, 'archive_no' => $arc]);
 }
 
@@ -4272,6 +4321,11 @@ case 'finish_visit': {
         SET a.status='done', a.finished_at=NOW()
         WHERE a.phone = p.phone AND a.visit_date = CURDATE() AND a.status IN ('pending','called','in_visit')")
         ->execute([$vid]);
+    try {
+        $vi = $pdo->prepare('SELECT patient_id, clinic_id, total_fee FROM visits WHERE id=?'); $vi->execute([$vid]); $v = $vi->fetch() ?: [];
+        webhook_emit($pdo, 'visit.finished', ['visit_id' => $vid, 'patient_id' => (int)($v['patient_id'] ?? 0),
+            'clinic_id' => (int)($v['clinic_id'] ?? 0), 'total_fee' => (float)($v['total_fee'] ?? 0)]);
+    } catch (Throwable $e) {}
     ok(['visit_id' => $vid, 'status' => 'done']);
 }
 
@@ -4352,6 +4406,8 @@ case 'charge_pay': {
     $pdo->commit();
     audit_write('charge_pay', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
         'summary' => '收款 ' . $o['order_no'] . ' 应收 ¥' . $total . ' 实收 ¥' . $paidIn . '（' . ($allowed[$method] ?? $method) . '）']);
+    try { webhook_emit($pdo, 'charge.paid', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
+        'patient_id' => (int)$o['patient_id'], 'total' => $total, 'paid' => $paidIn, 'pay_method' => $method]); } catch (Throwable $e) {}
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'total' => $total, 'paid' => $paidIn,
         'change' => $change, 'pay_method' => $method, 'pay_method_cn' => $allowed[$method], 'paid_at' => date('Y-m-d H:i:s')]);
 }
@@ -4377,6 +4433,8 @@ case 'charge_refund': {
     $pdo->commit();
     audit_write('charge_refund', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
         'summary' => '整单退费 ' . $o['order_no'] . ' ¥' . round((float)$o['total'], 2) . ($reason !== '' ? '，原因：' . $reason : '')]);
+    try { webhook_emit($pdo, 'charge.refunded', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
+        'amount' => round((float)$o['total'], 2), 'reason' => $reason]); } catch (Throwable $e) {}
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'refund_amount' => round((float)$o['total'], 2), 'reason' => $reason]);
 }
 

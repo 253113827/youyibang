@@ -35,7 +35,8 @@ function perm_labels(): array {
         'emr_sign' => '电子签名与归档解锁',
         'reg_view' => '卫健监管上报查看', 'reg_edit' => '卫健监管上报提交',
         'kb_view' => '药品说明书查看', 'kb_edit' => '药品说明书维护与导入',
-        'clinic_view' => '连锁门店查看与切换', 'clinic_edit' => '门店档案与人员归属维护'];
+        'clinic_view' => '连锁门店查看与切换', 'clinic_edit' => '门店档案与人员归属维护',
+        'webhook_view' => '事件回调与开放 API 查看', 'webhook_edit' => '回调订阅/密钥/重试维护'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {
