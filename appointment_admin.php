@@ -89,7 +89,8 @@ body { background:#f5f6f7; }
 <script>
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const stCn = { pending: '待诊', called: '已叫号', in_visit: '就诊中', done: '已完成', noshow: '过号', cancelled: '已取消' };
 const stCls = { pending: 'pending', called: 'called', in_visit: 'in_visit', done: 'done', noshow: 'noshow', cancelled: 'cancelled' };
 async function _initDoctors() {
@@ -130,7 +131,7 @@ async function load() {
       ${a.status === 'pending' ? `<button class="b-call" onclick="act('appt_call', ${a.id})">📢 叫号</button>` : ''}
       ${a.status === 'called' ? `<button class="b-vis" onclick="act('appt_set_status&x=1', ${a.id}, 'in_visit')">🩺 开始就诊</button>` : ''}
       ${a.status === 'in_visit' ? `<button class="b-done" onclick="act('appt_set_status&x=1', ${a.id}, 'done')">✅ 完成</button>` : ''}
-      ${['pending', 'called', 'in_visit', 'done'].includes(a.status) ? `<button class="b-ns" style="background:#e3f2fd;color:#1565c0" onclick="openRebook(${a.id}, '${esc(a.name)}', '${esc(a.phone)}', '${esc(a.id_card || '')}')">📅 复诊</button>` : ''}
+      ${['pending', 'called', 'in_visit', 'done'].includes(a.status) ? `<button class="b-ns" style="background:#e3f2fd;color:#1565c0" onclick="openRebook(${a.id}, '${jsq(a.name)}', '${jsq(a.phone)}', '${jsq(a.id_card || '')}')">📅 复诊</button>` : ''}
       ${['pending', 'called'].includes(a.status) ? `<button class="b-ns" onclick="if(confirm('标记为过号？'))act('appt_set_status&x=1', ${a.id}, 'noshow')">过号</button>
       <button class="b-ns" onclick="if(confirm('确定取消该预约？'))act('appt_set_status&x=1', ${a.id}, 'cancelled')">取消</button>` : ''}
     </td></tr>`).join('') || '<tr><td colspan="10" style="color:#99a1ad">该日期暂无预约</td></tr>';

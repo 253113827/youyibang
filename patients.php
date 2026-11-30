@@ -120,7 +120,8 @@ body { background:#f5f6f7; }
 <script>
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 async function load() {
   const qs = 'patient_list&q=' + encodeURIComponent($('q').value)
     + ($('showDel').checked ? '&show_deleted=1' : '')
@@ -152,7 +153,7 @@ async function load() {
       <a href="javascript:void(0)" onclick="openEdit(${p.id})">✏️ 编辑</a> ·
       ${p.is_deleted
         ? `<a href="javascript:void(0)" style="color:#00b578" onclick="restore(${p.id})">♻️ 恢复</a>`
-        : `<a href="javascript:void(0)" style="color:#e5484d" onclick="del(${p.id}, '${esc(p.name)}')">🗑 删除</a>`}
+        : `<a href="javascript:void(0)" style="color:#e5484d" onclick="del(${p.id}, '${jsq(p.name)}')">🗑 删除</a>`}
     </td></tr>`).join('') || '<tr><td colspan="9" style="color:#99a1ad">无匹配患者</td></tr>';
 }
 async function openEdit(id) {

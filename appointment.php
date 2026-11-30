@@ -125,7 +125,7 @@ a.home { color:var(--primary); font-size:12px; text-decoration:none; }
 <script>
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function switchPane(p) {
   document.querySelectorAll('.pane').forEach(x => x.classList.remove('show'));
   $('pane-' + p).classList.add('show');
@@ -335,7 +335,8 @@ async function poll() {
       if (cur) {
         box.style.display = 'flex';
         $('ncNo').textContent = cur.queue_no + ' 号';
-        $('ncMeta').innerHTML = esc(cur.time_period) + '<br>' + (cur.status === 'in_visit' ? '就诊中' : '已叫号') + ' · ' + esc(cur.name ? cur.name[0] + '**' : '');
+        /* 姓名由后端统一脱敏（appt_now 属公开接口），前端不再二次打码 */
+        $('ncMeta').innerHTML = esc(cur.time_period) + '<br>' + (cur.status === 'in_visit' ? '就诊中' : '已叫号') + ' · ' + esc(cur.name || '');
       } else box.style.display = 'none';
     }
     /* 我的预约被叫号 → 响铃 */

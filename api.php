@@ -1479,14 +1479,21 @@ case 'appt_mine': {
     $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name=? AND phone=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
     $st->execute([$name, $phone]);
     $rows = $st->fetchAll();
-    foreach ($rows as &$r) $r['name_masked'] = mb_substr($name, 0, 1) . str_repeat('*', max(1, mb_strlen($name) - 1));
+    /* 脱敏统一走 queue_mask_name，不再另写一套（原实现用 *，与叫号台 ● 口径不一） */
+    foreach ($rows as &$r) $r['name_masked'] = queue_mask_name($name);
     unset($r);
     ok(['appointments' => $rows]);
 }
 case 'appt_now': {
-    /* 当前叫号大屏：今天最新被叫/就诊中的号 */
+    /* 当前叫号大屏：今天最新被叫/就诊中的号。
+       本动作在公开白名单内（候诊大屏、患者端都能匿名调），因此姓名一律脱敏，
+       与 appt_queue_board 保持同一口径；登录态额外给 name_full，供叫号台看全名。 */
     $st = $pdo->query("SELECT queue_no, time_period, status, name FROM appointments WHERE visit_date=CURDATE() AND status IN ('called','in_visit') ORDER BY FIELD(status,'called','in_visit'), called_at DESC LIMIT 1");
     $cur = $st->fetch();
+    if ($cur) {
+        $cur['name_full'] = !empty($_SESSION['login']) ? (string)$cur['name'] : '';
+        $cur['name'] = queue_mask_name((string)$cur['name']);
+    }
     $st2 = $pdo->query("SELECT
         SUM(time_period='上午' AND status='pending') AS am_wait,
         SUM(time_period='下午' AND status='pending') AS pm_wait,
@@ -4950,6 +4957,9 @@ case 'asr_chunk': {
         }
         $err = $cerr ?: "HTTP {$http} {$body}";
     }
+    /* 纯失败：上游一条分片都没转出来，前端拿不到任何文本。给 502 让网关/监控能识别，
+       body 结构保持不变（前端按 ok 字段判断，不看状态码），所以不影响现有调用方。 */
+    http_response_code(502);
     echo json_encode(['ok' => false, 'error' => 'ASR 上游不可用：' . mb_substr($err, 0, 120)], JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -4991,12 +5001,15 @@ P;
     $r = llm_chat([['role' => 'user', 'content' => $prompt]], 120);
     if ($r === null) {
         /* 上游离线：兜底返回原始转写，前端插入现病史末尾 */
+        /* 软失败（降级）：业务已完成——原始转写已插入，只是 AI 整理没成。
+           刻意保持 200：前端按 body 的 ok/raw 判断并兜底插入，若给非 200 会进 catch 丢掉已有成果。 */
         echo json_encode(['ok' => false, 'note' => 'AI 整理暂不可用（上游模型离线）。已插入原始转写，恢复后可重新整理', 'raw' => $transcript], JSON_UNESCAPED_UNICODE);
         exit;
     }
     $s = strpos($r, '{'); $e = strrpos($r, '}');
     $j = ($s !== false && $e !== false) ? json_decode(substr($r, $s, $e - $s + 1), true) : null;
     if (!is_array($j) || !isset($j['chief_complaint'])) {
+        /* 同上：软失败保持 200，理由一致 */
         echo json_encode(['ok' => false, 'note' => 'AI 返回格式异常，已插入原始转写，恢复后可重新整理', 'raw' => $transcript], JSON_UNESCAPED_UNICODE);
         exit;
     }

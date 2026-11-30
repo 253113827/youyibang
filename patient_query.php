@@ -85,7 +85,7 @@ async function doQuery() {
     btn.disabled = false; btn.textContent = '查询';
   }
 }
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const rxType = t => ({western:'西药处方', chinese:'中药处方', infusion:'输液处方'}[t] || t);
 function render(name, visits) {
   document.getElementById('formCard').style.display = 'none';

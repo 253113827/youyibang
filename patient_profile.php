@@ -180,7 +180,8 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
 const A = 'api.php?act=';
 const PID = parseInt(new URLSearchParams(location.search).get('id') || '0', 10);
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const dshort = d => String(d || '').split('（')[0].split('\n')[0].split('\r')[0].trim();
 const money = v => '¥' + (Number(v || 0)).toFixed(2);
 let D = null;
@@ -220,7 +221,7 @@ function renderHead(j) {
         ${p.member_card ? `<span class="chip">卡号 ${esc(p.member_card)}</span>` : ''}
         ${p.source ? `<span class="chip">来源：${esc(p.source)}</span>` : ''}
         ${p.allergy ? `<span class="chip r">过敏：${esc(p.allergy)}</span>` : '<span class="chip y">过敏史未填写</span>'}
-        ${tags.map(t => `<span class="chip tg" title="点击移除该标签" onclick="quickUntag('${esc(t)}')">${esc(t)} ×</span>`).join('')}
+        ${tags.map(t => `<span class="chip tg" title="点击移除该标签" onclick="quickUntag('${jsq(t)}')">${esc(t)} ×</span>`).join('')}
         <button class="btn sm" style="padding:1px 8px;font-size:11px" onclick="openTags()">🏷 管理标签</button>
         ${p.birthdate ? `<span class="chip">生日 ${esc(p.birthdate)}${p.birthdate_est == 1 ? '（推算）' : ''}</span>` : ''}
       </div>

@@ -158,7 +158,7 @@ table.dt td.num{text-align:right}
 <script>
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const money = v => '¥' + Number(v || 0).toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const num = v => Number(v || 0).toLocaleString('zh-CN');
 /* 条宽：值为 0 时宽度为 0（不出条），非 0 时保底 0.5% 以便可见 */

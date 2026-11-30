@@ -136,7 +136,8 @@ $meUid = (int)($_SESSION['uid'] ?? 1);
 <script>
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费员', pharmacy:'药房', assistant:'前台' };
 const ROLE_CLS = { admin:'adm', doctor:'doc', cashier:'cas', pharmacy:'pha', assistant:'ast' };
 const ME_UID = <?= json_encode($meUid) ?>;
@@ -158,8 +159,8 @@ async function load() {
     <td data-l="最后登录">${esc((u.last_login_at || '-').slice(0, 16))}</td>
     <td class="ops">
       <a onclick="openEdit(${u.id})">编辑</a>
-      <a onclick="resetPw(${u.id}, '${esc(u.username)}')">重置密码</a>
-      <a class="danger" onclick="kick(${u.id}, '${esc(u.username)}')">强制下线</a>
+      <a onclick="resetPw(${u.id}, '${jsq(u.username)}')">重置密码</a>
+      <a class="danger" onclick="kick(${u.id}, '${jsq(u.username)}')">强制下线</a>
     </td></tr>`).join('') || '<tr><td colspan="8" class="hint">暂无账号</td></tr>';
 }
 

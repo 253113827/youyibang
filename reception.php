@@ -787,6 +787,7 @@ let CUR = { visit: null, patient: null, record: null, rx: {} };
 let Q = { today: [], history: [] };
 const $ = id => document.getElementById(id);
 const esc = s => (s ?? '').toString().replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 /* ---------- 语音转文字：给所有文本输入区挂 🎤（不支持的环境自动隐藏） ---------- */
 function speechInit(scope) {
@@ -1113,7 +1114,7 @@ async function refreshCallPanel() {
   const jn = await fetch(A + 'appt_now').then(r => r.json()).catch(() => null);
   const cur = (jn && jn.ok) ? jn.current : null;
   $('callNow').innerHTML = cur
-    ? '<div class="nowbar"><span class="no">' + esc(cur.queue_no) + ' 号</span><span class="meta">' + esc(cur.name) + ' · ' + esc(cur.time_period) + ' · ' + esc(APPT_ST[cur.status] || cur.status) + '<br>当前叫号/就诊中，请据此安排下一位</span></div>'
+    ? '<div class="nowbar"><span class="no">' + esc(cur.queue_no) + ' 号</span><span class="meta">' + esc(cur.name_full || cur.name) + ' · ' + esc(cur.time_period) + ' · ' + esc(APPT_ST[cur.status] || cur.status) + '<br>当前叫号/就诊中，请据此安排下一位</span></div>'
     : '<div class="nowbar idle">当前无叫号 / 就诊中的患者</div>';
   const list = j.list || [];
   const wait = list.filter(a => ['pending', 'called', 'in_visit', 'noshow'].includes(a.status))
@@ -1727,7 +1728,7 @@ async function loadTplList() {
     <div class="tr-main"><b>${esc(t.name)}</b>${t.category ? `<span class="tr-cat">${esc(t.category)}</span>` : ''}
       <span class="tr-meta">处方 ${t.rx_cnt} 味 · 检查 ${t.aux_cnt} 项 · 治疗 ${t.trt_cnt} 项 · 用过 ${t.use_cnt} 次</span></div>
     <div class="tr-sub">${esc((t.chief_complaint || '').slice(0, 46))}${t.diagnosis ? ' ｜ 诊断：' + esc(t.diagnosis.slice(0, 20)) : ''}</div>
-    <button class="tr-del" title="删除模板" onclick="event.stopPropagation();delTpl(${t.id},'${esc(t.name)}')">✕</button>
+    <button class="tr-del" title="删除模板" onclick="event.stopPropagation();delTpl(${t.id},'${jsq(t.name)}')">✕</button>
   </div>`).join('');
 }
 /* 点选即填：覆盖病历要点与处方（不弹二次确认，误操作可用「取消」还原） */
@@ -1870,7 +1871,7 @@ async function aiDx(mode = 'western') {
     `<div class="aibox" id="aidx_${mode}_${di}"><div class="dxname">${di + 1}. ${esc(d.diagnosis)}
       <span class="conf" style="background:${d.confidence === '较可能' ? '#00b578' : (d.confidence === '可能' ? '#d48806' : '#c0392b')}">${esc(d.confidence || '可能')}</span></div>
      <div class="airow"><b>依据：</b>${esc(d.supporting || d.pathogenesis || '—')}</div>
-     <div class="airow"><b>伴随：</b>${(d.associated_symptoms || []).map(s => `<span class="chip sym" onclick="appendSymptom('${esc(s)}')">＋ ${esc(s)}</span>`).join('') || '—'}</div>
+     <div class="airow"><b>伴随：</b>${(d.associated_symptoms || []).map(s => `<span class="chip sym" onclick="appendSymptom('${jsq(s)}')">＋ ${esc(s)}</span>`).join('') || '—'}</div>
      <div class="airow"><b>查体：</b>${esc(d.physical_findings || '—')}</div>
      <div class="airow"><b>检验：</b>${(d.suggested_tests || []).map(t => `<span class="pill blue">${esc(t)}</span>`).join('') || '—'}</div>
      ${d.formula ? `<div class="airow"><b>方剂：</b><span class="pill blue">${esc(d.formula)}</span><span class="hint">出处：${esc(d.formula_source || '方剂学教材')}</span></div>` : ''}

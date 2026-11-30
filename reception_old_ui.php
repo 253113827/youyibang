@@ -296,6 +296,7 @@ let CUR = { visit: null, patient: null, record: null, rx: {} };
 let Q = { today: [], history: [] };
 const $ = id => document.getElementById(id);
 const esc = s => (s ?? '').toString().replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 /* ---------- 语音转文字：给所有文本输入区挂 🎤（不支持的环境自动隐藏） ---------- */
 function speechInit(scope) {
@@ -641,7 +642,7 @@ async function aiDx() {
   $('aiResult').innerHTML = '<p class="hint" style="padding:4px">⚠️ 以下内容仅供参考，点击症状标签可写入病历</p>' + j.differentials.map((d, di) =>
     `<div class="aibox"><div class="dxname">${di + 1}. ${esc(d.diagnosis)}
       <span class="conf" style="background:${d.confidence === '较可能' ? '#00b578' : (d.confidence === '可能' ? '#d48806' : '#c0392b')}">${esc(d.confidence || '可能')}</span></div>
-     <div class="airow"><b>伴随：</b>${(d.associated_symptoms || []).map(s => `<span class="chip sym" onclick="appendSymptom('${esc(s)}')">＋ ${esc(s)}</span>`).join('') || '—'}</div>
+     <div class="airow"><b>伴随：</b>${(d.associated_symptoms || []).map(s => `<span class="chip sym" onclick="appendSymptom('${jsq(s)}')">＋ ${esc(s)}</span>`).join('') || '—'}</div>
      <div class="airow"><b>查体：</b>${esc(d.physical_findings || d.supporting || '—')}</div>
      <div class="airow"><b>检验：</b>${(d.suggested_tests || []).map(t => `<span class="pill blue">${esc(t)}</span>`).join('') || '—'}</div>
      ${d.against ? `<div class="airow"><b>不符点：</b>${esc(d.against)}</div>` : ''}
