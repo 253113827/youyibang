@@ -571,6 +571,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   <div class="rx-actions" id="rxTabs">
     <button class="addsheet" data-t="western">＋ 西药处方</button>
     <button class="addsheet" data-t="infusion">＋ 输液处方</button>
+    <button class="addsheet" data-t="external">＋ 外治处方</button>
     <button class="addsheet" data-t="chinese">＋ 中药处方</button>
     <div class="right">
       <button class="tplbtn" onclick="applyTemplate()">选择模板</button>
@@ -1326,7 +1327,7 @@ function peFill(txt) {
 /* ---------- 保存 / 取消 ---------- */
 function collectRx() {
   const out = [];
-  for (const t of ['western', 'infusion', 'chinese']) {
+  for (const t of ['western', 'infusion', 'chinese', 'external']) {
     (window['_rx_' + t] || []).forEach(it => {
       const copy = Object.assign({ type: t }, it);
       if (t === 'chinese') copy.doses = (window._rxDoses && window._rxDoses.chinese) || 7; /* 剂数随首味上传，后端提取为整方属性 */
@@ -1409,9 +1410,11 @@ function showDd(input, opts) {
 /* ---------- 处方签（西药/输液/中药） ---------- */
 const FREQS = ['qd', 'bid', 'tid', 'q8h', 'q12h', 'qn', 'prn', 'st'];
 const DOSE_UNITS = ['片', '粒', '枚', '袋', '支', 'g', 'ml'];
-const QTY_UNITS = { western: ['盒', '瓶', '袋', '支', '片'], infusion: ['瓶', '袋', '支'], chinese: ['g'] };
-const RX_TITLE = { western: '西药处方', infusion: '输液处方', chinese: '中药处方' };
-let _openSheets = { western: false, infusion: false, chinese: false };
+const QTY_UNITS = { western: ['盒', '瓶', '袋', '支', '片'], infusion: ['瓶', '袋', '支'], chinese: ['g'], external: ['次'] };
+const RX_TITLE = { western: '西药处方', infusion: '输液处方', chinese: '中药处方', external: '外治处方' };
+/* 外治六型：贴/针/灸/罐/痧/推（与 ABC 外治处方同一套手法口径） */
+const EXTERNAL_METHODS = ['针', '灸', '罐', '痧', '推', '贴'];
+let _openSheets = { western: false, infusion: false, chinese: false, external: false };
 
 function selHtml(opts, cur, onchange) {
   return `<select onchange="${onchange}">` + opts.map(o => `<option ${o === cur ? 'selected' : ''}>${o}</option>`).join('') + '</select>';
@@ -1444,7 +1447,7 @@ function rxSheet(t) {
       <span class="rxsub">小计 ¥${sub.toFixed(2)}</span></div>
     ${rxTable(t, items)}
     <div class="rxtotal-row">合计 <b>¥${sub.toFixed(2)}</b></div>
-    <div class="dd"><input id="dd_${t}" class="dd-input" placeholder="＋ 输入药名" oninput="drugSearch('${t}')" autocomplete="off" style="width:100%;padding:7px 8px;border:0;background:transparent;font:inherit;outline:none;color:#bbb"></div></div>`;
+    ${t === 'external' ? '' : `<div class="dd"><input id="dd_${t}" class="dd-input" placeholder="＋ 输入药名" oninput="drugSearch('${t}')" autocomplete="off" style="width:100%;padding:7px 8px;border:0;background:transparent;font:inherit;outline:none;color:#bbb"></div>`}</div>`;
 }
 function rxTable(t, items) {
   if (t === 'chinese') {
@@ -1471,6 +1474,19 @@ function rxTable(t, items) {
       <td>¥${((+it.price || 0) * (+it.qty || 0)).toFixed(2)}</td>
       <td><button class="btn gray sm" onclick="window._rx_infusion.splice(${i},1);renderRx()">删</button></td></tr>`).join('')}</table>`;
   }
+  if (t === 'external') {
+    /* 外治不是药，没有克数/用法/频次，只有「做什么手法、在哪做、几次、多少钱」。
+       次数与 qty 同步写，让合计沿用同一套计价口径（避免两套算法对不上）。 */
+    return `<table class="rx"><tr><th>序号</th><th>治疗项目</th><th>穴位/部位</th><th>手法</th><th>次数</th><th>单价</th><th>金额</th><th></th></tr>${
+      items.map((it, i) => `<tr><td>${i + 1}</td>
+      <td><input value="${esc(it.name ?? '')}" onchange="window._rx_external[${i}].name=this.value" placeholder="针灸/艾灸/拔罐/推拿/刮痧/贴敷"></td>
+      <td><input value="${esc(it.point ?? '')}" onchange="window._rx_external[${i}].point=this.value" placeholder="穴位或部位"></td>
+      <td>${selHtml(EXTERNAL_METHODS, it.method || '针', `window._rx_external[${i}].method=this.value`)}</td>
+      <td style="width:56px"><input value="${esc(it.times ?? 1)}" onchange="window._rx_external[${i}].times=this.value;window._rx_external[${i}].qty=this.value;calcTotals()"></td>
+      <td style="width:70px"><input value="${esc(it.price ?? '')}" onchange="window._rx_external[${i}].price=this.value;calcTotals()"></td>
+      <td>¥${((+it.price || 0) * (+it.qty || 1)).toFixed(2)}</td>
+      <td><button class="btn gray sm" onclick="window._rx_external.splice(${i},1);renderRx()">删</button></td></tr>`).join('')}</table>`;
+  }
   /* western */
   return `<table class="rx"><tr><th>序号</th><th>药名(规格)</th><th>用法</th><th>频次</th><th>单次剂量</th><th>天数</th><th>开药量</th><th>金额</th><th></th></tr>${
     items.map((it, i) => `<tr><td>${i + 1}</td>
@@ -1484,13 +1500,13 @@ function rxTable(t, items) {
     <td><button class="btn gray sm" onclick="window._rx_western.splice(${i},1);renderRx()">删</button></td></tr>`).join('')}</table>`;
 }
 function renderRx() {
-  $('rxArea').innerHTML = ['western', 'infusion', 'chinese'].map(t => {
+  $('rxArea').innerHTML = ['western', 'infusion', 'chinese', 'external'].map(t => {
     if (!_openSheets[t] && !(CUR.rx && CUR.rx[t]) && !window['_rx_' + t]) return '';
     if (!window['_rx_' + t]) window['_rx_' + t] = (CUR.rx[t] && CUR.rx[t].items) || [];
     _openSheets[t] = true;
     return rxSheet(t);
   }).join('');
-  ['western', 'infusion', 'chinese'].forEach(t => { const el = $('dd_' + t); if (el) window.attachSpeech(el); });
+  ['western', 'infusion', 'chinese', 'external'].forEach(t => { const el = $('dd_' + t); if (el) window.attachSpeech(el); });
   calcTotals();
 }
 /* 药材价格源：加载供应商下拉 + 按供应商批量匹配价格 */
@@ -1524,13 +1540,14 @@ function addRxRow(t) {
   (window['_rx_' + t] = window['_rx_' + t] || []);
   if (t === 'chinese') window['_rx_' + t].push({ name: '', qty: 1, qty_unit: 'g', prep: '', decoct: '', price: 0, drug_id: null });
   else if (t === 'infusion') window['_rx_' + t].push({ name: '', solvent: '', drip: '', usage: '静滴', freq: 'qd', dose: '', dose_unit: '支', days: 1, qty: 1, qty_unit: '瓶', price: 0, drug_id: null, spec: '' });
+  else if (t === 'external') window['_rx_' + t].push({ name: '', point: '', method: '针', times: 1, qty: 1, price: 0 });
   else window['_rx_' + t].push({ name: '', spec: '', usage: '口服', freq: 'qd', dose: 1, dose_unit: '片', days: 3, qty: 1, qty_unit: '盒', price: 0, drug_id: null });
   _openSheets[t] = true;
   renderRx();
 }
 function calcTotals() {
   let g = 0;
-  for (const t of ['western', 'infusion', 'chinese']) {
+  for (const t of ['western', 'infusion', 'chinese', 'external']) {
     (window['_rx_' + t] || []).forEach(it => g += (+it.price || 0) * (+it.qty || 0));
     const el = $('sheet_' + t);
     if (el) el.querySelector('.rxsub').textContent = '小计 ¥' + (window['_rx_' + t] || []).reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0), 0).toFixed(2);
@@ -1607,7 +1624,7 @@ async function runStockCheck() {
     /* 把后端结果回写到行上，保证模板导入/手改数量后的徽标也准确 */
     const byId = {}, byName = {};
     (j.items || []).forEach(x => { if (x.drug_id) byId[x.drug_id] = x; if (x.name) byName[x.name] = x; });
-    ['western', 'infusion', 'chinese'].forEach(t => (window['_rx_' + t] || []).forEach(it => {
+    ['western', 'infusion', 'chinese', 'external'].forEach(t => (window['_rx_' + t] || []).forEach(it => {
       const x = byId[it.drug_id] || byName[(it.name || '').trim()]; if (!x) return;
       it.stock = x.stock; it.min_stock = x.min_stock; it.stock_alerts = x.alerts || [];
       if (!x.enough) it.stock_alerts = (it.stock_alerts || []).filter(a => a !== '不足').concat(['不足']);
@@ -1730,8 +1747,8 @@ async function applyTpl(id) {
   window._aux = t.aux || []; window._trt = t.treatments || [];
   /* 表单内容已被模板整体覆盖：清掉旧处方缓存，未用到的类型置 null 以免渲染空表 */
   CUR.rx = {};
-  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null;
-  _openSheets = { western: false, infusion: false, chinese: false };
+  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null; window._rx_external = null;
+  _openSheets = { western: false, infusion: false, chinese: false, external: false };
   let doses = 7;
   (t.rx_items || []).forEach(it => {
     const ty = it.type || 'western';
@@ -1798,9 +1815,9 @@ async function reuseLastRx() {
   if ((window._rx_western || []).length || (window._rx_infusion || []).length || (window._rx_chinese || []).length) {
     if (!confirm('当前处方区已有内容，用上次处方替换？')) return;
   }
-  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null;
+  window._rx_western = null; window._rx_infusion = null; window._rx_chinese = null; window._rx_external = null;
   CUR.rx = {};
-  _openSheets = { western: false, infusion: false, chinese: false };
+  _openSheets = { western: false, infusion: false, chinese: false, external: false };
   let doses = 7;
   types.forEach(ty => {
     _openSheets[ty] = true;

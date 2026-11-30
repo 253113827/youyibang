@@ -284,7 +284,9 @@ function charge_build_items(int $vid): array {
 
     $st = $pdo->prepare('SELECT id, type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
     $st->execute([$vid]);
-    $cat = ['western' => ['drug', '西药'], 'chinese' => ['herb', '中药'], 'infusion' => ['infusion', '输液']];
+    /* 外治计入治疗费（treat）而不是药费：它没有实物药品，但必须计费，不能像发药单那样跳过 */
+    $cat = ['western' => ['drug', '西药'], 'chinese' => ['herb', '中药'], 'infusion' => ['infusion', '输液'],
+            'external' => ['treat', '外治']];
     $num = fn($x) => rtrim(rtrim(number_format((float)$x, 2, '.', ''), '0'), '.');
     foreach ($st->fetchAll() as $rx) {
         $arr = json_decode((string)$rx['items'], true);
@@ -488,6 +490,8 @@ function dispense_build(int $vid): array {
     $st = $pdo->prepare('SELECT id, type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
     $st->execute([$vid]);
     foreach ($st->fetchAll() as $rx) {
+        /* 外治处方没有实物药品，进发药单只会被标 matched=false 卡住发药，直接跳过 */
+        if ($rx['type'] === 'external') continue;
         $arr = json_decode((string)$rx['items'], true);
         if (!is_array($arr)) continue;
         $doses = $rx['type'] === 'chinese' ? max(1, (int)($rx['doses'] ?: 1)) : 1;
@@ -2589,6 +2593,9 @@ case 'save_opd': {
             if (($it['type'] ?? 'western') === 'chinese') {
                 $line *= max(1, (int)($it['doses'] ?? 1));
                 $fee['herb'] += $line;
+            } elseif (($it['type'] ?? '') === 'external') {
+                /* 外治（针/灸/罐/痧/推/贴）是治疗项目，计入治疗费；按药费统计会把治疗收入算进药品收入 */
+                $fee['treat'] += $line;
             } else {
                 $fee['drug'] += $line;
             }
@@ -2645,7 +2652,7 @@ case 'save_opd': {
                    trim($_POST['diagnosis'] ?? ''), $aux, $trt, trim($_POST['notes'] ?? ''), $tcm, $ins, $dental]);
     if (!empty($_POST['rx_items'])) {
         $pdo->prepare('DELETE FROM prescriptions WHERE visit_id=?')->execute([$vid]);
-        foreach (['western', 'chinese', 'infusion'] as $i => $t) {
+        foreach (['western', 'chinese', 'infusion', 'external'] as $i => $t) {
             $items = array_values(array_filter($rx, fn($x) => ($x['type'] ?? 'western') === $t));
             if (!$items) continue;
             $doses = null;
