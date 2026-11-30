@@ -9,15 +9,15 @@ function perm_matrix(): array {
         'admin'     => ['*'],
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
                         'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view',
-                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit'],
+                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit', 'kb_view'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
                         'followup_view', 'queue_manage', 'decoction_view', 'decoction_edit',
                         'member_view', 'member_edit', 'therapy_view', 'therapy_edit', 'trace_view', 'trace_edit', 'ins_view', 'ins_edit',
-                        'reg_view'],
+                        'reg_view', 'kb_view'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data',
-                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view', 'reg_view'],
+                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view', 'trace_view', 'trace_edit', 'ins_view', 'reg_view', 'kb_view', 'kb_edit'],
         'assistant' => ['patient_edit', 'queue_manage', 'export_data', 'followup_view', 'followup_edit',
-                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view', 'reg_view'],
+                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit', 'trace_view', 'ins_view', 'reg_view', 'kb_view'],
     ];
 }
 function perm_labels(): array {
@@ -33,7 +33,8 @@ function perm_labels(): array {
         'trace_view' => '药品追溯码查看', 'trace_edit' => '追溯码采集与上报',
         'ins_view' => '医保对码/结算查看', 'ins_edit' => '医保对码维护与结算上报',
         'emr_sign' => '电子签名与归档解锁',
-        'reg_view' => '卫健监管上报查看', 'reg_edit' => '卫健监管上报提交'];
+        'reg_view' => '卫健监管上报查看', 'reg_edit' => '卫健监管上报提交',
+        'kb_view' => '药品说明书查看', 'kb_edit' => '药品说明书维护与导入'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {

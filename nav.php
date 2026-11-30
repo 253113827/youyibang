@@ -24,6 +24,7 @@ $navItems = [
     ['dispense.php',  '药房',     'dispense'],
     ['decoction.php', '代煎快递', 'decoction_view'],
     ['stock.php',     '库存',     ['stock_edit', 'drug_master']],
+    ['kb.php',        '知识库',   'kb_view'],
     ['analytics.php', '统计',     'report_view'],
     ['report.php',    '业绩',     'report_view'],
     ['audit.php',     '审计',     'audit_view'],

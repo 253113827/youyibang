@@ -286,6 +286,14 @@ table.rx .rowdel:hover { color:var(--danger); }
 .modal h3 { margin-top:0; font-size:15px; }
 .modal label.fl { display:block; margin-bottom:10px; font-size:13px; color:#555; }
 .modal label.fl input, .modal label.fl select, .modal label.fl textarea { width:100%; box-sizing:border-box; margin-top:3px; padding:6px 8px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; }
+/* 说明书速查：禁忌/相互作用单独标红，扫一眼就知道能不能开 */
+.kbmeta { font-size:12px; color:#66707a; margin-bottom:8px; }
+.kbmeta a { color:#4a90d9; text-decoration:none; margin:0 2px; }
+.kbf { border-bottom:1px solid #f0f2f5; padding:7px 0; }
+.kbf b { display:block; font-size:12px; color:#1f6f43; margin-bottom:2px; }
+.kbf p { margin:0; font-size:13px; color:#333; line-height:1.75; white-space:pre-wrap; }
+.kbf.warn { background:#fff8f8; padding:7px 8px; border-radius:5px; border-bottom:0; margin-bottom:4px; }
+.kbf.warn b { color:#c0392b; }
 
 /* ===== 叫号 / 工作汇总 / 预约看板 面板（保持蓝色系视觉） ===== */
 .pnl .sec { font-size:12px; color:#66707a; font-weight:700; margin:12px 0 5px; }
@@ -761,6 +769,17 @@ table.rx .rowdel:hover { color:var(--danger); }
     <div class="foot">
       <a class="lnk" href="appointment_admin.php">进入预约管理 ›</a>
       <button class="btn gray" onclick="closePanel('mBoard')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="mKb">
+  <div class="box" style="width:620px">
+    <h3>📖 说明书速查 <span id="kbTitle" style="font-weight:400;color:#66707a;font-size:12px"></span></h3>
+    <div id="kbBox"><p class="hint">查询中…</p></div>
+    <div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:10px">
+      <a class="lnk" id="kbEditLink" href="kb.php" target="_blank" style="margin-right:auto">维护知识库 ›</a>
+      <button class="btn gray sm" onclick="$('mKb').classList.remove('show')">关闭</button>
     </div>
   </div>
 </div>
@@ -1437,8 +1456,8 @@ function rxSheet(t) {
   const items = window['_rx_' + t] || (window['_rx_' + t] = []);
   const sub = items.reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0), 0);
   const dosesHtml = t === 'chinese'
-    ? `<label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px">剂数<input type="number" min="1" max="100" value="${(window._rxDoses && window._rxDoses.chinese) || 7}" onchange="window._rxDoses=window._rxDoses||{};window._rxDoses.chinese=Math.max(1,parseInt(this.value)||7)" style="width:46px;padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;text-align:center"></label>
-      <label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px">价格来源<select id="herbSrc" onchange="applyHerbPrices(this.value)" style="padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit"><option value="">0（不计价）</option>${(window._herbSuppliers || []).map(s => `<option value="${s}"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc')) === s ? ' selected' : ''}>${s} 价格</option>`).join('')}</select></label>`
+    ? `<label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">剂数<input type="number" min="1" max="100" value="${(window._rxDoses && window._rxDoses.chinese) || 7}" onchange="window._rxDoses=window._rxDoses||{};window._rxDoses.chinese=Math.max(1,parseInt(this.value)||7)" style="width:46px;padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;text-align:center"></label>
+      <label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">价格来源<select id="herbSrc" onchange="applyHerbPrices(this.value)" style="padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit"><option value="">0（不计价）</option>${(window._herbSuppliers || []).map(s => `<option value="${s}"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc')) === s ? ' selected' : ''}>${s} 价格</option>`).join('')}</select></label>`
     : '';
   return `<div class="rxsheet" id="sheet_${t}">
     <div class="hd"><span class="rxtag">${RX_TITLE[t].replace('处方','')}</span><span class="free">已免费</span>
@@ -1453,7 +1472,7 @@ function rxTable(t, items) {
   if (t === 'chinese') {
     return `<table class="rx"><tr><th>序号</th><th>药名</th><th>克数</th><th>炮制</th><th>特殊煎法</th><th>单价</th><th>金额</th><th></th></tr>${
       items.map((it, i) => `<tr><td>${i + 1}</td>
-      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_chinese[${i}].name=this.value"><span data-stk="1" data-stk-t="chinese" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
+      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_chinese[${i}].name=this.value"><span data-stk="1" data-stk-t="chinese" data-stk-i="${i}">${stkBadge(it)}</span><button class="btn gray sm" title="查说明书" onclick="kbLookup(window._rx_chinese[${i}].name,'')">📖</button></div></td>
       <td>${stepHtml('chinese', i, 'qty', 'qty_unit', QTY_UNITS.chinese)}</td>
       <td><input value="${esc(it.prep ?? '')}" onchange="window._rx_chinese[${i}].prep=this.value" placeholder="清炒/蜜炙…"></td>
       <td><input value="${esc(it.decoct ?? '')}" onchange="window._rx_chinese[${i}].decoct=this.value" placeholder="先煎/后下…"></td>
@@ -1464,7 +1483,7 @@ function rxTable(t, items) {
   if (t === 'infusion') {
     return `<table class="rx"><tr><th>序号</th><th>药品</th><th>溶媒</th><th>滴速</th><th>频次</th><th>单次剂量</th><th>天数</th><th>开药量</th><th>金额</th><th></th></tr>${
       items.map((it, i) => `<tr><td>${i + 1}</td>
-      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_infusion[${i}].name=this.value"><span data-stk="1" data-stk-t="infusion" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
+      <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc(it.name ?? '')}" onchange="window._rx_infusion[${i}].name=this.value"><span data-stk="1" data-stk-t="infusion" data-stk-i="${i}">${stkBadge(it)}</span><button class="btn gray sm" title="查说明书" onclick="kbLookup(window._rx_infusion[${i}].name,window._rx_infusion[${i}].spec||'')">📖</button></div></td>
       <td><input value="${esc(it.solvent ?? '')}" onchange="window._rx_infusion[${i}].solvent=this.value" placeholder="0.9%NS 250ml"></td>
       <td style="width:70px"><input value="${esc(it.drip ?? '')}" onchange="window._rx_infusion[${i}].drip=this.value" placeholder="40滴/分"></td>
       <td style="width:80px">${selHtml(FREQS, it.freq || 'qd', `window._rx_infusion[${i}].freq=this.value`)}</td>
@@ -1490,7 +1509,7 @@ function rxTable(t, items) {
   /* western */
   return `<table class="rx"><tr><th>序号</th><th>药名(规格)</th><th>用法</th><th>频次</th><th>单次剂量</th><th>天数</th><th>开药量</th><th>金额</th><th></th></tr>${
     items.map((it, i) => `<tr><td>${i + 1}</td>
-    <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc((it.name ?? '') + (it.spec ? '（' + it.spec + '）' : ''))}" onchange="window._rx_western[${i}].name=this.value"><span data-stk="1" data-stk-t="western" data-stk-i="${i}">${stkBadge(it)}</span></div></td>
+    <td><div style="display:flex;align-items:center;gap:4px"><input style="flex:1;width:auto;min-width:0" value="${esc((it.name ?? '') + (it.spec ? '（' + it.spec + '）' : ''))}" onchange="window._rx_western[${i}].name=this.value"><span data-stk="1" data-stk-t="western" data-stk-i="${i}">${stkBadge(it)}</span><button class="btn gray sm" title="查说明书" onclick="kbLookup(window._rx_western[${i}].name,window._rx_western[${i}].spec||'')">📖</button></div></td>
     <td style="width:70px"><input value="${esc(it.usage ?? '')}" onchange="window._rx_western[${i}].usage=this.value" placeholder="口服"></td>
     <td style="width:80px">${selHtml(FREQS, it.freq || 'qd', `window._rx_western[${i}].freq=this.value`)}</td>
     <td style="width:150px">${stepHtml('western', i, 'dose', 'dose_unit', DOSE_UNITS)}</td>
@@ -2461,6 +2480,41 @@ function appendField(id, text, peSpecial) {
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
+/* ---------- 说明书速查（开方链路内联查询） ----------
+   医生开方那一刻只有药名，没有条目 id：按名称取说明书，同名多规格给出候选，
+   指定规格时精确命中（规格不同禁忌可能不同）。库里没有条目就不假装有，直接给补录入口。 */
+async function kbLookup(name, spec) {
+  name = (name || '').trim();
+  if (!name) return alert('先填药名，再查说明书');
+  $('kbTitle').textContent = name + (spec ? '（' + spec + '）' : '');
+  $('kbBox').innerHTML = '<p class="hint">查询中…</p>';
+  $('kbEditLink').href = 'kb.php';
+  $('mKb').classList.add('show');
+  try {
+    const r = await fetch(A + 'kb_by_name&name=' + encodeURIComponent(name) + (spec ? '&spec=' + encodeURIComponent(spec) : ''));
+    const j = await r.json();
+    if (!j.ok) { $('kbBox').innerHTML = '<p class="hint">❌ ' + esc(j.error || '查询失败') + '</p>'; return; }
+    const row = j.hit;
+    if (!row) {
+      $('kbBox').innerHTML = `<p class="hint">知识库里还没有「${esc(name)}」的说明书。<br>开方照常，但禁忌与相互作用查不到——建议补录。</p>`;
+      $('kbEditLink').href = 'kb.php?kw=' + encodeURIComponent(name);
+      return;
+    }
+    const f = j.fields || {};
+    const sec = (k) => row[k] ? `<div class="kbf"><b>${esc(f[k] || k)}</b><p>${esc(row[k])}</p></div>` : '';
+    const others = (j.specs || []).filter(s => s.spec !== row.spec);
+    $('kbBox').innerHTML = `
+      <div class="kbmeta">${esc(j.cat_cn || row.category)} · 规格 ${esc(row.spec)}${row.manufacturer ? ' · ' + esc(row.manufacturer) : ''}${row.updated_at ? ' · 更新 ' + esc(String(row.updated_at).slice(0, 10)) : ''}${j.spec_exact === false ? ' · <span style="color:#c0392b">该规格未维护，下面是同名其他规格</span>' : ''}</div>
+      ${sec('indications')}${sec('dosage')}
+      <div class="kbf warn">${sec('contraindications') || '<b>禁忌</b><p style="color:#99a1ad">未填写——开方前请人工确认</p>'}${sec('interactions')}</div>
+      ${sec('precautions')}${sec('adverse')}${sec('storage')}
+      ${others.length ? `<div class="kbmeta">同名其他规格：${others.map(s => `<a href="javascript:;" onclick="kbLookup('${jsq(name)}','${jsq(s.spec)}')">${esc(s.spec)}</a>`).join(' / ')}</div>` : ''}`;
+    $('kbEditLink').href = 'kb.php?id=' + row.id;
+  } catch (e) {
+    $('kbBox').innerHTML = '<p class="hint">❌ 网络异常，说明书暂不可用</p>';
+  }
+}
+
 /* ---------- 初始化（defer 脚本在 DOMContentLoaded 前执行，需等其就绪） ---------- */
 function _initAll() {
   tcmCount();
@@ -2470,6 +2524,11 @@ function _initAll() {
   if (window.matchMedia('(max-width: 768px)').matches) document.querySelector('.mview').style.display = 'flex';
   loadQueue(); setInterval(loadQueue, 30000);
   refreshHomeSubs(); setInterval(refreshHomeSubs, 60000);
+  /* 深链：?visit=ID 直接打开该次接诊（外部跳转/验收用）；?kb=药名 顺带打开说明书速查。
+     kb 查询不依赖接诊数据（只用传进来的药名），所以直接调用，不必等 CUR 回填。 */
+  const qp = new URLSearchParams(location.search);
+  if (qp.get('visit')) openVisit(parseInt(qp.get('visit')) || 0);
+  if (qp.get('kb')) kbLookup(qp.get('kb'), qp.get('spec') || '');
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _initAll);
 else _initAll();

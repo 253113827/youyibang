@@ -16,6 +16,7 @@ require __DIR__ . '/lib/insurance.php';
 require __DIR__ . '/lib/rxcheck.php';
 require __DIR__ . '/lib/emr.php';
 require __DIR__ . '/lib/reg.php';
+require __DIR__ . '/lib/kb.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1161,6 +1162,54 @@ case 'reg_stats': {
     $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
     ok(['from' => $from, 'to' => $to, 'stats' => reg_stats($pdo, $from, $to), 'statuses' => reg_status_map()]);
+}
+
+/* ============ 药品知识库（说明书检索与维护） ============ */
+case 'kb_search': {
+    require_perm('kb_view');
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $cat = trim((string)($_GET['cat'] ?? ''));
+    ok(['kw' => $kw, 'cat' => $cat, 'rows' => kb_search($pdo, $kw, $cat, (int)($_GET['limit'] ?? 50)),
+        'cats' => kb_cat_map(), 'fields' => kb_fields(), 'stats' => kb_stats($pdo)]);
+}
+case 'kb_get': {
+    require_perm('kb_view');
+    $id = (int)($_GET['id'] ?? 0);
+    if ($id <= 0) fail('缺条目');
+    try { $r = kb_get($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok(['row' => $r, 'fields' => kb_fields(), 'cats' => kb_cat_map()]);
+}
+/* 开方时只有药名：按名称取说明书，并把同名其它规格列出来（避免看到别的规格的禁忌） */
+case 'kb_by_name': {
+    require_perm('kb_view');
+    $name = trim((string)($_GET['name'] ?? ''));
+    $spec = trim((string)($_GET['spec'] ?? '')); /* 开方时药名里带规格，指定规格可精确命中 */
+    try { $r = kb_by_name($pdo, $name, $spec); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['fields' => kb_fields()]);
+}
+case 'kb_save': {
+    require_perm('kb_edit');
+    $u = current_user();
+    try { $r = kb_save($pdo, $_POST, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['row' => $r]);
+}
+case 'kb_seed': {
+    require_perm('kb_edit');
+    $u = current_user();
+    ok(kb_seed($pdo, $u['uid'], $u['username']) + ['stats' => kb_stats($pdo)]);
+}
+case 'kb_import': {
+    require_perm('kb_edit');
+    $u = current_user();
+    try { $r = kb_import_csv($pdo, (string)($_POST['csv'] ?? ''), $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => kb_stats($pdo)]);
+}
+case 'kb_stats': {
+    require_perm('kb_view');
+    ok(['stats' => kb_stats($pdo), 'uncovered' => kb_uncovered($pdo, 60),
+        'cats' => kb_cat_map(), 'headers' => kb_csv_headers()]);
 }
 
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
