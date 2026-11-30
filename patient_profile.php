@@ -124,6 +124,20 @@ table.dt tr:hover td{background:#f8fbfa;cursor:pointer}
         <span id="saveMsg" style="font-size:12px;color:#1f6f43"></span>
       </div>
     </div>
+    <div class="card" id="wxCard">
+      <h3>📱 微信端（患者自助）<span style="font-weight:400;font-size:12px;color:#66707a">　患者点链接即可查自己的就诊记录/处方/消息，不用反复填三要素</span></h3>
+      <div id="wxBox"><div class="empty">加载中…</div></div>
+      <div style="margin-top:10px">
+        <select id="wxDays" style="width:auto;padding:6px 8px;border:1px solid #d9d9d9;border-radius:6px;font:inherit;font-size:12px;vertical-align:middle">
+          <option value="30">30 天有效</option>
+          <option value="180" selected>180 天有效</option>
+          <option value="365">365 天有效</option>
+        </select>
+        <button class="btn primary sm" style="margin-left:8px;vertical-align:middle" onclick="makeWx()">🔗 生成链接</button>
+      </div>
+      <input id="wxLabel" placeholder="用途备注（如：复诊提醒短信里的链接，留空则记「诊所发放」）" style="width:100%;margin-top:8px;padding:6px 8px;border:1px solid #d9d9d9;border-radius:6px;font:inherit;font-size:12px">
+      <div id="wxNew" style="margin-top:10px"></div>
+    </div>
   </div>
 
   <div class="pane" id="p-visits">
@@ -497,10 +511,58 @@ function renderMedia(j) {
     : '<div class="empty">暂无录音资料</div>';
 }
 
+
+/* ===== 微信端链接（患者自助门户）=====
+ * 生成的是带 token 的链接（库里只存哈希，明文只在这里出现一次），
+ * 患者点一次即长期可用；失效可撤销，撤销即时生效。 */
+function wxUrl(t) { return new URL('wx.php?t=' + encodeURIComponent(t), location.href).href; }
+function wxStatus(t) {
+  if (Number(t.revoked)) return '<span style="color:#e5484d">已停用</span>';
+  const exp = String(t.expires_at || '');
+  if (exp && new Date(exp.replace(/-/g, '/')) < new Date()) return '<span style="color:#99a1ad">已过期</span>';
+  return '<span style="color:#1f6f43">有效</span>';
+}
+async function loadWx() {
+  const r = await fetch(A + 'wx_token_list&patient_id=' + PID);
+  const j = await r.json();
+  if (!j.ok) { $('wxBox').innerHTML = '<div class="empty">' + esc(j.error || '加载失败') + '</div>'; return; }
+  const ts = j.tokens || [];
+  $('wxBox').innerHTML = ts.length ? '<table class="utable" style="width:100%;font-size:12px"><thead><tr><th>用途</th><th>有效期至</th><th>状态</th><th>最近使用</th><th>次数</th><th>发放人</th><th></th></tr></thead><tbody>'
+    + ts.map(t => '<tr><td>' + esc(t.label || '—') + '</td><td>' + esc(String(t.expires_at || '').slice(0, 10)) + '</td>'
+      + '<td>' + wxStatus(t) + '</td><td>' + esc(t.last_used_at ? String(t.last_used_at).slice(0, 16) : '未用过') + '</td>'
+      + '<td>' + (t.use_cnt || 0) + '</td><td>' + esc(t.uname || '—') + '</td>'
+      + '<td>' + (Number(t.revoked) ? '' : '<button class="btn sm" onclick="revokeWx(' + t.id + ')">撤销</button>') + '</td></tr>').join('')
+    + '</tbody></table>' : '<div class="empty">还没有发放过链接。点下面「生成链接」发给患者。</div>';
+}
+async function makeWx() {
+  const days = $('wxDays').value, label = $('wxLabel').value.trim();
+  const r = await fetch(A + 'wx_token_make', { method: 'POST', body: new URLSearchParams({ patient_id: PID, days, label }) });
+  const j = await r.json();
+  if (!j.ok) { $('wxNew').innerHTML = '<span style="color:#e5484d;font-size:12px">' + esc(j.error || '生成失败') + '</span>'; return; }
+  const url = wxUrl(j.token);
+  $('wxNew').innerHTML = '<div style="background:#f3faf6;border:1px solid #cde9da;border-radius:8px;padding:10px;font-size:12px">'
+    + '<div style="color:#1f6f43;margin-bottom:6px">新链接已生成（有效期至 ' + esc(String(j.expires_at).slice(0, 10)) + '）。<b>这条明文只显示这一次</b>，之后库里只有哈希。</div>'
+    + '<div style="word-break:break-all;font-family:ui-monospace,monospace;color:#3c4858;margin-bottom:8px">' + esc(url) + '</div>'
+    + '<div style="display:flex;gap:8px"><button class="btn sm primary" onclick="copyWx(\'' + jsq(url) + '\')">复制链接</button>'
+    + '<a class="btn sm" href="' + esc(url) + '" target="_blank">预览患者端</a></div></div>';
+  loadWx();
+}
+function copyWx(u) {
+  if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => { const b = $('wxNew').querySelector('button'); if (b) b.textContent = '已复制'; });
+  else prompt('复制这条链接发给患者：', u);
+}
+async function revokeWx(id) {
+  const r = await fetch(A + 'wx_token_revoke', { method: 'POST', body: new URLSearchParams({ id, patient_id: PID }) });
+  const j = await r.json();
+  if (!j.ok) { alert(j.error || '撤销失败'); return; }
+  loadWx();
+}
+
 load().then(() => {
   const T = new URLSearchParams(location.search).get('tab');
   if (T && document.getElementById('p-' + T)) tab(T);
 });
+loadWx();
 </script>
 </body>
 </html>

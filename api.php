@@ -6,6 +6,7 @@ require __DIR__ . '/rules.php';
 require __DIR__ . '/lib/asr_clean.php';
 require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
+require __DIR__ . '/lib/patient_view.php';
 require __DIR__ . '/lib/followup.php';
 require __DIR__ . '/lib/decoction.php';
 require __DIR__ . '/lib/pay.php';
@@ -25,6 +26,7 @@ require __DIR__ . '/lib/tongue.php';
 require __DIR__ . '/lib/lab.php';
 require __DIR__ . '/lib/mkt.php';
 require __DIR__ . '/lib/comm.php';
+require __DIR__ . '/lib/wx.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -36,7 +38,7 @@ set_error_handler(function ($no, $str, $file, $line) {
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
 /* 患者自助查询为公开接口（三要素验证），其余一律要求登录 */
-if (!in_array($act, ['patient_self_query', 'appt_book', 'appt_mine', 'appt_now', 'appt_doctors', 'appt_slots_view', 'appt_queue_board'], true)) need_login();
+if (!in_array($act, ['patient_self_query', 'appt_book', 'appt_mine', 'appt_now', 'appt_doctors', 'appt_slots_view', 'appt_queue_board', 'wx_login', 'wx_my'], true)) need_login();
 $pdo = db();
 
 /* 去除历史数据中混入正文的 AI 标注行（免责声明统一在单据底部） */
@@ -48,9 +50,6 @@ function appt_slots($d) {
     return $d === '上午' ? $am : $pm;
 }
 
-function strip_ai_note($s) {
-    return str_replace(['本整理由 AI 生成，请医生核对', '本整理由AI生成，请医生核对'], '', (string)$s);
-}
 
 function fail(string $msg, int $code = 400) {
     http_response_code($code);
@@ -602,14 +601,6 @@ function patient_history(int $patient_id, int $exclude_vid = 0): array {
 
 function queue_timeout_min(): int { return 10; }
 function queue_rank(): string { return "FIELD(time_period,'上午','下午'), queue_no ASC, id ASC"; }
-/* 屏显/叫号台用的姓名脱敏：保留姓，其余用 ●（大屏挂在诊室外，公开可见） */
-function queue_mask_name(string $n): string {
-    $n = trim($n);
-    if ($n === '') return '—';
-    $len = mb_strlen($n);
-    if ($len <= 1) return $n;
-    return mb_substr($n, 0, 1) . str_repeat('●', min(3, $len - 1));
-}
 /* 一条预约的可计算状态：叫号已过多久、是否建议过号 */
 function queue_row_ext(array $r): array {
     $el = 0;
@@ -1575,6 +1566,58 @@ case 'comm_export': {
     exit;
 }
 
+/* ===== 微诊所微信端（患者自助门户，公开）=====
+ * 与 patient_self_query 的差别：这里换一次凭证就能长期用，不用每次填三要素。
+ * wx_login 是公开接口（患者没有诊所账号），三要素验证通过当场发凭证；
+ * wx_my 凭凭证读自己的记录——凭证只授权"读自己"，不授权改任何东西。 */
+case 'wx_login': {
+    $name = trim($_POST['name'] ?? '');
+    $phone = trim($_POST['phone'] ?? '');
+    $idc = preg_replace('/\s+/', '', trim($_POST['id_card'] ?? ''));
+    if ($name === '' || $phone === '' || $idc === '') fail('请填写姓名、电话和身份证号');
+    $st = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone=? AND id_card=? AND is_deleted=0 ORDER BY id DESC');
+    $st->execute([$name, $phone, $idc]);
+    $pids = $st->fetchAll(PDO::FETCH_COLUMN);
+    if (!$pids) fail('未查询到匹配的就诊记录，请核对姓名/电话/身份证号');
+    /* 同人可能有多条档案（历史重复建档）：凭证挂最新那条，wx_my 只按这一条取，
+     * 避免把"同名的另一个人"的记录混进来。 */
+    try { $r = wx_token_new($pdo, (int)$pids[0], '自助绑定（三要素验证）', 0, '自助', 180); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['token' => $r['token'], 'expires_at' => $r['expires_at'], 'days' => $r['days'],
+        'patient' => wx_patient_brief($pdo, (int)$pids[0])]);
+}
+case 'wx_my': {
+    $t = trim((string)($_POST['token'] ?? ($_GET['token'] ?? '')));
+    try { $r = wx_my($pdo, $t, 365); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 401); }
+    ok($r);
+}
+case 'wx_token_make': {
+    require_perm('wx_token');
+    $u = current_user();
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $days = (int)($_POST['days'] ?? 180);
+    $label = trim((string)($_POST['label'] ?? ''));
+    try { $r = wx_token_new($pdo, $pid, $label === '' ? '诊所发放' : $label, $u['uid'], $u['username'], $days); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['patient' => wx_patient_brief($pdo, $pid), 'tokens' => wx_token_list($pdo, $pid)]);
+}
+case 'wx_token_list': {
+    require_perm('wx_token');
+    $pid = (int)($_GET['patient_id'] ?? ($_POST['patient_id'] ?? 0));
+    ok(['tokens' => wx_token_list($pdo, $pid), 'stats' => wx_stats($pdo)]);
+}
+case 'wx_token_revoke': {
+    require_perm('wx_token');
+    $id = (int)($_POST['id'] ?? 0);
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    try { wx_token_revoke($pdo, $id, $pid); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['tokens' => wx_token_list($pdo, $pid), 'stats' => wx_stats($pdo)]);
+}
+case 'wx_stats': {
+    require_perm('wx_token');
+    ok(['stats' => wx_stats($pdo)]);
+}
+
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
 case 'export': {
     $cid = (int)($_GET['case_id'] ?? 0);
@@ -1817,68 +1860,9 @@ case 'patient_self_query': {
     $st->execute([$name, $phone, $idc]);
     $pids = $st->fetchAll(PDO::FETCH_COLUMN);
     if (!$pids) fail('未查询到匹配的就诊记录，请核对姓名/电话/身份证号');
-    $in = implode(',', array_fill(0, count($pids), '?'));
-    $st = $pdo->prepare("SELECT v.id, v.registered_at, v.status, o.diagnosis, o.chief_complaint, o.present_illness,
-        o.physical_exam, o.inspection, o.notes
-        FROM visits v LEFT JOIN opd_records o ON o.visit_id = v.id
-        WHERE v.patient_id IN ($in) AND v.registered_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-        ORDER BY v.registered_at DESC");
-    $st->execute($pids);
-    $visits = $st->fetchAll();
-    $out = [];
-    foreach ($visits as $v) {
-        $rst = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
-        $rst->execute([$v['id']]);
-        $rxs = [];
-        foreach ($rst->fetchAll() as $r) {
-            $items = json_decode((string)$r['items'], true) ?: [];
-            $names = [];
-            foreach ($items as $it) {
-                if ($r['type'] === 'chinese') {
-                    $names[] = ($it['name'] ?? '') . (($it['prep'] ?? '') ? '（' . $it['prep'] . '）' : '') . ' ' . ($it['qty'] ?? '') . 'g' . (($it['decoct'] ?? '') ? '，' . $it['decoct'] : '');
-                } else {
-                    $names[] = ($it['name'] ?? '') . (isset($it['dose']) ? ' ' . ($it['dose'] ?? '') : '');
-                }
-            }
-            if ($names) {
-                $rxName = ['western' => '西药处方', 'chinese' => '中药处方', 'infusion' => '输液处方'][$r['type']] ?? $r['type'];
-                if ($r['type'] === 'chinese' && (int)($r['doses'] ?? 0) > 0) $rxName .= '（×' . (int)$r['doses'] . '剂）';
-                $rxs[] = ['type' => $r['type'], 'label' => $rxName, 'items' => $names];
-            }
-        }
-        $ins = json_decode((string)($v['inspection'] ?? '[]'), true) ?: [];
-        $ist = $pdo->prepare('SELECT path, type, ai_result FROM visit_images WHERE visit_id=? ORDER BY id');
-        $ist->execute([$v['id']]);
-        $photos = array_map(function ($x) {
-            /* AI 分析精简：只保留前 160 字摘要 */
-            $ai = trim((string)($x['ai_result'] ?? ''));
-            if (mb_strlen($ai) > 160) $ai = mb_substr($ai, 0, 160) . '…';
-            return ['path' => $x['path'], 'type' => $x['type'], 'ai' => $ai];
-        }, $ist->fetchAll());
-        $out[] = [
-            'visit_id' => (int)$v['id'],
-            'photos' => $photos,
-            'date' => substr((string)$v['registered_at'], 0, 16),
-            'status' => $v['status'],
-            'diagnosis' => strip_ai_note((string)($v['diagnosis'] ?? '')),
-            'chief_complaint' => strip_ai_note((string)($v['chief_complaint'] ?? '')),
-            'present_illness' => strip_ai_note((string)($v['present_illness'] ?? '')),
-            'physical_exam' => strip_ai_note((string)($v['physical_exam'] ?? '')),
-            'inspection' => $ins,
-            'notes' => strip_ai_note((string)($v['notes'] ?? '')),
-            'prescriptions' => $rxs,
-        ];
-    }
-    /* 站内信：三要素验证通过才读得到（营销触达的 inbox 渠道落在这里）。
-     * 读到即记已读——患者能看到"什么时候发的、读没读过"，诊所也能确认消息确实送达。 */
-    $msgs = [];
-    foreach ($pids as $pid) {
-        foreach (mkt_inbox($pdo, (int)$pid, 20) as $m) {
-            $msgs[] = ['campaign' => $m['campaign'], 'content' => $m['content'], 'sent_at' => substr((string)$m['sent_at'], 0, 16),
-                'read' => $m['read_at'] !== null];
-            if ($m['read_at'] === null) $pdo->prepare('UPDATE mkt_targets SET read_at=NOW() WHERE id=?')->execute([(int)$m['id']]);
-        }
-    }
+    /* 组装统一走 lib/patient_view.php（微信端 wx.php 用同一份实现，只是回看天数更长） */
+    $out = patient_visits_brief($pdo, $pids, 7);
+    $msgs = patient_inbox_brief($pdo, $pids, 20, true);
     ok(['patient' => $name, 'visits' => $out, 'messages' => $msgs]);
 }
 

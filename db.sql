@@ -1454,3 +1454,22 @@ INSERT IGNORE INTO comm_rules (kind,role,rate,tier_json,note) VALUES
 ('drug','doctor',5.000,'','西药费提成 5%'),
 ('treat','doctor',10.000,'','治疗费提成 10%'),
 ('all','cashier',2.000,'','收费员按实收金额 2%');
+
+/* ===== 微诊所微信端（2026-12-01）===== */
+CREATE TABLE IF NOT EXISTS `wx_tokens` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `token_hash` char(64) NOT NULL COMMENT 'sha256(明文)，明文只在生成时返回一次',
+  `patient_id` int(11) NOT NULL,
+  `label` varchar(60) NOT NULL DEFAULT '' COMMENT '用途说明（谁发的、什么场景）',
+  `expires_at` datetime NOT NULL,
+  `revoked` tinyint(1) NOT NULL DEFAULT '0',
+  `last_used_at` datetime DEFAULT NULL,
+  `use_cnt` int(11) NOT NULL DEFAULT '0',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_hash` (`token_hash`),
+  KEY `idx_pid` (`patient_id`,`id`),
+  KEY `idx_exp` (`revoked`,`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者微信端访问凭证（只存哈希）';
