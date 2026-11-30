@@ -858,6 +858,62 @@ CREATE TABLE IF NOT EXISTS `trace_reports` (
   KEY `idx_time` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='追溯码上报留痕';
 
+-- ---------- insurance_catalog ----------
+CREATE TABLE IF NOT EXISTS `insurance_catalog` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `kind` enum('reg','herb','drug','infusion','treat','exam','other') NOT NULL DEFAULT 'other' COMMENT '品种类型（与 charge_items.kind 对齐）',
+  `ref_id` int(11) NOT NULL DEFAULT 0 COMMENT '本系统品种ID（drug_dict/procedure_dict）',
+  `ins_code` varchar(30) NOT NULL COMMENT '医保编码（贯标码）',
+  `ins_name` varchar(120) NOT NULL DEFAULT '' COMMENT '医保目录名称',
+  `price_limit` decimal(12,4) NOT NULL DEFAULT '0.0000' COMMENT '目录限价（0=不限价）',
+  `self_pay_ratio` decimal(6,4) NOT NULL DEFAULT '0.0000' COMMENT '自费比例（0.2=自费20%）',
+  `enabled` tinyint(1) NOT NULL DEFAULT '1',
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kind_ref` (`kind`,`ref_id`),
+  UNIQUE KEY `uk_code` (`ins_code`),
+  KEY `idx_kind` (`kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='医保目录对码（品种↔医保编码一对一）';
+
+-- ---------- insurance_settlements ----------
+CREATE TABLE IF NOT EXISTS `insurance_settlements` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `charge_order_id` int(11) NOT NULL COMMENT '收费单（一张单只能结算一次）',
+  `patient_id` int(11) NOT NULL DEFAULT 0,
+  `total` decimal(10,2) NOT NULL DEFAULT '0.00' COMMENT '收费单总额',
+  `insurance_pay` decimal(10,2) NOT NULL DEFAULT '0.00' COMMENT '医保支付',
+  `self_pay` decimal(10,2) NOT NULL DEFAULT '0.00' COMMENT '个人自付',
+  `status` enum('pending','settled','failed') NOT NULL DEFAULT 'pending',
+  `settle_no` varchar(40) NOT NULL DEFAULT '' COMMENT '医保结算流水号（上报成功回填）',
+  `reported_at` datetime DEFAULT NULL,
+  `report_msg` varchar(255) NOT NULL DEFAULT '',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order` (`charge_order_id`),
+  KEY `idx_status_time` (`status`,`created_at`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='医保结算记录（一收费单一行）';
+
+-- ---------- insurance_report_logs ----------
+CREATE TABLE IF NOT EXISTS `insurance_report_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `settlement_id` int(11) NOT NULL,
+  `ok` tinyint(1) NOT NULL DEFAULT 0,
+  `msg` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_settle` (`settlement_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='医保上报留痕';
+
 -- ---------- member_packages ----------
 CREATE TABLE IF NOT EXISTS `member_packages` (
   `id` int(11) NOT NULL AUTO_INCREMENT,

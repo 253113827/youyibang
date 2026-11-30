@@ -52,15 +52,7 @@ $mStart = date('Y-m-01');
 </style>
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="reception.php">门诊</a>
-  <a href="patients.php">患者管理</a>
-  <a href="analytics.php">数据分析</a>
-  <a href="report.php">业绩报表</a>
-  <a class="act" href="export.php">数据导出</a>
-  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='export.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="wrap">
   <div class="hd"><h2>📤 数据导出中心</h2></div>

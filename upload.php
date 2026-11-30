@@ -80,18 +80,7 @@ table.dt tr:hover td{background:#f8fbfa}
 <link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="reception.php">门诊</a>
-  <a href="index.php">医案问诊</a>
-  <a href="patients.php">患者管理</a>
-  <a href="analytics.php">数据分析</a>
-  <a href="upload.php" class="act">数据导入</a>
-<?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
-  <a href="users.php">账号管理</a>
-<?php endif; ?>
-  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='upload.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="wrap">
   <div class="hd">

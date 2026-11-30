@@ -97,20 +97,7 @@ $tab = ($_GET['tab'] ?? '') === 'list' ? 'list' : 'cand';
 </style>
 </head>
 <body>
-<div class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="index.php">工作台</a>
-  <a href="reception.php">接诊</a>
-  <a href="charge.php">收费</a>
-  <a href="dispense.php">发药</a>
-  <a href="decoction.php" class="act">代煎快递</a>
-  <a href="therapy.php">理疗执行</a>
-  <a href="trace.php">追溯码</a>
-  <a href="stock.php">库存</a>
-  <a href="member.php">会员储值</a>
-  <a href="followup.php">客户维护</a>
-  <span class="right"><a href="logout.php">退出</a></span>
-</div>
+<?php $NAV_CURRENT='decoction.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="wrap">
   <div class="hd">

@@ -70,20 +70,7 @@ table.t tr.row:hover { background:#f7faff; cursor:pointer; }
 <link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <span class="clinic">福俭堂国医馆</span>
-  <a href="reception.php">门诊</a>
-  <a href="index.php">医案问诊</a>
-  <a href="patients.php">患者管理</a>
-  <a href="appointment_admin.php">预约管理</a>
-  <a href="charge.php">收费</a>
-  <a href="dispense.php">药房</a>
-  <a href="stock.php">库存</a>
-  <a href="reconcile.php">核销</a>
-  <a class="act" href="audit.php">审计</a>
-  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
-</nav>
+<?php $NAV_CURRENT='audit.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="subbar">
   <input type="date" id="f_from" onchange="loadList()">

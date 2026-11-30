@@ -12,6 +12,7 @@ require __DIR__ . '/lib/pay.php';
 require __DIR__ . '/lib/member.php';
 require __DIR__ . '/lib/therapy.php';
 require __DIR__ . '/lib/trace.php';
+require __DIR__ . '/lib/insurance.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -5163,6 +5164,78 @@ case 'trace_report': {
         'summary' => '追溯码上报：' . $r['cnt'] . ' 条，成功 ' . $r['ok'] . ' 条，失败 ' . $r['fail'] . ' 条',
     ]);
     ok($r);
+}
+
+/* ============ 医保合规 ============
+ * 三件事：品种对码（贯标）、结算前合规扫描（防拒付）、结算上报与日对账（防稽核）。
+ * 规则与金额口径全在 lib/insurance.php：接口只做参数校验、落库、审计。 */
+case 'ins_stats': {
+    require_perm('ins_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-01')));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['from' => $from, 'to' => $to, 'stats' => ins_stats($pdo, $from, $to),
+        'statuses' => ins_status_map(), 'kinds' => ins_kind_map()]);
+}
+case 'ins_catalog_list': {
+    require_perm('ins_view');
+    ok(['rows' => ins_catalog_list($pdo, trim((string)($_GET['kind'] ?? '')), trim((string)($_GET['kw'] ?? ''))),
+        'unmapped' => ins_unmapped($pdo, 100), 'kinds' => ins_kind_map()]);
+}
+case 'ins_catalog_save': {
+    require_perm('ins_edit');
+    $u = current_user();
+    try {
+        $r = ins_catalog_save($pdo, trim((string)($_POST['kind'] ?? 'other')), (int)($_POST['ref_id'] ?? 0),
+            (string)($_POST['ins_code'] ?? ''), (string)($_POST['ins_name'] ?? ''),
+            (float)($_POST['price_limit'] ?? 0), (float)($_POST['self_pay_ratio'] ?? 0),
+            (int)($_POST['enabled'] ?? 1), (int)$u['uid'], (string)$u['username']);
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('ins_catalog_save', 'insurance', (string)$r['id'], [
+        'summary' => '医保对码：' . $r['kind'] . ' #' . $r['ref_id'] . ' → ' . $r['ins_code']
+            . ($r['price_limit'] > 0 ? '（限价 ' . $r['price_limit'] . '）' : '') . '，自费 ' . round((float)$r['self_pay_ratio'] * 100, 1) . '%',
+    ]);
+    ok(['row' => $r]);
+}
+case 'ins_check': {
+    require_perm('ins_view');
+    $oid = (int)($_GET['order_id'] ?? $_POST['order_id'] ?? 0);
+    try { $r = ins_check_order($pdo, $oid); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
+}
+case 'ins_settle': {
+    require_perm('ins_edit');
+    $u = current_user();
+    try { $s = ins_settle($pdo, (int)($_POST['order_id'] ?? 0), (int)$u['uid'], (string)$u['username'], trim((string)($_POST['note'] ?? ''))); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('ins_settle', 'insurance', (string)$s['id'], [
+        'patient_id' => (int)$s['patient_id'],
+        'summary' => '医保结算：单 ' . $s['order_no'] . '，总额 ' . $s['total'] . ' 元，医保 ' . $s['insurance_pay'] . ' 元，自费 ' . $s['self_pay'] . ' 元',
+    ]);
+    ok(['settlement' => $s]);
+}
+case 'ins_report': {
+    require_perm('ins_edit');
+    $u = current_user();
+    try { $s = ins_report($pdo, (int)($_POST['settlement_id'] ?? 0), (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('ins_report', 'insurance', (string)$s['id'], [
+        'patient_id' => (int)$s['patient_id'],
+        'summary' => '医保上报：结算 ' . $s['settle_no'] . '（医保 ' . $s['insurance_pay'] . ' 元）',
+    ]);
+    ok(['settlement' => $s]);
+}
+case 'ins_day': {
+    require_perm('ins_view');
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    ok(['date' => $date, 'rows' => ins_settlements_of_day($pdo, $date)]);
+}
+case 'ins_reconcile': {
+    require_perm('ins_view');
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    ok(ins_reconcile($pdo, $date));
 }
 
 /* ============ 三单联动核销：当日 / 单就诊 ============ */

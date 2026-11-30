@@ -58,25 +58,7 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
 <link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="reception.php">门诊</a>
-  <a class="act" href="index.php">医案问诊</a>
-  <a href="patient_query.php">🔎 患者查询</a>
-  <a href="appointment.php">📅 预约挂号</a>
-  <a href="charge.php">收费</a>
-  <?php if (can('dispense')): ?><a href="dispense.php">药房</a><?php endif; ?>
-  <?php if (can('decoction_view')): ?><a href="decoction.php">代煎快递</a><?php endif; ?>
-  <?php if (can('therapy_view')): ?><a href="therapy.php">理疗执行</a><?php endif; ?>
-  <?php if (can('trace_view')): ?><a href="trace.php">追溯码</a><?php endif; ?>
-  <?php if (can('member_view')): ?><a href="member.php">会员储值</a><?php endif; ?>
-  <?php if (can('stock_edit') || can('drug_master')): ?><a href="stock.php">库存</a><?php endif; ?>
-  <?php if (can('followup_view')): ?><a href="followup.php">客户维护</a><?php endif; ?>
-  <?php if (can('report_view')): ?><a href="analytics.php">统计</a><a href="report.php">业绩</a><?php endif; ?>
-  <?php if (can('audit_view')): ?><a href="audit.php">审计</a><?php endif; ?>
-  <?php if (can('export_data')): ?><a href="export.php">导出</a><?php endif; ?>
-  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='index.php'; include __DIR__.'/nav.php'; ?>
 <header class="top">
   <span class="logo">医案列表</span>
 </header>

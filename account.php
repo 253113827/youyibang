@@ -40,14 +40,7 @@ input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d3dce6
 </style>
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="reception.php">门诊</a>
-  <a href="patients.php">患者管理</a>
-  <a href="analytics.php">数据分析</a>
-  <a class="act" href="account.php">我的账号</a>
-  <span class="right"><a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='account.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="wrap">
   <div class="card">

@@ -56,14 +56,7 @@ body { background:#f5f6f7; }
 <link rel="stylesheet" href="assets/mobile.css?v=1">
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="reception.php">门诊</a>
-  <a href="index.php">医案问诊</a>
-  <a href="patients.php">患者管理</a>
-  <a class="act" href="appointment_admin.php">预约管理</a>
-  <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='appointment_admin.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="awrap">
   <div class="atop">

@@ -66,8 +66,8 @@ bt, dt = tabs(base), tabs(db)
 need=['appointments','appt_settings','visit_images','visit_recordings','followup_tasks',
       'charge_orders','stock_moves','patient_tags','audit_logs',
       'decoction_orders','decoction_logs','member_cards','member_logs','member_package_orders',
-      'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports']
-for cond,name in [(len(bt)>=49,'基线表数≥49（实际%d）'%len(bt)), (len(dt)>=49,'db.sql 表数≥49（实际%d）'%len(dt))]:
+      'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports','insurance_catalog','insurance_settlements']
+for cond,name in [(len(bt)>=52,'基线表数≥52（实际%d）'%len(bt)), (len(dt)>=52,'db.sql 表数≥52（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
@@ -84,6 +84,16 @@ echo "== 7. 敏感文件不入库 =="
 if git ls-files | grep -qx "config.php"; then bad "config.php 被纳入版本库（含数据库密码）"; else ok "config.php 未入库"; fi
 if git ls-files | grep -q "^\.evidence/"; then bad ".evidence 被纳入版本库"; else ok ".evidence 未入库"; fi
 
+echo "== 8. 导航必须单点（不得在各页各写一份）=="
+# 历史缺陷：24 个页面各写一份导航，共 6 种口径（条目 8~14 不等、文案两套、新入口只在自身页可见）
+NB=$(grep -l 'class="navbar"' *.php | wc -l | tr -d ' ')
+if [ "$NB" = "1" ] && grep -q 'class="navbar"' nav.php; then ok "导航只在 nav.php 定义（其余页引用）"; else bad "导航被 $NB 个文件各自定义，口径会漂移"; fi
+PAGES=$(grep -l 'include __DIR__.*nav\.php' *.php | wc -l | tr -d ' ')
+if [ "$PAGES" -ge 23 ]; then ok "引用 nav.php 的页面 $PAGES 个"; else bad "只有 $PAGES 个页面引用 nav.php（应覆盖全部带导航的页面）"; fi
+# 反向验证：任一页面若还硬编码导航链接即为漏改
+HARD=$(grep -l 'href="therapy.php">理疗执行' *.php | wc -l | tr -d ' ')
+if [ "$HARD" = "0" ]; then ok "无页面残留硬编码导航链接"; else bad "$HARD 个页面仍有硬编码导航链接"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     echo "== 8. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
@@ -93,7 +103,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判

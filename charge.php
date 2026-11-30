@@ -92,23 +92,7 @@ table.items td.r, table.items th.r { text-align:right; }
 <link rel="stylesheet" href="assets/mobile-3col.css?v=1">
 </head>
 <body>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <span class="clinic">福俭堂国医馆</span>
-  <a href="reception.php">门诊</a>
-  <a href="index.php">医案问诊</a>
-  <a href="patients.php">患者管理</a>
-  <a href="appointment_admin.php">预约管理</a>
-  <a class="act" href="charge.php">收费</a>
-  <?php if (can('dispense')): ?><a href="dispense.php">药房</a><?php endif; ?>
-  <?php if (can('decoction_view')): ?><a href="decoction.php">代煎快递</a><?php endif; ?>
-  <?php if (can('therapy_view')): ?><a href="therapy.php">理疗执行</a><?php endif; ?>
-  <?php if (can('trace_view')): ?><a href="trace.php">追溯码</a><?php endif; ?>
-  <?php if (can('member_view')): ?><a href="member.php">会员储值</a><?php endif; ?>
-  <span class="mod dis">执行</span><span class="mod dis">检查</span>
-  <?php if (can('stock_edit') || can('drug_master')): ?><a href="stock.php">库存</a><?php endif; ?>
-  <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
-</nav>
+<?php $NAV_CURRENT='charge.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="subbar">
   <input type="date" id="fdate" onchange="switchDate(this.value)">

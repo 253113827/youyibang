@@ -82,18 +82,7 @@ $canEdit = can('trace_edit');
 </style>
 </head>
 <body>
-<div class="navbar">
-  <span class="logo">有医帮</span>
-  <a href="index.php">工作台</a>
-  <a href="reception.php">接诊</a>
-  <a href="charge.php">收费</a>
-  <a href="member.php">会员储值</a>
-  <a href="therapy.php">理疗执行</a>
-  <a href="followup.php">客户维护</a>
-  <a href="decoction.php">代煎快递</a>
-  <?php if (can('trace_view')): ?><a href="trace.php" class="act">追溯码</a><?php endif; ?>
-  <span class="right"><a href="logout.php">退出</a></span>
-</div>
+<?php $NAV_CURRENT='trace.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="wrap">
   <div class="hd">

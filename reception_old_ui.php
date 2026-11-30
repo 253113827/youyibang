@@ -114,13 +114,7 @@ table.rx input, table.rx select { width:100%; border:0; font:inherit; box-sizing
   <button class="btn sm" onclick="document.body.dataset.view='mid'">接诊</button>
   <button class="btn gray sm" onclick="document.body.dataset.view='dx'">AI/历史</button>
 </div>
-<nav class="navbar">
-  <span class="logo">有医帮</span>
-  <a class="act" href="reception.php">门诊</a>
-  <a href="index.php">医案问诊</a>
-  <span class="mod dis">预约</span><span class="mod dis">收费</span><span class="mod dis">药房</span><span class="mod dis">库存</span><span class="mod dis">统计</span>
-  <span class="right"><a href="logout.php">退出</a></span>
-</nav>
+<?php $NAV_CURRENT='reception_old_ui.php'; include __DIR__.'/nav.php'; ?>
 
 <div class="workspace">
 <!-- 左栏：队列 -->
