@@ -65,8 +65,8 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
   <a href="patient_query.php">🔎 患者查询</a>
   <a href="appointment.php">📅 预约挂号</a>
   <a href="charge.php">收费</a>
-  <a href="dispense.php">药房</a>
-  <a href="stock.php">库存</a>
+  <?php if (can('dispense')): ?><a href="dispense.php">药房</a><?php endif; ?>
+  <?php if (can('stock_edit') || can('drug_master')): ?><a href="stock.php">库存</a><?php endif; ?>
   <?php if (can('followup_view')): ?><a href="followup.php">客户维护</a><?php endif; ?>
   <?php if (can('report_view')): ?><a href="analytics.php">统计</a><a href="report.php">业绩</a><?php endif; ?>
   <?php if (can('audit_view')): ?><a href="audit.php">审计</a><?php endif; ?>

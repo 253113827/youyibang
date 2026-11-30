@@ -10,7 +10,7 @@ function perm_matrix(): array {
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
                         'followup_view', 'followup_edit', 'patient_edit'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
-                        'followup_view'],
+                        'followup_view', 'queue_manage'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data'],
         'assistant' => ['patient_edit', 'queue_manage', 'export_data', 'followup_view', 'followup_edit'],
     ];

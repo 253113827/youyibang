@@ -3,7 +3,10 @@
  * 只读页面：按时间/操作人/动作/对象检索留痕，详情展示改动前后值与差异。
  * 权限：audit_view（admin/doctor/cashier/pharmacy 有，assistant 无）。 */
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
+/* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。审计页需要审计查看能力 */
+if (!(can('audit_view'))) { header('Location: index.php'); exit; }
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">

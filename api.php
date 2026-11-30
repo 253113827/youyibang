@@ -1545,6 +1545,7 @@ case 'appt_import_parse': {
 }
 /* 导入确认落库：date+doctor+list（name/phone/period/time_slot），排号按时段顺序，重复跳过 */
 case 'appt_import_commit': {
+    require_perm('queue_manage');
     $doctor = trim($_POST['doctor'] ?? '');
     $date = trim($_POST['date'] ?? '');
     $list = json_decode($_POST['list'] ?? '[]', true);
@@ -1643,6 +1644,7 @@ case 'appt_walkin': {
 
 /* 医生端代录预约（现场挂号/电话/复诊），可占用预留号 */
 case 'appt_admin_book': {
+    require_perm('queue_manage');
     $name = trim($_POST['name'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
     $idc = preg_replace('/\s+/', '', trim($_POST['id_card'] ?? ''));
@@ -1831,6 +1833,7 @@ case 'appt_requeue': {
 }
 
 case 'appt_set_status': {
+    require_perm('queue_manage');
     $id = (int)($_POST['id'] ?? 0);
     $s = $_POST['status'] ?? '';
     $map = ['in_visit' => 'in_visit', 'done' => 'done', 'cancelled' => 'cancelled', 'noshow' => 'noshow', 'pending' => 'pending'];
@@ -1928,6 +1931,7 @@ case 'work_summary': {
 }
 /* 诊前提醒：某日期的预约清单（默认明天），供短信/微信提醒 */
 case 'appt_remind_list': {
+    require_perm('queue_manage');
     $d = $_GET['date'] ?? date('Y-m-d', strtotime('+1 day'));
     $st = $pdo->prepare("SELECT name, gender, age, phone, visit_date, time_period, time_slot, doctor, queue_no FROM appointments WHERE visit_date=? AND status='pending' ORDER BY time_period, time_slot, queue_no");
     $st->execute([$d]);
@@ -1940,6 +1944,7 @@ case 'appt_slots_get': {
         'reserve' => (int)($pdo->query("SELECT v FROM appt_settings WHERE k='reserve_slots'")->fetchColumn() ?: 0)]);
 }
 case 'appt_slots_set': {
+    require_perm('queue_manage');
     $am = max(1, min(50, (int)($_POST['am_slots'] ?? 10)));
     $pm = max(1, min(50, (int)($_POST['pm_slots'] ?? 10)));
     $rv = max(0, min(20, (int)($_POST['reserve_slots'] ?? 0)));

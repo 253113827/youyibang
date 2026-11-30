@@ -3,7 +3,10 @@
  * 布局：深蓝导航栏 | 左栏患者队列 | 中栏病历处方（黄色编辑区） | 右栏智能诊断
  * v3：按截图还原 UI，功能逻辑（JS/API/ID）不变 */
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
+/* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。接诊台需要病历编辑或叫号管理能力 */
+if (!(can('opd_edit') || can('queue_manage'))) { header('Location: index.php'); exit; }
 $uid = (int)($_SESSION['uid'] ?? 1);
 ?>
 <!DOCTYPE html>

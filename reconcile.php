@@ -3,7 +3,10 @@
  * 核对 处方 / 收费单 / 发药单 一致性：未收费、已收费未发药、金额不一致、无处方却发药。
  * 只读核对，不改数据；发现问题跳转到收费台或药房处理。 */
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
+/* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。三单核销需要日结或报表能力 */
+if (!(can('cashier_close') || can('report_view'))) { header('Location: index.php'); exit; }
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">

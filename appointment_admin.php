@@ -1,7 +1,10 @@
 <?php
 /* 福俭堂国医馆 - 预约管理（医生端：叫号/就诊/完成/爽约 + 号源设置） */
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
+/* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。预约管理需要叫号与调序能力 */
+if (!(can('queue_manage'))) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!DOCTYPE html>

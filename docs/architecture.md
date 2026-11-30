@@ -36,3 +36,35 @@
 
 ## 七、部署
 宝塔站点根目录（服务器上确认），代码 rsync 上传，SQL 导入建表，服务器上实测大模型连通后写入 config.php（双地址故障切换）。
+
+### 页面层访问控制（2026-11-30 补齐）
+
+导航栏按权限隐藏入口只是「不给看」，不是「不让进」——用户直接敲 URL、或用浏览器历史、或从外部链接跳进来，页面照样打开，页面里的按钮照样能点，直到点下去才被接口层 403。这是典型的两层不一致：**接口有校验、页面没有**。
+
+实测缺口：`charge.php`、`dispense.php`、`stock.php`、`audit.php`、`reconcile.php`、`family.php`、`reception.php`、`appointment_admin.php` 八个页面此前只有 `need_login()`，任何登录用户直接输 URL 就能进。
+
+统一修法：每个业务页面在 `need_login()` 之后加一道能力守卫，不通过就跳 `index.php`。守卫条件按页面主能力取，取不到就拒绝（白名单式，不是黑名单式）：
+
+| 页面 | 守卫能力 |
+|---|---|
+| `charge.php` 收费台 | `charge_pay` 或 `report_view` |
+| `dispense.php` 发药台 | `dispense` |
+| `stock.php` 库存台账 | `stock_edit` 或 `drug_master` |
+| `audit.php` 审计 | `audit_view` |
+| `reconcile.php` 三单核销 | `cashier_close` 或 `report_view` |
+| `family.php` 家庭档案 | `patient_edit` |
+| `reception.php` 接诊台 | `opd_edit` 或 `queue_manage` |
+| `appointment_admin.php` 预约管理 | `queue_manage` |
+
+配套的两处矩阵调整：
+- `cashier` 补 `queue_manage`——小诊所收费员普遍兼前台，不给就会在预约管理页被拦。
+- `doctor` 补 `patient_edit`——医生改患者档案（`update_patient`/`create_patient` 等）原先**完全没校验**，而矩阵里医生又没有这个能力，等于「谁都能改、医生反而不算有资格」。11 个患者写接口现已统一挂 `patient_edit`。
+
+预约类接口同样补了权限：`appt_admin_book`/`appt_set_status`/`appt_slots_set`/`appt_import_commit`/`appt_remind_list` 五个此前无校验，现统一 `queue_manage`。公开白名单里的 `appt_book`/`appt_mine`/`appt_now`/`appt_doctors`/`appt_slots_view`/`appt_queue_board` 保持公开（患者端要用）。
+
+验收（线上实测，角色 test_cashier / test_doctor）：
+- 收费员：`charge.php` 200、`audit.php` 200、`reception.php` 200、`appointment_admin.php` 200、`reconcile.php` 200、`followup.php` 200；`dispense.php` 302、`stock.php` 302、`family.php` 302。
+- 医生：`charge.php` 200、`audit.php` 200、`appointment_admin.php` 200、`reception.php` 200、`family.php` 200；`dispense.php` 302、`stock.php` 302。
+- 接口：`appt_remind_list` 收费员 200、未登录 401；公开的 `appt_doctors` 未登录仍 200。
+
+已知边界：守卫只到「页面能不能进」，页面内单个按钮的可用性仍靠前端按 `can()` 渲染 + 接口层二次校验；页面级守卫不做参数级（例如收费员能进收费台，但作废按钮要 `charge_void`，他点了仍会被接口拒）。这是有意分层——页面守卫拦「不该来的人」，接口校验拦「不该做的事」。
