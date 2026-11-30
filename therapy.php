@@ -22,6 +22,7 @@ $today = date('Y-m-d');
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>理疗预约与执行 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
+<script src="assets/localdate.js"></script>
 <style>
 .navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
 .navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
@@ -203,8 +204,8 @@ function switchTab(t) {
 }
 
 async function boot() {
-  DAY = document.getElementById('day').value || new Date().toISOString().slice(0, 10);
-  document.getElementById('dayHint').textContent = DAY === new Date().toISOString().slice(0, 10) ? '（今天）' : '';
+  DAY = document.getElementById('day').value || ymdLocal();
+  document.getElementById('dayHint').textContent = isTodayYmd(DAY) ? '（今天）' : '';
   try {
     const s = await api('therapy_stats&date=' + DAY);
     const d = s.stats || {};
@@ -406,7 +407,7 @@ async function openOrderDlg() {
     + '<div class="row"><label>项目</label><select id="fProc" style="flex:1">' + dictOptions(DICT[0] ? DICT[0].id : 0) + '</select></div>'
     + '<div class="row"><label>次数</label><input type="number" id="fTimes" value="10" min="1" max="200" style="width:90px">'
     + '<label style="min-width:auto">金额</label><input type="number" id="fAmount" value="0" step="0.01" style="width:110px">'
-    + '<label style="min-width:auto">有效期</label><input type="date" id="fValid" value="' + new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10) + '"></div>'
+    + '<label style="min-width:auto">有效期</label><input type="date" id="fValid" value="' + ymdLocal(new Date(Date.now() + 365 * 864e5)) + '"></div>'
     + '<div class="row"><label>备注</label><input id="fNote" style="flex:1" placeholder="如：收费单号 / 赠送次数说明"></div>'
     + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
     + '<button class="btn" onclick="saveOrder()">开单</button></div>');

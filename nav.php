@@ -28,6 +28,8 @@ $navItems = [
     ['clinic.php',    '门店',     'clinic_view'],
     ['webhook.php',   '对接',     'webhook_view'],
     ['daily.php',     '日报',     'daily_view'],
+    ['tongue.php',    '舌诊',     'tongue_view'],
+    ['lab.php',       '检验',     'lab_view'],
     ['analytics.php', '统计',     'report_view'],
     ['report.php',    '业绩',     'report_view'],
     ['audit.php',     '审计',     'audit_view'],

@@ -68,8 +68,8 @@ need=['appointments','appt_settings','visit_images','visit_recordings','followup
       'decoction_orders','decoction_logs','member_cards','member_logs','member_package_orders',
       'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports','insurance_catalog','insurance_settlements','rx_check_logs',
       'emr_access_logs','reg_reports','reg_report_logs','drug_kb','clinics',
-      'webhook_subs','webhook_deliveries','api_keys','daily_reports']
-for cond,name in [(len(bt)>=62,'基线表数≥62（实际%d）'%len(bt)), (len(dt)>=62,'db.sql 表数≥62（实际%d）'%len(dt))]:
+      'webhook_subs','webhook_deliveries','api_keys','daily_reports','tongue_dx','lab_items','lab_results']
+for cond,name in [(len(bt)>=65,'基线表数≥65（实际%d）'%len(bt)), (len(dt)>=65,'db.sql 表数≥65（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
@@ -105,7 +105,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list kb_stats clinic_stats webhook_stats daily_list; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list kb_stats clinic_stats webhook_stats daily_list tongue_stats lab_stats; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判

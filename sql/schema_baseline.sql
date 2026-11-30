@@ -1139,4 +1139,70 @@ CREATE TABLE IF NOT EXISTS `daily_reports` (
   UNIQUE KEY `uk_date` (`date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- ---------- tongue_dx ----------
+CREATE TABLE IF NOT EXISTS `tongue_dx` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL DEFAULT '0',
+  `patient_id` int(11) NOT NULL DEFAULT '0',
+  `image_path` varchar(255) NOT NULL DEFAULT '' COMMENT '舌象照片相对路径',
+  `ai_raw` text COMMENT 'AI 原始输出（留痕，便于复核）',
+  `tongue_body` varchar(30) NOT NULL DEFAULT '' COMMENT '舌质（淡红/红/绛/淡白/紫暗…）',
+  `tongue_coat` varchar(30) NOT NULL DEFAULT '' COMMENT '舌苔（薄白/白腻/黄腻/少苔…）',
+  `coat_color` varchar(20) NOT NULL DEFAULT '' COMMENT '苔色（白/黄/灰黑）',
+  `tongue_shape` varchar(30) NOT NULL DEFAULT '' COMMENT '舌形（胖大/齿痕/瘦薄/裂纹…）',
+  `moisture` varchar(20) NOT NULL DEFAULT '' COMMENT '润燥（润/燥/滑）',
+  `vessels` varchar(30) NOT NULL DEFAULT '' COMMENT '舌下络脉（正常/迂曲/紫暗怒张）',
+  `features` varchar(500) NOT NULL DEFAULT '' COMMENT '特征要点（顿号分隔）',
+  `syndrome` varchar(80) NOT NULL DEFAULT '' COMMENT '证型倾向',
+  `syndrome_reason` varchar(300) NOT NULL DEFAULT '' COMMENT '判断依据',
+  `confidence` varchar(20) NOT NULL DEFAULT '' COMMENT '把握度（较可能/可能/需结合四诊）',
+  `doctor_note` varchar(300) NOT NULL DEFAULT '' COMMENT '医生修正说明',
+  `adopted` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否已写入病历',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_visit` (`visit_id`),
+  KEY `idx_pid` (`patient_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- lab_items ----------
+CREATE TABLE IF NOT EXISTS `lab_items` (
+  `code` varchar(20) NOT NULL COMMENT '项目编码（WBC/HGB/ALT…）',
+  `name` varchar(60) NOT NULL COMMENT '项目名称',
+  `unit` varchar(20) NOT NULL DEFAULT '' COMMENT '单位',
+  `ref_low` decimal(12,3) DEFAULT NULL COMMENT '参考下限',
+  `ref_high` decimal(12,3) DEFAULT NULL COMMENT '参考上限',
+  `ref_text` varchar(80) NOT NULL DEFAULT '' COMMENT '参考区间文本（展示用，含性别/年龄说明）',
+  `crit_low` decimal(12,3) DEFAULT NULL COMMENT '危急值下限',
+  `crit_high` decimal(12,3) DEFAULT NULL COMMENT '危急值上限',
+  `category` varchar(20) NOT NULL DEFAULT '常规' COMMENT '类别（血常规/生化/血脂/血糖/炎症/电解质…）',
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  PRIMARY KEY (`code`),
+  KEY `idx_cat` (`category`,`active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- lab_results ----------
+CREATE TABLE IF NOT EXISTS `lab_results` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL DEFAULT '0',
+  `patient_id` int(11) NOT NULL DEFAULT '0',
+  `lab_name` varchar(60) NOT NULL DEFAULT '' COMMENT '检验单名称（如 血常规）',
+  `item_code` varchar(20) NOT NULL DEFAULT '',
+  `item_name` varchar(60) NOT NULL DEFAULT '',
+  `value` decimal(12,3) DEFAULT NULL,
+  `value_text` varchar(40) NOT NULL DEFAULT '' COMMENT '定性结果（阴性/阳性）或原样文本',
+  `unit` varchar(20) NOT NULL DEFAULT '',
+  `ref_text` varchar(80) NOT NULL DEFAULT '' COMMENT '当时的参考区间快照（字典改了历史仍可解释）',
+  `flag` enum('normal','high','low','crit_high','crit_low') NOT NULL DEFAULT 'normal',
+  `tested_at` date DEFAULT NULL,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_visit` (`visit_id`),
+  KEY `idx_pid` (`patient_id`,`tested_at`),
+  KEY `idx_flag` (`flag`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 SET FOREIGN_KEY_CHECKS=1;

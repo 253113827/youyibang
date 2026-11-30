@@ -10,6 +10,7 @@ header('Content-Type: text/html; charset=utf-8');
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>预约挂号 - 福俭堂国医馆</title>
+<script src="assets/localdate.js"></script>
 <style>
 :root { --primary:#00b578; --bg:#f5f6f7; --card:#fff; --line:#eee; --txt:#26303a; --sub:#99a1ad; --warn:#ef6c00; }
 * { box-sizing:border-box; margin:0; padding:0; }
@@ -275,7 +276,7 @@ function renderMine(list) {
   const box = $('mineList');
   if (!list.length) { box.innerHTML = '<div class="card"><p style="color:#99a1ad;font-size:13px">暂无预约记录（近 7 日），去「预约挂号」 tab 预约。</p></div>'; return; }
   box.innerHTML = list.map(a => {
-    const isToday = a.visit_date === new Date().toISOString().slice(0, 10);
+    const isToday = isTodayYmd(a.visit_date);
     return `<div class="appt">
       <div class="t"><b>${esc(a.visit_date)} ${esc(a.time_period)} ${esc(a.time_slot || '')}</b><span class="st ${a.status}">${stCn[a.status] || a.status}</span></div>
       <dl>${a.status !== 'cancelled' ? `<div>预约人：${esc(a.name_masked || '')} · ${esc(a.doctor || a.dept)} · 排号：<span class="no">${a.queue_no} 号</span></div>` : ''}
@@ -347,7 +348,7 @@ async function poll() {
       if (fd.get('name') && fd.get('phone')) {
         const r2 = await fetch(A + 'appt_mine', { method: 'POST', body: fd }); const j2 = await r2.json();
         if (j2.ok) {
-          const today = new Date().toISOString().slice(0, 10);
+          const today = ymdLocal();
           (j2.appointments || []).forEach(a => {
             if (a.visit_date === today && a.status === 'called' && !_ringed[a.id]) {
               _ringed[a.id] = true;

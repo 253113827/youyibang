@@ -21,6 +21,8 @@ require __DIR__ . '/lib/chain.php';
 require __DIR__ . '/lib/webhook.php';
 require __DIR__ . '/lib/report.php'; /* 经营口径单一实现：业绩报表/日报/开放 API 共用，禁止各处再写一份 */
 require __DIR__ . '/lib/dailyreport.php';
+require __DIR__ . '/lib/tongue.php';
+require __DIR__ . '/lib/lab.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1330,6 +1332,85 @@ case 'daily_stats': {
     $last = (string)($st->fetchColumn() ?: '');
     ok(['stats' => ['cnt' => $cnt, 'pushed' => $pushed, 'last_date' => $last], 'settings' => dr_settings($pdo),
         'due' => dr_due($pdo)]);
+}
+
+/* ---------- AI 舌诊（拍照 → 结构化 → 写入病历） ---------- */
+case 'tongue_stats': {
+    require_perm('tongue_view');
+    $r = $pdo->query("SELECT COUNT(*) cnt, SUM(adopted=1) adopted, SUM(syndrome<>'') synd FROM tongue_dx")->fetch() ?: [];
+    foreach (['cnt', 'adopted', 'synd'] as $k) $r[$k] = (int)($r[$k] ?? 0);
+    ok(['stats' => $r, 'dict' => tongue_dict(), 'hints' => tongue_hints(),
+        'rows' => tongue_list($pdo, (int)($_GET['visit_id'] ?? 0), (int)($_GET['patient_id'] ?? 0), 50)]);
+}
+/* 拍照识别：上传舌象照片 → 视觉模型 → 结构化字段（不落库，由前端让医生确认后再保存） */
+case 'tongue_analyze': {
+    require_perm('tongue_edit');
+    if (empty($_FILES['photo'])) fail('没有上传舌象照片');
+    if ($_FILES['photo']['error'] !== UPLOAD_ERR_OK) fail('上传失败（错误码 ' . $_FILES['photo']['error'] . '）');
+    $tmp = $_FILES['photo']['tmp_name'];
+    if (@getimagesize($tmp) === false) fail('非有效图片文件');
+    $dir = __DIR__ . '/uploads/tongue';
+    if (!is_dir($dir)) mkdir($dir, 0755, true);
+    $ext = strtolower(pathinfo($_FILES['photo']['name'], PATHINFO_EXTENSION));
+    if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp'])) $ext = 'jpg';
+    $name = 't_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+    if (!move_uploaded_file($tmp, $dir . '/' . $name)) fail('保存舌象照片失败');
+    $rel = 'uploads/tongue/' . $name;
+    $raw = tongue_llm_vision(tongue_prompt(), $dir . '/' . $name);
+    if ($raw === null) {
+        /* 模型不可用不能挡住医生：把照片存下来，先让医生手填，回头再识别 */
+        ok(['image_path' => $rel, 'structured' => null, 'ai_raw' => '',
+            'note' => 'AI 服务暂不可用，照片已保存，可先手工填写舌象']);
+    }
+    try { $st = tongue_parse($raw); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 502); }
+    ok(['image_path' => $rel, 'structured' => $st, 'ai_raw' => $raw]);
+}
+case 'tongue_save': {
+    require_perm('tongue_edit');
+    $u = current_user();
+    $d = $_POST;
+    /* 医生可以在前端修正 AI 结果后再保存：以提交的字段为准，ai_raw 留原始输出 */
+    try { $row = tongue_save($pdo, $d, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['row' => $row]);
+}
+case 'tongue_adopt': {
+    require_perm('tongue_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺舌诊记录 id');
+    try { $r = tongue_adopt($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
+}
+
+/* ---------- 检验结构化（按项目录结果 + 自动判读 + 摘要进病历） ---------- */
+case 'lab_stats': {
+    require_perm('lab_view');
+    ok(['stats' => lab_stats($pdo), 'cats' => lab_cats($pdo), 'items' => lab_items($pdo),
+        'rows' => lab_list($pdo, (int)($_GET['visit_id'] ?? 0), (int)($_GET['patient_id'] ?? 0), 300),
+        'summary' => lab_summary($pdo, (int)($_GET['visit_id'] ?? 0), (int)($_GET['patient_id'] ?? 0))]);
+}
+case 'lab_save': {
+    require_perm('lab_edit');
+    $u = current_user();
+    /* items 走 JSON 字符串（前端一次提交多项，表单键太多不适合逐个传） */
+    $items = json_decode((string)($_POST['items'] ?? ''), true);
+    if (!is_array($items)) fail('items 必须是 JSON 数组');
+    $d = ['visit_id' => (int)($_POST['visit_id'] ?? 0), 'patient_id' => (int)($_POST['patient_id'] ?? 0),
+        'lab_name' => (string)($_POST['lab_name'] ?? ''), 'tested_at' => (string)($_POST['tested_at'] ?? ''), 'items' => $items];
+    try { $r = lab_save($pdo, $d, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => lab_stats($pdo), 'summary' => lab_summary($pdo, (int)$d['visit_id'], (int)$d['patient_id'])]);
+}
+case 'lab_delete': {
+    require_perm('lab_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺结果 id');
+    $pdo->prepare('DELETE FROM lab_results WHERE id=?')->execute([$id]);
+    ok(['stats' => lab_stats($pdo)]);
+}
+case 'lab_adopt': {
+    require_perm('lab_edit');
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    try { $r = lab_adopt($pdo, $vid); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
 }
 
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
