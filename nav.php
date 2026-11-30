@@ -33,6 +33,7 @@ $navItems = [
     ['lab.php',       '检验',     'lab_view'],
     ['analytics.php', '统计',     'report_view'],
     ['report.php',    '业绩',     'report_view'],
+    ['comm.php',      '提成',     'comm_view'],
     ['audit.php',     '审计',     'audit_view'],
     ['rx_audit.php',  '审方台账', 'audit_view'],
     ['reg.php',       '卫健监管', 'reg_view'],

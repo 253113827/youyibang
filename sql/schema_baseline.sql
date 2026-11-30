@@ -1266,3 +1266,57 @@ CREATE TABLE IF NOT EXISTS `mkt_rules` (
   PRIMARY KEY (`kind`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自动关怀规则';
 
+
+/* ===== 业绩提成（2026-12-01）===== */
+CREATE TABLE IF NOT EXISTS `comm_rules` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `kind` enum('reg','herb','drug','infusion','treat','exam','other','all') NOT NULL DEFAULT 'all' COMMENT '项目类别；all 表示整单',
+  `role` enum('doctor','cashier') NOT NULL DEFAULT 'doctor' COMMENT '计提角色：接诊医生/收费员',
+  `rate` decimal(6,3) NOT NULL DEFAULT '0.000' COMMENT '固定比例（百分比，如 8.000 = 8%）',
+  `tier_json` varchar(500) NOT NULL DEFAULT '' COMMENT '阶梯：[{"from":0,"rate":8},{"from":20000,"rate":10}]，配了则优先于固定比例',
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  `note` varchar(200) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_kind_role` (`kind`,`role`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='提成规则（项目×角色×比例/阶梯）';
+CREATE TABLE IF NOT EXISTS `comm_settlements` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `period` varchar(7) NOT NULL COMMENT '期间 YYYY-MM',
+  `status` enum('draft','reviewed','paid','void') NOT NULL DEFAULT 'draft',
+  `basis_total` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '提成基数合计',
+  `refund_total` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '退费冲减合计',
+  `amount_total` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '提成金额合计',
+  `person_cnt` int(11) NOT NULL DEFAULT '0',
+  `detail_cnt` int(11) NOT NULL DEFAULT '0',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `reviewed_at` datetime DEFAULT NULL,
+  `paid_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_period` (`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度提成结算单';
+CREATE TABLE IF NOT EXISTS `comm_details` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `settlement_id` int(11) NOT NULL DEFAULT '0',
+  `period` varchar(7) NOT NULL DEFAULT '',
+  `role` enum('doctor','cashier') NOT NULL DEFAULT 'doctor',
+  `person_id` int(11) NOT NULL DEFAULT '0' COMMENT '医生取 users.id；收费员取 0（收费单只记了名字）',
+  `person_name` varchar(50) NOT NULL DEFAULT '',
+  `kind` varchar(10) NOT NULL DEFAULT '' COMMENT 'reg/herb/drug/infusion/treat/exam/other',
+  `basis` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '基数（已扣退费）',
+  `refund_basis` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `rate` decimal(6,3) NOT NULL DEFAULT '0.000' COMMENT '实际适用比例',
+  `amount` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `cnt` int(11) NOT NULL DEFAULT '0' COMMENT '涉及就诊/收费单数',
+  `note` varchar(200) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_settle` (`settlement_id`,`person_name`),
+  KEY `idx_period` (`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='提成明细（逐人逐项目）';

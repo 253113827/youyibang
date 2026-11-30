@@ -24,6 +24,7 @@ require __DIR__ . '/lib/dailyreport.php';
 require __DIR__ . '/lib/tongue.php';
 require __DIR__ . '/lib/lab.php';
 require __DIR__ . '/lib/mkt.php';
+require __DIR__ . '/lib/comm.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1506,6 +1507,70 @@ case 'mkt_export': {
     $out = fopen('php://output', 'w');
     fputcsv($out, ['手机号', '姓名', '正文', '渠道', '活动']);
     foreach ($rows as $r) fputcsv($out, [$r['phone'], $r['name'], $r['content'], mkt_channel_cn((string)$c['channel']), $c['name']]);
+    fclose($out);
+    exit;
+}
+
+/* ---------- 业绩提成（规则 → 月度核算 → 审核发放） ---------- */
+case 'comm_stats': {
+    require_perm('comm_view');
+    ok(['stats' => comm_stats($pdo), 'settlements' => comm_list($pdo, 60), 'rules' => comm_rules($pdo),
+        'kinds' => comm_kinds()]);
+}
+case 'comm_rules': {
+    require_perm('comm_view');
+    ok(['rules' => comm_rules($pdo), 'kinds' => comm_kinds()]);
+}
+case 'comm_rule_save': {
+    require_perm('comm_edit');
+    $u = current_user();
+    try { $r = comm_rule_save($pdo, $_POST, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
+}
+case 'comm_calc': {
+    require_perm('comm_edit');
+    $u = current_user();
+    $period = trim((string)($_POST['period'] ?? ''));
+    $force = !empty($_POST['force']);
+    try { $r = comm_calc($pdo, $period, $u['uid'], $u['username'], $force); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => comm_stats($pdo), 'settlements' => comm_list($pdo, 60)]);
+}
+case 'comm_list': {
+    require_perm('comm_view');
+    ok(['settlements' => comm_list($pdo, 60), 'stats' => comm_stats($pdo)]);
+}
+case 'comm_get': {
+    require_perm('comm_view');
+    $period = trim((string)($_GET['period'] ?? ''));
+    try { $r = comm_get($pdo, $period); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok($r);
+}
+case 'comm_status': {
+    require_perm('comm_edit');
+    $u = current_user();
+    $period = trim((string)($_POST['period'] ?? ''));
+    $to = trim((string)($_POST['to'] ?? ''));
+    try { $r = comm_status($pdo, $period, $to, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['stats' => comm_stats($pdo), 'settlements' => comm_list($pdo, 60)]);
+}
+/* 导出提成明细 CSV（给财务/工资表用）：只读，不改状态 */
+case 'comm_export': {
+    require_perm('comm_view');
+    $period = trim((string)($_GET['period'] ?? ''));
+    try { [$s1, $s2] = comm_period_range($period); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    $st = $pdo->prepare('SELECT * FROM comm_settlements WHERE period=?');
+    $st->execute([$period]);
+    if (!$st->fetch()) fail('该期间还没有核算记录', 404);
+    $rows = comm_export_rows($pdo, $period);
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="comm_' . $period . '_' . date('Ymd_His') . '.csv"');
+    echo "\xEF\xBB\xBF";
+    $out = fopen('php://output', 'w');
+    fputcsv($out, ['期间', '角色', '姓名', '项目', '基数', '退费冲减', '比例%', '提成金额', '涉及笔数', '说明']);
+    foreach ($rows as $r) {
+        fputcsv($out, [$period, $r['role'] === 'doctor' ? '医生' : '收费员', $r['person_name'], comm_kind_cn((string)$r['kind']),
+            $r['basis'], $r['refund_basis'], $r['rate'], $r['amount'], $r['cnt'], $r['note']]);
+    }
     fclose($out);
     exit;
 }
