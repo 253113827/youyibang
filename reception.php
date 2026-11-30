@@ -350,6 +350,11 @@ table.rx .rowdel:hover { color:var(--danger); }
   .col.left, .col.right { display:none; border:0; }
   body[data-view="queue"] .col.left { display:block; }
   body[data-view="dx"] .col.right { display:block; }
+  /* 单栏语义要互斥：切到队列/AI·历史时中间接诊栏必须让位。
+   * 原先 mid 一直 display:block，切到「AI/历史」后右栏被整页接诊表单顶到最底部，
+   * 患者历史在手机上等于够不着——这不是样式问题，是功能不可达。 */
+  body[data-view="queue"] .col.mid { display:none; }
+  body[data-view="dx"] .col.mid { display:none; }
   .mview { display:flex; top:44px; }
   /* 导航栏精简 */
   .navbar { padding:0 10px; height:44px; }
@@ -614,7 +619,10 @@ table.rx .rowdel:hover { color:var(--danger); }
     <div class="hint" style="margin-bottom:6px">西医按 ICD-10 鉴别诊断；中医按证型辨证论治（含方剂出处）。内容严格依据教材/药典/指南，无出处不编造；仅供参考</div>
     <div id="aiResult"></div>
   </div>
-  <div id="rtab-hist" style="display:none"><div id="ptHist">（先选择患者）</div></div>
+  <div id="rtab-hist" style="display:none">
+    <div class="hint" style="margin:6px 0">该患者历次就诊；点任一条切换到那次病历，当前就诊标「本次」</div>
+    <div id="ptHist"><p class="hint">（先选择患者）</p></div>
+  </div>
   <div id="rtab-rec" style="display:none">
     <div class="hint" style="margin:6px 0">问诊录音归档（医疗留档）：录音结束自动上传；逐字稿可修正；行首标注 [医]/[患] 区分说话人</div>
     <div id="recList">（先选择患者）</div>
@@ -1277,8 +1285,8 @@ async function openVisit(vid) {
   const r = await fetch(A + 'get_opd&visit_id=' + vid); const j = await r.json();
   if (!j.ok) { alert(j.error || '加载失败'); return; }
   CUR.visit = vid; CUR.patient = j.patient; CUR.record = j.record; CUR.rx = j.prescriptions || {};
-  /* 历史tab计数：该患者历次就诊数 */
-  if (CUR.patient && CUR.patient.id) fetch(A + 'patient_visits&patient_id=' + CUR.patient.id).then(r => r.json()).then(pj => { const t = document.getElementById('tabHistN'); if (t && pj.ok) t.textContent = (pj.visits || []).length; }).catch(() => {});
+  /* 患者历史面板与角标一次拉齐：面板内容与 tabHistN 计数同源，避免两处口径不一致 */
+  loadPtHist();
   window._rxDoses = { chinese: (CUR.rx.chinese && CUR.rx.chinese.doses) || 7 }; /* 中药剂数（整方属性，默认 7 剂） */
   loadHerbSuppliers(); /* 药材价格源下拉 */
   const p = j.patient;
@@ -1985,6 +1993,37 @@ function rTab(btn) {
   $('rtab-hist').style.display = btn.dataset.rtab === 'hist' ? 'block' : 'none';
   $('rtab-rec').style.display = btn.dataset.rtab === 'rec' ? 'block' : 'none';
   if (btn.dataset.rtab === 'rec' && CUR.visit) loadRecordings();
+  if (btn.dataset.rtab === 'hist') loadPtHist();
+}
+
+/* ---------- 患者历史（右栏 tab）----------
+ * 此前 #ptHist 只有一句写死的「（先选择患者）」，选中患者后从不填充——tab 等于死页。
+ * 现在与角标 tabHistN 共用同一次 patient_visits 请求：省一次往返，也保证面板与角标口径一致。 */
+let HIST = { pid: 0, rows: null };
+const VISIT_ST = { waiting: '待诊', in_visit: '就诊中', done: '已诊' };
+function renderPtHist() {
+  const box = $('ptHist'); if (!box) return;
+  if (!CUR.patient) { HIST = { pid: 0, rows: null }; box.innerHTML = '<p class="hint">（先选择患者）</p>'; return; }
+  if (HIST.pid !== CUR.patient.id || HIST.rows === null) { box.innerHTML = '<p class="hint">加载中…</p>'; return; }
+  if (!HIST.rows.length) { box.innerHTML = '<p class="hint">该患者暂无就诊记录。</p>'; return; }
+  box.innerHTML = HIST.rows.map(v => {
+    const cur = CUR.visit && v.id == CUR.visit;
+    return `<div class="histitem" style="cursor:pointer${cur ? ';background:#f0faf5' : ''}" onclick="openVisit(${v.id})">
+      <b>${esc(String(v.registered_at || '').slice(0, 16))}</b>
+      <span class="st ${esc(v.status)}">${esc(VISIT_ST[v.status] || v.status)}</span>
+      ${cur ? '<span class="pill" style="background:#00b578;color:#fff">本次</span>' : ''}
+      <br><span class="hint">${esc(v.diagnosis || v.chief_complaint || '未记录诊断')}</span></div>`;
+  }).join('');
+}
+async function loadPtHist() {
+  if (!CUR.patient) { HIST = { pid: 0, rows: null }; renderPtHist(); return; }
+  const pid = CUR.patient.id;
+  try {
+    const r = await fetch(A + 'patient_visits&patient_id=' + pid); const j = await r.json();
+    HIST = { pid, rows: j.ok ? (j.visits || []) : [] };
+    const t = document.getElementById('tabHistN'); if (t && j.ok) t.textContent = HIST.rows.length;
+  } catch (e) { HIST = { pid, rows: [] }; }
+  renderPtHist();
 }
 /* ---------- 录音档案：列表/回放/逐字稿修正 ---------- */
 function loadRecordings() {
@@ -2280,7 +2319,7 @@ async function finishVisit() {
   await fetch(A + 'save_opd', { method: 'POST', body: opdForm() });
   const fd = new FormData(); fd.append('visit_id', CUR.visit);
   const r = await fetch(A + 'finish_visit', { method: 'POST', body: fd }); const j = await r.json();
-  if (j.ok) { alert('接诊已完成'); CUR.visit = null; $('recForm').style.display = 'none'; $('ptbar').textContent = '未选择患者'; loadQueue(); }
+  if (j.ok) { alert('接诊已完成'); CUR.visit = null; $('recForm').style.display = 'none'; $('ptbar').textContent = '未选择患者'; renderPtHist(); loadQueue(); }
   else alert(j.error || '失败');
 }
 function openNewPt() { $('mNew').classList.add('show'); }
@@ -2319,6 +2358,7 @@ async function delPatient() {
   if (j.ok) {
     $('mEdit').classList.remove('show');
     CUR.visit = null; CUR.patient = null;
+    HIST = { pid: 0, rows: null }; renderPtHist();   /* 患者没了，历史面板回到「先选择患者」 */
     $('recForm').style.display = 'none'; $('ptbar').textContent = '未选择患者（点底部「队列」选择患者）';
     loadQueue();
     alert('已删除患者「' + name + '」');
