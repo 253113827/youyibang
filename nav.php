@@ -27,10 +27,19 @@ $navItems = [
     ['analytics.php', '统计',     'report_view'],
     ['report.php',    '业绩',     'report_view'],
     ['audit.php',     '审计',     'audit_view'],
+    ['rx_audit.php',  '审方台账', 'audit_view'],
     ['export.php',    '导出',     'export_data'],
 ];
 ?>
 <style>
+/* 基础样式也放在这里：组件自带样式，页面不必再各写一份。
+ * 历史坑：新增页面只 include 了 nav.php 却没抄 .navbar 样式，导航渲染成一排默认蓝色链接。
+ * 各页原先自带的 .navbar 规则与此等价，重复定义不影响；此处位于文档靠后，窄屏规则优先。 */
+.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
+.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
+.navbar a.act{background:#2e9159;color:#fff}
+.navbar .right{margin-left:auto;white-space:nowrap}
 /* 窄屏：条目多，横向滚动等于把右边的入口藏起来。改成换行铺开；
  * 账号/退出单独占一行靠左并加一道分隔线，不跟业务入口混排误点。 */
 @media (max-width:640px){

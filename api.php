@@ -13,6 +13,7 @@ require __DIR__ . '/lib/member.php';
 require __DIR__ . '/lib/therapy.php';
 require __DIR__ . '/lib/trace.php';
 require __DIR__ . '/lib/insurance.php';
+require __DIR__ . '/lib/rxcheck.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -473,7 +474,9 @@ function rx_rule_hits(array $items, array $ctx = []): array {
             }
         }
     }
-    return $res;
+    /* 补充规则（煎法/重复/过敏/缺量）与规则表同源汇总：调用方不必区分来源，
+     * 保存校验与前端提示都拿这一份结果 */
+    return array_merge($res, rx_check_extra($items, $ctx));
 }
 
 
@@ -2305,10 +2308,30 @@ case 'rx_review': {
     /* 妊娠判定：显式 pregnant=1，或女性且诊断含孕产字样（避免额外改患者表结构） */
     $pregnant = !empty($_POST['pregnant']) || !empty($_GET['pregnant']);
     if (!$pregnant && $gender === '女' && preg_match('/孕|妊娠|怀|胎|产前|产后/u', $dx)) $pregnant = true;
-    $hits = rx_rule_hits($items, ['age' => $age, 'gender' => $gender, 'pregnant' => $pregnant]);
+    /* 过敏史由前端带上（预检时还没落库，只能靠页面传患者档案里的那一行） */
+    $allergy = trim((string)($_POST['allergy'] ?? $_GET['allergy'] ?? ''));
+    $hits = rx_rule_hits($items, ['age' => $age, 'gender' => $gender, 'pregnant' => $pregnant, 'allergy' => $allergy]);
     $block = array_values(array_filter($hits, fn($h) => $h['level'] === 'block'));
     $warn = array_values(array_filter($hits, fn($h) => $h['level'] !== 'block'));
     ok(['hits' => $hits, 'block_cnt' => count($block), 'warn_cnt' => count($warn), 'pregnant' => $pregnant]);
+}
+
+/* 审方台账：留痕查询与统计。权限跟审计页一致（audit_view），
+ * 因为这是「谁在什么时候被提示过什么」的审计类数据，不是临床数据。 */
+case 'rx_logs': {
+    require_perm('audit_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-d', strtotime('-7 days'))));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['from' => $from, 'to' => $to, 'rows' => rx_logs($pdo, $from, $to, (int)($_GET['limit'] ?? 200)),
+        'stats' => rx_stats($pdo, $from, $to)]);
+}
+case 'rx_stats': {
+    require_perm('audit_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-d', strtotime('-30 days'))));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['from' => $from, 'to' => $to, 'stats' => rx_stats($pdo, $from, $to)]);
 }
 
 /* ============ 审计查询（阶段二第 5 项） ============ */
@@ -2534,15 +2557,20 @@ case 'save_opd': {
     if (!empty($_POST['rx_items'])) {
         $rxChk = json_decode($_POST['rx_items'], true);
         if (is_array($rxChk)) {
-            $st = $pdo->prepare('SELECT p.gender, p.age FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
+            /* 过敏史一并取出：patients.allergy 原先只在患者页展示，开方时不参与判定 */
+            $st = $pdo->prepare('SELECT p.id AS pid, p.gender, p.age, p.allergy FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
             $st->execute([$vid]);
             $pt = $st->fetch() ?: [];
             $ageC = (int)preg_replace('/\D/', '', (string)($pt['age'] ?? ''));
             $genderC = (string)($pt['gender'] ?? '');
             $dxC = (string)($_POST['diagnosis'] ?? '');
             $pregC = ($genderC === '女' && preg_match('/孕|妊娠|怀|胎|产前|产后/u', $dxC)) || !empty($_POST['pregnant']);
-            $hitsC = rx_rule_hits($rxChk, ['age' => $ageC, 'gender' => $genderC, 'pregnant' => $pregC]);
+            $hitsC = rx_rule_hits($rxChk, ['age' => $ageC, 'gender' => $genderC, 'pregnant' => $pregC,
+                'allergy' => (string)($pt['allergy'] ?? '')]);
             $blockC = array_values(array_filter($hitsC, fn($h) => $h['level'] === 'block'));
+            /* 先留痕再判：被拒的那次也要留痕，否则事后只看到「保存失败」，看不到被哪条规则挡了 */
+            $uC = current_user();
+            rx_log_write($pdo, $vid, (int)($pt['pid'] ?? 0), count($rxChk), $hitsC, (int)$uC['uid'], (string)$uC['username']);
             if ($blockC) {
                 fail('处方审核未通过：' . implode('；', array_map(fn($h) => $h['title'] . '（' . $h['detail'] . '）', $blockC)));
             }
