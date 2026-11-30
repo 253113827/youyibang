@@ -8,6 +8,8 @@ require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
 require __DIR__ . '/lib/followup.php';
 require __DIR__ . '/lib/decoction.php';
+require __DIR__ . '/lib/pay.php';
+require __DIR__ . '/lib/member.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -3657,7 +3659,7 @@ case 'export_charge': {
         FROM charge_orders o LEFT JOIN patients p ON p.id = o.patient_id"
         . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY o.created_at, o.id';
     $ST = ['pending' => '待付', 'paid' => '已付', 'refunded' => '已退', 'void' => '作废'];
-    $PM = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    $PM = pay_methods(); /* 支付方式口径单点在 lib/pay.php，此处不再抄一份 */
     export_unbuffered($pdo);
     $st = $pdo->prepare($sql); $st->execute($args);
     csv_stream_start('charge_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');
@@ -4086,7 +4088,7 @@ case 'charge_pay': {
     require_perm('charge_pay');
     $method = (string)($_POST['pay_method'] ?? '');
     $paidIn = round((float)($_POST['paid'] ?? 0), 2);
-    $allowed = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    $allowed = pay_methods(); /* 同上：口径单点 */
     if (!isset($allowed[$method])) fail('支付方式非法');
     $pdo->beginTransaction();
     $abort = function (string $m, int $code = 400) use ($pdo) {
@@ -4806,6 +4808,145 @@ case 'decoction_print': {
         'unit_fee' => deco_unit_fee($pdo)]);
 }
 
+/* ============ 会员储值 / 积分 / 卡项 ============
+ * 余额与积分是「钱」，规则全部在 lib/member.php（含行锁与账本），
+ * 这里只做参数校验、调用、审计。任何写动作都不允许直接 UPDATE 余额。 */
+case 'member_stats': {
+    require_perm('member_view');
+    ok(['stats' => member_stats($pdo), 'levels' => member_levels()]);
+}
+case 'member_search': {
+    require_perm('member_view');
+    $kw = trim((string)($_GET['kw'] ?? $_POST['kw'] ?? ''));
+    ok(['rows' => member_search($pdo, $kw, 50), 'levels' => member_levels()]);
+}
+case 'member_get': {
+    require_perm('member_view');
+    $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者ID');
+    $card = member_card($pdo, $pid);
+    $st = $pdo->prepare('SELECT id, name, phone, gender, age FROM patients WHERE id=?');
+    $st->execute([$pid]);
+    $p = $st->fetch() ?: [];
+    $logs = $card ? member_ledger($pdo, (int)$card['id'], 200) : [];
+    ok(['card' => $card, 'patient' => $p, 'logs' => $logs,
+        'packages' => member_pkg_orders($pdo, $pid), 'settings' => member_settings($pdo),
+        'levels' => member_levels(), 'statuses' => ['active' => '正常', 'frozen' => '冻结', 'closed' => '注销']]);
+}
+case 'member_open': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者ID');
+    $u = current_user();
+    try { $card = member_open($pdo, $pid, (int)$u['uid'], (string)$u['username'], trim((string)($_POST['remark'] ?? ''))); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_open', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '开会员卡 ' . (string)($card['card_no'] ?? ''),
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_recharge': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $amount = round((float)($_POST['amount'] ?? 0), 2);
+    $method = trim((string)($_POST['method'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $card = member_recharge($pdo, $pid, $amount, $method, $note, (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_recharge', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '会员充值 ' . number_format($amount, 2) . ' 元（' . pay_method_cn($method) . '）',
+        'after' => ['balance' => (float)$card['balance'], 'level' => $card['level']],
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_consume': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $amount = round((float)($_POST['amount'] ?? 0), 2);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $card = member_consume($pdo, $pid, $amount, $note, (int)$u['uid'], (string)$u['username'], trim((string)($_POST['ref'] ?? ''))); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_consume', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '储值消费 ' . number_format($amount, 2) . ' 元',
+        'after' => ['balance' => (float)$card['balance'], 'points' => (int)$card['points']],
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_redeem': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $points = (int)($_POST['points'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $card = member_redeem($pdo, $pid, $points, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_redeem', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '积分兑换 ' . $points . ' 分',
+        'after' => ['balance' => (float)$card['balance'], 'points' => (int)$card['points']],
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_adjust': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $amount = round((float)($_POST['amount'] ?? 0), 2);
+    $pd = (int)($_POST['points_delta'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $card = member_adjust($pdo, $pid, $amount, $pd, $note, (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_adjust', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '会员调整：余额 ' . number_format($amount, 2) . ' 元，积分 ' . $pd . ' 分',
+        'after' => ['balance' => (float)$card['balance'], 'points' => (int)$card['points']],
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_status': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $to = trim((string)($_POST['status'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $card = member_set_status($pdo, $pid, $to, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_status', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '会员卡状态改为 ' . $to,
+    ]);
+    ok(['card' => $card]);
+}
+case 'member_pkg_list': {
+    require_perm('member_view');
+    ok(['rows' => member_packages($pdo, false)]);
+}
+case 'member_pkg_buy': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $pkgId = (int)($_POST['package_id'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $o = member_pkg_buy($pdo, $pid, $pkgId, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_pkg_buy', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '购买卡项：' . (string)$o['name'] . ' ' . number_format((float)$o['price'], 2) . ' 元',
+    ]);
+    ok(['order' => $o, 'card' => member_card($pdo, $pid)]);
+}
+case 'member_pkg_use': {
+    require_perm('member_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $o = member_pkg_use($pdo, $oid, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_pkg_use', 'member', (string)$o['patient_id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '卡项核销：' . (string)$o['name'] . ' 第 ' . (int)$o['times_used'] . '/' . (int)$o['times_total'] . ' 次',
+    ]);
+    ok(['order' => $o]);
+}
+
 /* ============ 三单联动核销：当日 / 单就诊 ============ */
 /* 当日核销：只返回存在差异的就诊，附汇总 */
 case 'reconcile_day': {
@@ -4888,7 +5029,7 @@ case 'print_charge': {
     if ($reg > 0) $rows = '<tr><td>0</td><td>挂号费</td><td>—</td><td style="text-align:right">' . number_format($reg, 2) . '</td></tr>' . $rows;
     $total = $reg + $sum;
     $paid = $o ? (float)$o['paid'] : 0;
-    $methodCn = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
+    $methodCn = pay_methods(); /* 同上：口径单点 */
     $body = '<h1>收 款 收 据</h1>
 <div class="sub">有医帮 · 福伦堂国医馆 ｜ 就诊号 #' . (int)$vid . ' ｜ 开单时间 ' . print_esc(date('Y-m-d H:i')) . '</div>
 <div class="kv"><span>患者：' . print_esc($b['name']) . '</span><span>性别：' . print_esc($b['gender']) . '</span>

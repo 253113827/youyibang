@@ -1,0 +1,395 @@
+<?php
+/* 有医帮 - 会员储值 / 积分 / 卡项工作台
+ * 定位：把老客户的钱管起来——开卡、充值、储值消费、消费返积分、积分兑换、卡项购买与核销。
+ * 口径：余额与积分的变动规则、等级判定、积分折算全部在 lib/member.php（含行锁与账本），
+ *       页面不重复实现任何金额计算，也不直接改余额。
+ * 权限：查看 member_view；开卡/充值/消费/兑换/卡项 member_edit。
+ */
+require __DIR__ . '/config.php';
+require __DIR__ . '/lib/perm.php';
+require __DIR__ . '/lib/member.php';
+require __DIR__ . '/lib/pay.php';
+need_login();
+if (!can('member_view')) { header('Location: index.php'); exit; }
+header('Content-Type: text/html; charset=utf-8');
+$canEdit = can('member_edit');
+?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>会员储值 - 有医帮</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
+.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
+.navbar a.act{background:#2e9159;color:#fff}
+.navbar .right{margin-left:auto;white-space:nowrap}
+.wrap{max-width:1180px;margin:18px auto 40px;padding:0 14px}
+.hd{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.hd h2{font-size:18px;color:#1f6f43;margin:0}
+.hd .sub{color:#66707a;font-size:12px}
+.hd .sp{margin-left:auto}
+.btn{background:#1f6f43;color:#fff;border:0;border-radius:6px;padding:7px 14px;font-size:13px;cursor:pointer}
+.btn.ghost{background:#fff;color:#1f6f43;border:1px solid #cfe3d7}
+.btn.sm{padding:4px 10px;font-size:12px}
+.btn.warn{background:#d48806}
+.btn.danger{background:#c0392b}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:#fff;border-radius:10px;padding:12px 14px;box-shadow:0 1px 4px rgba(0,0,0,.05)}
+.kpi b{display:block;font-size:22px;color:#1f6f43;line-height:1.2}
+.kpi span{font-size:12px;color:#66707a}
+.kpi.money b{color:#c0392b}
+.card{background:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 1px 4px rgba(0,0,0,.05);margin-bottom:14px}
+.card h3{font-size:15px;color:#1f6f43;margin:0 0 10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card h3 .sp{margin-left:auto}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.filters select,.filters input{border:1px solid #d9dee3;border-radius:6px;padding:6px 8px;font-size:13px;background:#fff}
+.filters input#kw{width:260px;max-width:100%}
+.utable{width:100%;border-collapse:collapse}
+.utable th,.utable td{padding:8px 9px;border-bottom:1px solid #f0f0f0;font-size:13px;text-align:left;vertical-align:middle}
+.utable th{background:#fafbfc;color:#66707a;font-weight:600;white-space:nowrap}
+.utable tr:hover td{background:#f8fbfa}
+.utable .dim{color:#8a939b;font-size:12px}
+.utable .ops{display:flex;gap:5px;flex-wrap:wrap}
+.pill{display:inline-block;padding:1px 7px;border-radius:3px;font-size:12px;white-space:nowrap}
+.lv-normal{background:#f2f4f7;color:#66707a}
+.lv-silver{background:#eef2f7;color:#4a6fa5}
+.lv-gold{background:#fff7e6;color:#d48806}
+.lv-diamond{background:#f3e8fd;color:#7c3aed}
+.st-active{background:#e6f9ef;color:#00a05a}
+.st-frozen{background:#fff2e8;color:#d4380d}
+.st-closed{background:#f2f4f7;color:#a0a8b0}
+.kind-recharge{color:#00a05a}
+.kind-consume{color:#c0392b}
+.kind-points_earn{color:#1f6f43}
+.kind-points_redeem{color:#7c3aed}
+.kind-adjust{color:#d48806}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center;z-index:50}
+.modal.show{display:flex}
+.modal .box{background:#fff;border-radius:10px;padding:16px 18px;width:560px;max-width:calc(100vw - 24px);max-height:86vh;overflow:auto}
+.modal h4{margin:0 0 10px;font-size:15px;color:#1f6f43}
+.modal .row{display:flex;gap:8px;margin-bottom:9px;align-items:center;flex-wrap:wrap}
+.modal label{font-size:13px;color:#66707a;min-width:80px}
+.modal select,.modal input,.modal textarea{border:1px solid #d9dee3;border-radius:6px;padding:6px 8px;font-size:13px;font-family:inherit}
+.modal textarea{width:100%;min-height:60px}
+.modal .foot{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.modal .hint{font-size:12px;color:#8a939b;line-height:1.6;margin:6px 0 10px}
+.msg{font-size:13px;padding:8px 12px;border-radius:6px;margin-bottom:10px;display:none}
+.msg.ok{background:#e6f9ef;color:#00794d;display:block}
+.msg.err{background:#fdecec;color:#c62828;display:block}
+.empty{color:#8a939b;font-size:13px;padding:14px 0;text-align:center}
+@media (max-width:900px){
+  .wrap{padding:0 10px}
+  .kpis{grid-template-columns:repeat(2,1fr)}
+  .utable th.hide,.utable td.hide{display:none}
+}
+</style>
+</head>
+<body>
+<div class="navbar">
+  <span class="logo">有医帮</span>
+  <a href="index.php">工作台</a>
+  <a href="reception.php">接诊</a>
+  <a href="charge.php">收费</a>
+  <a href="member.php" class="act">会员储值</a>
+  <a href="followup.php">客户维护</a>
+  <a href="decoction.php">代煎快递</a>
+  <span class="right"><a href="logout.php">退出</a></span>
+</div>
+
+<div class="wrap">
+  <div class="hd">
+    <h2>💳 会员储值与卡项</h2>
+    <span class="sub">储值余额、消费返积分、积分兑换、卡项次数核销。所有金额变动逐笔留痕，可复算。</span>
+    <span class="sp"></span>
+    <button class="btn ghost" onclick="loadStats()">刷新</button>
+  </div>
+  <div class="msg" id="msg"></div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="card">
+    <h3>🔍 找会员<span class="sp"></span>
+      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">按姓名/电话/卡号搜；未开卡的患者也在列表里，可直接开卡</span></h3>
+    <div class="filters">
+      <input id="kw" placeholder="姓名 / 电话 / 卡号" onkeydown="if(event.key==='Enter')doSearch()">
+      <button class="btn sm" onclick="doSearch()">查询</button>
+    </div>
+    <div id="searchBox"><div class="empty">输入关键词或直接查询全部</div></div>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none">
+    <h3 id="detailTitle">会员详情</h3>
+    <div id="detailBox"></div>
+  </div>
+</div>
+
+<div class="modal" id="dlg"><div class="box"><div id="dlgBody"></div></div></div>
+
+<script>
+const A = 'api.php';
+const CAN_EDIT = <?= $canEdit ? 'true' : 'false' ?>;
+let CUR = null;        /* 当前查看的患者ID */
+let CARD = null;       /* 当前会员卡 */
+let PKGS = [];         /* 卡项字典 */
+let PKG_ORDERS = [];   /* 该会员持有的卡项 */
+let LEVELS = [];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const money = n => Number(n || 0).toFixed(2);
+const LV = { normal: '普通会员', silver: '银卡会员', gold: '金卡会员', diamond: '钻石会员' };
+const KIND = { open: '开卡', recharge: '充值', consume: '消费', points_earn: '积分入账',
+  points_redeem: '积分兑换', adjust: '手工调整', freeze: '冻结', unfreeze: '解冻', close: '注销' };
+
+function msg(t, ok) {
+  const m = document.getElementById('msg');
+  m.textContent = t; m.className = 'msg ' + (ok ? 'ok' : 'err');
+  setTimeout(() => { m.className = 'msg'; }, 4000);
+}
+async function api(action, data) {
+  const opt = data ? { method: 'POST', body: new URLSearchParams(data) } : {};
+  const r = await fetch(A + '?act=' + action, opt);
+  let j = null;
+  try { j = await r.json(); } catch (e) { throw new Error('接口返回异常（HTTP ' + r.status + '）'); }
+  if (!j.ok) throw new Error(j.error || '操作失败');
+  return j;
+}
+function lvPill(lv) { return '<span class="pill lv-' + esc(lv) + '">' + esc(LV[lv] || lv) + '</span>'; }
+function stPill(s) { return '<span class="pill st-' + esc(s) + '">' + esc(s === 'active' ? '正常' : s === 'frozen' ? '冻结' : '注销') + '</span>'; }
+
+async function loadStats() {
+  try {
+    const j = await api('member_stats');
+    const s = j.stats || {};
+    LEVELS = j.levels || [];
+    document.getElementById('kpis').innerHTML = [
+      ['会员卡数', s.cards || 0, ''],
+      ['储值余额合计（元）', money(s.balance_sum), 'money'],
+      ['积分合计', s.points_sum || 0, ''],
+      ['今日充值（元）', money(s.recharge_today), 'money'],
+      ['今日储值消费（元）', money(s.consume_today), 'money'],
+      ['生效卡项', s.pkg_active || 0, ''],
+    ].map(([t, v, cls]) => '<div class="kpi ' + cls + '"><b>' + esc(v) + '</b><span>' + esc(t) + '</span></div>').join('');
+    const pk = await api('member_pkg_list');
+    PKGS = (pk.rows || []).filter(x => Number(x.active) === 1);
+  } catch (e) { msg(e.message, false); }
+}
+
+async function doSearch() {
+  const box = document.getElementById('searchBox');
+  try {
+    const j = await api('member_search&kw=' + encodeURIComponent(document.getElementById('kw').value.trim()));
+    const rows = j.rows || [];
+    if (!rows.length) { box.innerHTML = '<div class="empty">没有匹配的患者</div>'; return; }
+    box.innerHTML = '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th class="hide">卡号</th>'
+      + '<th>等级</th><th>余额/积分</th><th>状态</th><th>操作</th></tr></thead><tbody>'
+      + rows.map(r => {
+        const has = r.card_id != null;
+        const ops = [];
+        ops.push('<button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">' + (has ? '查看' : '查看档案') + '</button>');
+        if (CAN_EDIT && !has) ops.push('<button class="btn sm" data-act="open" data-id="' + esc(r.patient_id) + '">开会员卡</button>');
+        return '<tr><td>' + esc(r.name) + '</td><td class="dim">' + esc(r.phone) + '</td>'
+          + '<td class="hide dim">' + esc(r.card_no || '—') + '</td>'
+          + '<td>' + (has ? lvPill(r.level) : '<span class="dim">未开卡</span>') + '</td>'
+          + '<td>' + (has ? money(r.balance) + ' 元 / ' + esc(r.points) + ' 分' : '<span class="dim">—</span>') + '</td>'
+          + '<td>' + (has ? stPill(r.card_status) : '<span class="dim">—</span>') + '</td>'
+          + '<td><div class="ops">' + ops.join('') + '</div></td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) { box.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'; }
+}
+
+async function openMember(pid) {
+  CUR = pid;
+  const j = await api('member_get&patient_id=' + pid);
+  CARD = j.card; PKG_ORDERS = j.packages || [];
+  const p = j.patient || {};
+  const s = j.settings || {};
+  document.getElementById('detailCard').style.display = '';
+  document.getElementById('detailTitle').innerHTML = esc(p.name || '') + ' · ' + esc(p.phone || '')
+    + (CARD ? ' ' + lvPill(CARD.level) + ' ' + stPill(CARD.status) : ' <span class="pill lv-normal">未开卡</span>');
+
+  if (!CARD) {
+    document.getElementById('detailBox').innerHTML = '<div class="empty">该患者还没有会员卡。'
+      + (CAN_EDIT ? ' <button class="btn sm" data-act="open" data-id="' + esc(pid) + '">立即开卡</button>' : '') + '</div>';
+    return;
+  }
+  const acts = CAN_EDIT ? [
+    '<button class="btn sm" data-act="recharge">充值</button>',
+    '<button class="btn sm ghost" data-act="consume">储值消费</button>',
+    '<button class="btn sm ghost" data-act="redeem">积分兑换</button>',
+    '<button class="btn sm ghost" data-act="adjust">手工调整</button>',
+    CARD.status === 'active'
+      ? '<button class="btn sm warn" data-act="freeze">冻结</button>'
+      : '<button class="btn sm" data-act="unfreeze">解冻</button>',
+  ].join('') : '';
+  const pkgRows = PKG_ORDERS.length
+    ? '<table class="utable"><thead><tr><th>卡项</th><th>次数</th><th class="hide">有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>'
+      + PKG_ORDERS.map(o => {
+        const st = o.status === 'active' ? '<span class="pill st-active">生效</span>'
+          : o.status === 'used' ? '<span class="pill st-closed">已用完</span>'
+            : '<span class="pill st-frozen">' + esc(o.status === 'expired' ? '已过期' : '已退') + '</span>';
+        const btn = (CAN_EDIT && o.status === 'active')
+          ? '<button class="btn sm" data-act="pkguse" data-id="' + esc(o.id) + '">核销一次</button>' : '';
+        return '<tr><td>' + esc(o.name) + '<div class="dim">' + money(o.price) + ' 元</div></td>'
+          + '<td>' + esc(o.times_used) + ' / ' + esc(o.times_total) + '</td>'
+          + '<td class="hide dim">' + esc(o.valid_until || '') + '</td><td>' + st + '</td>'
+          + '<td><div class="ops">' + btn + '</div></td></tr>';
+      }).join('') + '</tbody></table>'
+    : '<div class="empty">还没有卡项</div>';
+  const pkgBuy = CAN_EDIT && PKGS.length
+    ? '<div class="filters" style="margin-top:8px"><select id="pkgSel">'
+      + PKGS.map(k => '<option value="' + esc(k.id) + '">' + esc(k.name) + ' · ' + money(k.price) + ' 元 / ' + esc(k.times) + ' 次</option>').join('')
+      + '</select><button class="btn sm" data-act="pkgbuy">购买卡项（从余额扣）</button></div>'
+    : '';
+  const logs = j.logs || [];
+  const logRows = logs.length
+    ? '<table class="utable"><thead><tr><th>时间</th><th>类型</th><th>金额变动</th><th>积分变动</th>'
+      + '<th class="hide">变动后余额/积分</th><th class="hide">操作人</th><th>备注</th></tr></thead><tbody>'
+      + logs.map(l => '<tr><td class="dim">' + esc((l.created_at || '').slice(5, 16)) + '</td>'
+        + '<td class="kind-' + esc(l.kind) + '">' + esc(KIND[l.kind] || l.kind) + '</td>'
+        + '<td>' + (Number(l.amount) ? (Number(l.amount) > 0 ? '+' : '') + money(l.amount) : '—') + '</td>'
+        + '<td>' + (Number(l.points_delta) ? (Number(l.points_delta) > 0 ? '+' : '') + esc(l.points_delta) : '—') + '</td>'
+        + '<td class="hide dim">' + money(l.balance_after) + ' 元 / ' + esc(l.points_after) + ' 分</td>'
+        + '<td class="hide dim">' + esc(l.username || '') + '</td>'
+        + '<td class="dim">' + esc(l.note || '') + (l.method ? '（' + esc(l.method) + '）' : '') + '</td></tr>').join('')
+      + '</tbody></table>'
+    : '<div class="empty">暂无流水</div>';
+
+  document.getElementById('detailBox').innerHTML =
+    '<div class="kpis" style="margin-bottom:10px">'
+    + '<div class="kpi money"><b>' + money(CARD.balance) + '</b><span>储值余额（元）</span></div>'
+    + '<div class="kpi"><b>' + esc(CARD.points) + '</b><span>积分</span></div>'
+    + '<div class="kpi"><b>' + money(CARD.total_recharge) + '</b><span>累计充值（元）</span></div>'
+    + '<div class="kpi"><b>' + money(CARD.total_consume) + '</b><span>累计消费（元）</span></div>'
+    + '<div class="kpi"><b>' + esc(CARD.card_no) + '</b><span>卡号</span></div>'
+    + '</div>'
+    + '<div class="filters">' + acts + '</div>'
+    + '<div class="hint" style="font-size:12px;color:#8a939b;line-height:1.6">积分规则：每消费 1 元返 '
+    + esc(s.points_rate) + ' 分；' + esc(s.points_value) + ' 分可抵 1 元（兑换后直接存入余额）。</div>'
+    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px">卡项（套餐）</h3>' + pkgRows + pkgBuy
+    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px">储值/积分流水（' + logs.length + ' 条）</h3>' + logRows;
+}
+
+/* ---- 弹窗 ---- */
+function closeDlg() { document.getElementById('dlg').classList.remove('show'); }
+function openDlg(html) {
+  document.getElementById('dlgBody').innerHTML = html;
+  document.getElementById('dlg').classList.add('show');
+}
+function row(label, inner) { return '<div class="row"><label>' + esc(label) + '</label>' + inner + '</div>'; }
+function paySel(id) {
+  return '<select id="' + id + '">' + Object.entries({cash: '现金', wechat: '微信', alipay: '支付宝', card: '银行卡', other: '其他'})
+    .map(([k, v]) => '<option value="' + k + '">' + v + '</option>').join('') + '</select>';
+}
+
+function dlgRecharge() {
+  openDlg('<h4>会员充值</h4>'
+    + '<div class="hint">当前余额 ' + money(CARD.balance) + ' 元。充值后累计充值达 1000/5000/20000 元会自动升为银/金/钻石会员。</div>'
+    + row('充值金额', '<input id="fAmt" type="number" step="0.01" min="0.01" value="500" style="width:120px"> 元')
+    + row('支付方式', paySel('fMethod'))
+    + row('备注', '<input id="fNote" style="width:300px" placeholder="如：双十一充值活动">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doRecharge()">确认充值</button></div>');
+}
+async function doRecharge() {
+  const d = { patient_id: CUR, amount: document.getElementById('fAmt').value,
+    method: document.getElementById('fMethod').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_recharge', d); closeDlg(); msg('充值成功，余额 ' + money(j.card.balance) + ' 元', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+function dlgConsume() {
+  openDlg('<h4>储值消费</h4>'
+    + '<div class="hint">当前余额 ' + money(CARD.balance) + ' 元。余额不足会被拒，不允许透支。</div>'
+    + row('消费金额', '<input id="fAmt" type="number" step="0.01" min="0.01" value="" style="width:120px"> 元')
+    + row('备注', '<input id="fNote" style="width:300px" placeholder="如：针灸调理 1 次">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doConsume()">确认扣款</button></div>');
+}
+async function doConsume() {
+  const d = { patient_id: CUR, amount: document.getElementById('fAmt').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_consume', d); closeDlg(); msg('扣款成功，余额 ' + money(j.card.balance) + ' 元，积分 ' + j.card.points, true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+function dlgRedeem() {
+  openDlg('<h4>积分兑换</h4>'
+    + '<div class="hint">当前积分 ' + esc(CARD.points) + ' 分。兑换按「多少积分抵 1 元」折算成储值余额，兑换后可直接用于消费。</div>'
+    + row('兑换积分', '<input id="fPts" type="number" min="1" value="' + esc(CARD.points) + '" style="width:120px"> 分')
+    + row('备注', '<input id="fNote" style="width:300px" placeholder="可选">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doRedeem()">确认兑换</button></div>');
+}
+async function doRedeem() {
+  const d = { patient_id: CUR, points: document.getElementById('fPts').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_redeem', d); closeDlg(); msg('兑换成功，余额 ' + money(j.card.balance) + ' 元，积分 ' + j.card.points, true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+function dlgAdjust() {
+  openDlg('<h4>手工调整（对账纠错用）</h4>'
+    + '<div class="hint">当前余额 ' + money(CARD.balance) + ' 元、积分 ' + esc(CARD.points) + ' 分。填增减量（负数为减），必须写原因，否则不予通过。</div>'
+    + row('余额增减', '<input id="fAmt" type="number" step="0.01" value="0" style="width:120px"> 元')
+    + row('积分增减', '<input id="fPd" type="number" value="0" style="width:120px"> 分')
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：上次多扣 20 元，冲正">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doAdjust()">确认调整</button></div>');
+}
+async function doAdjust() {
+  const d = { patient_id: CUR, amount: document.getElementById('fAmt').value,
+    points_delta: document.getElementById('fPd').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_adjust', d); closeDlg(); msg('已调整，余额 ' + money(j.card.balance) + ' 元', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+function dlgStatus(to) {
+  const t = to === 'frozen' ? '冻结' : '解冻';
+  openDlg('<h4>' + t + '会员卡</h4>'
+    + '<div class="hint">冻结后不能充值/消费/兑换，余额与积分保留；解冻后恢复。</div>'
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：客户要求暂停使用">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doStatus(\'' + to + '\')">确认' + t + '</button></div>');
+}
+async function doStatus(to) {
+  const d = { patient_id: CUR, status: to, note: document.getElementById('fNote').value };
+  try { await api('member_status', d); closeDlg(); msg('状态已改为' + (to === 'frozen' ? '冻结' : '正常'), true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 事件委托：表格与面板按钮都从这里走，不在内联 onclick 里拼字符串 */
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act]');
+  if (!b) return;
+  const act = b.getAttribute('data-act');
+  const id = b.getAttribute('data-id');
+  try {
+    if (act === 'view') await openMember(Number(id));
+    else if (act === 'open') {
+      await api('member_open', { patient_id: id });
+      msg('会员卡已开', true);
+      await openMember(Number(id)); await loadStats();
+    }
+    else if (act === 'recharge') dlgRecharge();
+    else if (act === 'consume') dlgConsume();
+    else if (act === 'redeem') dlgRedeem();
+    else if (act === 'adjust') dlgAdjust();
+    else if (act === 'freeze') dlgStatus('frozen');
+    else if (act === 'unfreeze') dlgStatus('active');
+    else if (act === 'pkgbuy') {
+      const pid = document.getElementById('pkgSel').value;
+      const j = await api('member_pkg_buy', { patient_id: CUR, package_id: pid });
+      msg('已购买卡项：' + j.order.name + '（' + j.order.times_total + ' 次，有效期至 ' + j.order.valid_until + '）', true);
+      await openMember(CUR); await loadStats();
+    }
+    else if (act === 'pkguse') {
+      const j = await api('member_pkg_use', { order_id: id });
+      msg('已核销：' + j.order.name + ' ' + j.order.times_used + '/' + j.order.times_total + ' 次', true);
+      await openMember(CUR);
+    }
+  } catch (e) { msg(e.message, false); }
+});
+document.getElementById('dlg').addEventListener('click', ev => { if (ev.target.id === 'dlg') closeDlg(); });
+
+loadStats();
+</script>
+</body>
+</html>

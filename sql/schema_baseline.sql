@@ -708,4 +708,81 @@ CREATE TABLE IF NOT EXISTS `decoction_logs` (
   KEY `idx_order` (`order_id`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- ---------- member_cards ----------
+CREATE TABLE IF NOT EXISTS `member_cards` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `card_no` varchar(24) NOT NULL,
+  `level` enum('normal','silver','gold','diamond') NOT NULL DEFAULT 'normal',
+  `balance` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `points` int(11) NOT NULL DEFAULT '0',
+  `total_recharge` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `total_consume` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `status` enum('active','frozen','closed') NOT NULL DEFAULT 'active',
+  `opened_at` datetime DEFAULT NULL,
+  `remark` varchar(200) DEFAULT '',
+  `created_uid` int(11) DEFAULT '0',
+  `created_username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_patient` (`patient_id`),
+  UNIQUE KEY `uk_cardno` (`card_no`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- member_logs ----------
+CREATE TABLE IF NOT EXISTS `member_logs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `card_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL,
+  `kind` enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close') NOT NULL,
+  `amount` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `points_delta` int(11) NOT NULL DEFAULT '0',
+  `balance_after` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `points_after` int(11) NOT NULL DEFAULT '0',
+  `method` varchar(20) DEFAULT '',
+  `ref` varchar(40) DEFAULT '',
+  `note` varchar(500) DEFAULT '',
+  `uid` int(11) DEFAULT '0',
+  `username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_card` (`card_id`,`created_at`),
+  KEY `idx_patient` (`patient_id`),
+  KEY `idx_kind_time` (`kind`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- member_packages ----------
+CREATE TABLE IF NOT EXISTS `member_packages` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(80) NOT NULL,
+  `price` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `items` varchar(500) DEFAULT '',
+  `times` int(11) NOT NULL DEFAULT '1',
+  `valid_days` int(11) NOT NULL DEFAULT '365',
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_active` (`active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- member_package_orders ----------
+CREATE TABLE IF NOT EXISTS `member_package_orders` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `package_id` int(11) NOT NULL,
+  `name` varchar(80) NOT NULL,
+  `price` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `times_total` int(11) NOT NULL DEFAULT '1',
+  `times_used` int(11) NOT NULL DEFAULT '0',
+  `valid_until` date DEFAULT NULL,
+  `status` enum('active','used','expired','refunded') NOT NULL DEFAULT 'active',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_patient` (`patient_id`,`status`),
+  KEY `idx_pkg` (`package_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 SET FOREIGN_KEY_CHECKS=1;
