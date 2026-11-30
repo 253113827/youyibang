@@ -63,7 +63,8 @@
 - `13_py_lcx_mobile700.png`：700×900 中间断点（641-760 区间），卡片化同样生效，验证断点对齐修复。
 - `14_reception_hist_desk.png`：接诊页右栏「患者历史」面板，选中患者后列出 3 条历次就诊，当前那条带「本次」绿标（1400×900）。
 - `15_reception_hist_mobile500.png`：500×900 手机「AI/历史」视图，右栏独占首屏，患者历史面板顶距 256px 直接可见，条目无截断溢出。
-
+- `16_users_kick_desk.png`：账号管理页操作列「编辑/重置密码/强制下线」三项同行，未溢出（1400×900）。
+- `17_users_kick_mobile500.png`：500×900 卡片化后操作行三项右对齐完整可见，无被挤出视口。
 早期移动端截图（收费台队列/详情、药房详情、报表窄屏）生成于 `/tmp`，未随仓库归档，仅在上轮对话中做过目检。
 
 样式生效性用无头浏览器读计算样式核验：`body` 字号 15px、`table.ptable` 在窄屏为 `display:block`、`table.mtcard > thead` 为 `display:none`、`.navbar` 为 `overflow-x:auto`。

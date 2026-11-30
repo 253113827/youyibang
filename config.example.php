@@ -53,19 +53,26 @@ function is_api(): bool { return str_contains($_SERVER['SCRIPT_NAME'] ?? '', 'ap
  * 仍能继续操作、被降级的管理员仍持管理员权限——账号管理页上的「停用/降级」就成了
  * 只管下一次登录的空话。这里按 uid 回查 users 表，active=0 直接踢下线，角色以库为准。
  * 内置管理员（ADMIN_USER 常量账号）不在 users 表，跳过复核；库异常不打断业务。 */
+/* 被踢下线的原因要能带到登录页。会话销毁后下一次请求的会话是空的，
+ * need_login() 会在进入复核前直接跳 login.php，off 参数根本带不上——
+ * 于是用一次性 cookie 记原因（120 秒），登录页读完即清。 */
+function kick_reason(int $code): void {
+    @setcookie('yyb_off', (string)$code, ['expires' => time() + 120, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+}
 function session_revalidate(): void {
     $uname = (string)($_SESSION['uname'] ?? '');
     if ($uname !== '' && defined('ADMIN_USER') && $uname === (string)ADMIN_USER) return;
     $uid = (int)($_SESSION['uid'] ?? 0);
     if ($uid <= 0) return;
     try {
-        $st = db()->prepare('SELECT username, role, active FROM users WHERE id=? LIMIT 1');
+        $st = db()->prepare('SELECT username, role, active, session_ver FROM users WHERE id=? LIMIT 1');
         $st->execute([$uid]);
         $row = $st->fetch();
     } catch (Throwable $e) {
         return;
     }
     if (!$row || (int)$row['active'] !== 1) {
+        kick_reason(1);
         $_SESSION = [];
         session_destroy();
         if (is_api()) {
@@ -75,6 +82,21 @@ function session_revalidate(): void {
             exit;
         }
         header('Location: login.php?off=1'); exit;
+    }
+    /* 会话版本号：改密/重置密码/强制下线会让库里的 session_ver 递增，
+     * 其他设备上拿着旧 cookie 的会话在这里被判过期——否则改完密码，旧会话照样能用到
+     * 自己过期，等于密码改了没生效。off=2 与停用（off=1）分开，登录页才能说清原因。 */
+    if ((int)($row['session_ver'] ?? 0) !== (int)($_SESSION['sver'] ?? 0)) {
+        kick_reason(2);
+        $_SESSION = [];
+        session_destroy();
+        if (is_api()) {
+            http_response_code(401);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => '账号密码已变更，请重新登录'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        header('Location: login.php?off=2'); exit;
     }
     $_SESSION['role'] = (string)$row['role'];
     $_SESSION['uname'] = (string)$row['username'];

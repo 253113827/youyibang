@@ -2389,11 +2389,37 @@ case 'user_reset_pw': {
     $st = $pdo->prepare('SELECT username FROM users WHERE id=?'); $st->execute([$id]);
     $uname = (string)$st->fetchColumn();
     if ($uname === '') fail('账号不存在', 404);
-    $pdo->prepare('UPDATE users SET password=? WHERE id=?')->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
-    audit_write('user_reset_pw', 'user', (string)$id, ['summary' => '重置账号 ' . $uname . ' 的密码']);
+    $pdo->prepare('UPDATE users SET password=?, session_ver=session_ver+1 WHERE id=?')
+        ->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
+    /* 重置到自己头上时别把自己也踢了：同步本会话的版本号 */
+    if ($id === (int)current_user()['uid']) {
+        $sv = $pdo->prepare('SELECT session_ver FROM users WHERE id=?');
+        $sv->execute([$id]);
+        $_SESSION['sver'] = (int)$sv->fetchColumn();
+    }
+    audit_write('user_reset_pw', 'user', (string)$id, ['summary' => '重置账号 ' . $uname . ' 的密码（既有会话已失效）']);
     ok(['id' => $id]);
 }
 
+
+case 'user_kick': {
+    /* 强制下线：递增 session_ver 让该账号所有既有会话作废，不用改密码也能把人请出去。
+     * 典型场景：员工离职当天收回权限、账号疑似在别处登录、密码没泄露但想清一遍登录态。 */
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0) fail('缺少账号 ID');
+    $st = $pdo->prepare('SELECT username FROM users WHERE id=?'); $st->execute([$id]);
+    $uname = (string)$st->fetchColumn();
+    if ($uname === '') fail('账号不存在', 404);
+    $pdo->prepare('UPDATE users SET session_ver=session_ver+1 WHERE id=?')->execute([$id]);
+    if ($id === (int)current_user()['uid']) {
+        $sv = $pdo->prepare('SELECT session_ver FROM users WHERE id=?');
+        $sv->execute([$id]);
+        $_SESSION['sver'] = (int)$sv->fetchColumn();
+    }
+    audit_write('user_kick', 'user', (string)$id, ['summary' => '强制下线账号 ' . $uname]);
+    ok(['id' => $id]);
+}
 
 case 'user_change_pw': {
     /* 自助改密：任何登录角色都能改自己的密码，必须验证当前密码（防止会话被劫持后
@@ -2411,10 +2437,15 @@ case 'user_change_pw': {
     $hash = (string)$st->fetchColumn();
     if ($hash === '') fail('账号不存在', 404);
     if (!password_verify($cur, $hash) && $hash !== $cur) fail('当前密码不正确');
-    $pdo->prepare('UPDATE users SET password=? WHERE id=?')
+    /* 改密同时递增会话版本号：其他设备上的旧会话随即失效（否则旧 cookie 能一直用到
+     * 自己过期，改密等于没改）。当前会话要保住，所以把新版本号写回自己的 session。 */
+    $pdo->prepare('UPDATE users SET password=?, session_ver=session_ver+1 WHERE id=?')
         ->execute([password_hash($new, PASSWORD_BCRYPT), (int)$me['uid']]);
-    audit_write('user_chpwd', 'user', (string)$me['uid'], ['summary' => '账号 ' . $me['username'] . ' 自助修改密码']);
-    ok(['username' => $me['username']]);
+    $sv = $pdo->prepare('SELECT session_ver FROM users WHERE id=?');
+    $sv->execute([(int)$me['uid']]);
+    $_SESSION['sver'] = (int)$sv->fetchColumn();
+    audit_write('user_chpwd', 'user', (string)$me['uid'], ['summary' => '账号 ' . $me['username'] . ' 自助修改密码（其他设备会话已失效）']);
+    ok(['username' => $me['username'], 'other_sessions_killed' => true]);
 }
 
 case 'save_opd': {

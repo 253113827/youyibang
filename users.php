@@ -159,6 +159,7 @@ async function load() {
     <td class="ops">
       <a onclick="openEdit(${u.id})">编辑</a>
       <a onclick="resetPw(${u.id}, '${esc(u.username)}')">重置密码</a>
+      <a class="danger" onclick="kick(${u.id}, '${esc(u.username)}')">强制下线</a>
     </td></tr>`).join('') || '<tr><td colspan="8" class="hint">暂无账号</td></tr>';
 }
 
@@ -189,6 +190,15 @@ async function save() {
   fd.append('password', $('f_pw').value);
   const r = await fetch(A + 'user_save', { method: 'POST', body: fd }); const j = await r.json();
   if (j.ok) { closeEdit(); load(); } else $('mErr').textContent = j.error || '保存失败';
+}
+
+/* 强制下线：递增会话版本号，该账号所有既有会话作废（含自己——若踢的是自己，
+   下次请求会被送回登录页，等同「退出所有设备」）。不改密码，适合收回权限。 */
+async function kick(id, uname) {
+  if (!confirm('强制下线「' + uname + '」？该账号所有设备上的登录状态将立即失效。')) return;
+  const fd = new FormData(); fd.append('id', id);
+  const r = await fetch(A + 'user_kick', { method: 'POST', body: fd }); const j = await r.json();
+  if (j.ok) { alert('已强制下线「' + uname + '」'); load(); } else alert(j.error || '操作失败');
 }
 
 async function resetPw(id, uname) {

@@ -2,8 +2,15 @@
 require __DIR__ . '/config.php';
 $pdo = db();
 $err = '';
-/* 被踢下线的会话会带上 off=1：账号停用或已被删除，说明白比只说「请登录」有用 */
-if (($_GET['off'] ?? '') === '1') $err = '账号已停用或已失效，请重新登录';
+/* 被踢下线的会话会带上 off=1/2：停用或删除、密码被改，两种原因分开说——
+ * 只说「请登录」会让人以为是掉线，实际是被踢。 */
+/* 原因可能来自查询串，也可能来自会话复核留下的一次性 cookie（yyb_off）——
+ * 会话被销毁后下一次请求的会话是空的，need_login() 在进入复核前就跳登录页了，
+ * 参数根本带不上，只能靠 cookie 把原因递过来。读完即清，避免下次误显示。 */
+$off = (string)($_GET['off'] ?? ($_COOKIE['yyb_off'] ?? ''));
+if ($off !== '') @setcookie('yyb_off', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+if ($off === '1') $err = '账号已停用或已失效，请重新登录';
+if ($off === '2') $err = '账号密码已变更，请重新登录';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $u = trim((string)($_POST['username'] ?? ''));
     $p = (string)($_POST['password'] ?? '');
@@ -13,10 +20,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['uid'] = 1;
         $_SESSION['uname'] = ADMIN_USER;
         $_SESSION['role'] = 'admin';
+        $_SESSION['sver'] = 0; /* 内置管理员不在 users 表，会话版本号恒 0，不受改密踢人影响 */
         header('Location: index.php'); exit;
     }
     /* 2) users 表账号：支持多角色（医生/收费/药房/前台），密码兼容 hash 与明文 */
-    $st = $pdo->prepare('SELECT id, username, password, role, active, real_name FROM users WHERE username=? LIMIT 1');
+    $st = $pdo->prepare('SELECT id, username, password, role, active, real_name, session_ver FROM users WHERE username=? LIMIT 1');
     $st->execute([$u]);
     $row = $st->fetch();
     $okPass = false;
@@ -30,6 +38,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['uname'] = (string)$row['username'];
         $_SESSION['role'] = (string)$row['role'];
         $_SESSION['real_name'] = (string)($row['real_name'] ?? '');
+        /* 会话版本号：与库同步。之后库里该值一旦递增（改密/重置/强制下线），
+         * 本次会话在复核时就会被判过期——见 config.php 的 session_revalidate()。 */
+        $_SESSION['sver'] = (int)($row['session_ver'] ?? 0);
         $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([(int)$row['id']]);
         header('Location: index.php'); exit;
     }
