@@ -105,6 +105,7 @@ $tab = ($_GET['tab'] ?? '') === 'list' ? 'list' : 'cand';
   <a href="dispense.php">发药</a>
   <a href="decoction.php" class="act">代煎快递</a>
   <a href="therapy.php">理疗执行</a>
+  <a href="trace.php">追溯码</a>
   <a href="stock.php">库存</a>
   <a href="member.php">会员储值</a>
   <a href="followup.php">客户维护</a>

@@ -11,6 +11,7 @@ require __DIR__ . '/lib/decoction.php';
 require __DIR__ . '/lib/pay.php';
 require __DIR__ . '/lib/member.php';
 require __DIR__ . '/lib/therapy.php';
+require __DIR__ . '/lib/trace.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -5098,6 +5099,70 @@ case 'therapy_void': {
         'summary' => '作废理疗执行单：' . $o['procedure_name'],
     ]);
     ok(['order' => $o]);
+}
+
+/* ============ 药品追溯码采集 ============
+ * 采集/上报的判定全在 lib/trace.php（查重、批次上限、码与药品匹配、上报留痕）。
+ * 这里是「扫进来」的入口：扫码枪是键盘设备，连扫时一次提交多枚，单枚失败不中断整批。 */
+case 'trace_stats': {
+    require_perm('trace_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-01')));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['from' => $from, 'to' => $to, 'stats' => trace_stats($pdo, $from, $to), 'statuses' => trace_status_map()]);
+}
+case 'trace_list': {
+    require_perm('trace_view');
+    $from = trim((string)($_GET['from'] ?? date('Y-m-01')));
+    $to = trim((string)($_GET['to'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) fail('日期格式错误');
+    ok(['rows' => trace_list($pdo, $from, $to, trim((string)($_GET['status'] ?? '')), trim((string)($_GET['kw'] ?? '')))]);
+}
+case 'trace_recall': {
+    require_perm('trace_view');
+    ok(trace_recall($pdo));
+}
+case 'trace_collect': {
+    require_perm('trace_edit');
+    $u = current_user();
+    $drugId = (int)($_POST['drug_id'] ?? 0);
+    $batch = trim((string)($_POST['batch_no'] ?? ''));
+    $source = trim((string)($_POST['source'] ?? 'manual'));
+    $refType = trim((string)($_POST['ref_type'] ?? ''));
+    $refId = (int)($_POST['ref_id'] ?? 0);
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    /* 连扫：codes 可以是一枚，也可以是换行分隔的一批；大码解析在库内做 */
+    $raw = trim((string)($_POST['codes'] ?? ($_GET['code'] ?? '')));
+    if ($raw === '') fail('缺追溯码');
+    /* 客户端有时把换行发成字面量「\n」（表格复制/脚本拼串），先还原成真换行再切分，
+     * 否则两枚码会被拼成一个长串，归一化后还留着那个 n，长度校验过了但码是错的。 */
+    $raw = str_replace(['\\r\\n', '\\n', '\\r'], "\n", $raw);
+    $codes = preg_split('/[\r\n,;]+/', $raw, -1, PREG_SPLIT_NO_EMPTY);
+    try {
+        $r = trace_collect_bulk($pdo, $codes, $drugId, $batch, $source, $refType, $refId, $pid, (int)$u['uid'], (string)$u['username']);
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    if ($r['ok']) {
+        trace_remember($pdo, $drugId, $batch); /* 拆零码记忆：下次不用重选药品/批次 */
+        audit_write('trace_collect', 'trace', (string)$drugId, [
+            'patient_id' => $pid,
+            'summary' => '追溯码采集：' . count($r['ok']) . ' 枚，失败 ' . count($r['fail']) . ' 枚（' . ($batch ?: '无批次') . '）',
+        ]);
+    }
+    /* 有成功也有失败时给 200（连扫场景不能让整批回滚），失败明细放 fail[] 里由页面展示 */
+    ok(['ok_rows' => $r['ok'], 'fail' => $r['fail'], 'ok_cnt' => count($r['ok']), 'fail_cnt' => count($r['fail'])]);
+}
+case 'trace_report': {
+    require_perm('trace_edit');
+    $u = current_user();
+    $ids = trim((string)($_POST['ids'] ?? ''));
+    if ($ids === '') fail('没有要上报的码');
+    $list = array_map('intval', preg_split('/[,\s]+/', $ids, -1, PREG_SPLIT_NO_EMPTY));
+    try { $r = trace_report($pdo, $list, (int)$u['uid'], (string)$u['username'], trim((string)($_POST['note'] ?? ''))); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('trace_report', 'trace', '', [
+        'summary' => '追溯码上报：' . $r['cnt'] . ' 条，成功 ' . $r['ok'] . ' 条，失败 ' . $r['fail'] . ' 条',
+    ]);
+    ok($r);
 }
 
 /* ============ 三单联动核销：当日 / 单就诊 ============ */

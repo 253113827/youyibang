@@ -66,8 +66,8 @@ bt, dt = tabs(base), tabs(db)
 need=['appointments','appt_settings','visit_images','visit_recordings','followup_tasks',
       'charge_orders','stock_moves','patient_tags','audit_logs',
       'decoction_orders','decoction_logs','member_cards','member_logs','member_package_orders',
-      'therapy_appointments','therapy_orders','therapy_logs']
-for cond,name in [(len(bt)>=47,'基线表数≥47（实际%d）'%len(bt)), (len(dt)>=47,'db.sql 表数≥47（实际%d）'%len(dt))]:
+      'therapy_appointments','therapy_orders','therapy_logs','trace_codes','trace_reports']
+for cond,name in [(len(bt)>=49,'基线表数≥49（实际%d）'%len(bt)), (len(dt)>=49,'db.sql 表数≥49（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
@@ -93,7 +93,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判

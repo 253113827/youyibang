@@ -851,6 +851,45 @@ CREATE TABLE IF NOT EXISTS `member_logs` (
   KEY `idx_kind_time` (`kind`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会员储值/积分流水（账本）';
 
+-- ---------- trace_codes ----------
+CREATE TABLE IF NOT EXISTS `trace_codes` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `code` varchar(64) NOT NULL COMMENT '追溯码（归一化后，大写去分隔符）',
+  `drug_id` int(11) NOT NULL DEFAULT 0,
+  `drug_name` varchar(100) NOT NULL DEFAULT '' COMMENT '药品名快照',
+  `spec` varchar(100) NOT NULL DEFAULT '',
+  `batch_no` varchar(40) NOT NULL DEFAULT '' COMMENT '批次号（对应 stock_batches.batch_no）',
+  `source` enum('stock_in','dispense','charge','manual') NOT NULL DEFAULT 'manual' COMMENT '采集环节',
+  `ref_type` varchar(20) NOT NULL DEFAULT '' COMMENT '关联单据类型',
+  `ref_id` int(11) NOT NULL DEFAULT 0 COMMENT '关联单据ID',
+  `patient_id` int(11) NOT NULL DEFAULT 0,
+  `status` enum('collected','reported','failed') NOT NULL DEFAULT 'collected',
+  `reported_at` datetime DEFAULT NULL,
+  `report_msg` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_drug_batch` (`drug_id`,`batch_no`),
+  KEY `idx_status_time` (`status`,`created_at`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='药品追溯码采集台账（一码一行，唯一）';
+
+-- ---------- trace_reports ----------
+CREATE TABLE IF NOT EXISTS `trace_reports` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `cnt` int(11) NOT NULL DEFAULT 0 COMMENT '本次上报条数',
+  `ok_cnt` int(11) NOT NULL DEFAULT 0,
+  `fail_cnt` int(11) NOT NULL DEFAULT 0,
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_time` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='追溯码上报留痕';
+
 CREATE TABLE IF NOT EXISTS `member_packages` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `name` varchar(80) NOT NULL COMMENT '卡项名称',

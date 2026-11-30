@@ -99,6 +99,7 @@ $canEdit = can('member_edit');
   <a href="followup.php">客户维护</a>
   <a href="decoction.php">代煎快递</a>
   <a href="therapy.php">理疗执行</a>
+  <a href="trace.php">追溯码</a>
   <span class="right"><a href="logout.php">退出</a></span>
 </div>
 

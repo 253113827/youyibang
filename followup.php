@@ -97,6 +97,7 @@ $meName = (string)($_SESSION['uname'] ?? '');
   <a href="report.php">业绩报表</a>
   <a href="member.php">会员储值</a>
   <a href="therapy.php">理疗执行</a>
+  <a href="trace.php">追溯码</a>
   <a href="decoction.php">代煎快递</a>
   <a href="followup.php" class="act">客户维护</a>
   <a href="board.php">叫号屏</a>
