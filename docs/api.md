@@ -945,3 +945,55 @@ session_revalidate():
 - `open_key` 由 PHP 维护，不走数据库生成列：绕过接口直接改库（如手工 UPDATE status）可能留下脏 open_key。
 - 闭环只挂在 `visit_start` 新建就诊这条路径；直接改库插入 visits、或走 HIS 导入的到诊不会自动闭环。
 - 分层 SQL 每次请求实时算，不做物化表；患者数上万后单次 `followup_layers` 会变慢，届时应改为定时预计算落表。
+
+## 代煎与快递（2026-11-30）
+
+饮片处方收款后进入代煎流水线：浸泡 → 煎制 → 包装 → 待取/待发 → 发货 → 完成，全程留痕并支持快递登记。
+状态机、代煎费、发货校验的唯一来源是 `lib/decoction.php`，接口与页面只引用不另写。
+
+### 状态链与规则
+| 状态 | 中文 | 允许的下一步 |
+|---|---|---|
+| `pending` | 待煎 | `soaking`、`cancelled` |
+| `soaking` | 浸泡 | `decocting`、`cancelled` |
+| `decocting` | 煎制 | `packing`、`cancelled` |
+| `packing` | 包装 | `ready`、`cancelled` |
+| `ready` | 待取/待发 | `shipped`、`done`、`cancelled` |
+| `shipped` | 已发货 | `done` |
+| `done` / `cancelled` | 已完成 / 已作废 | 终态，不可再流转 |
+
+- 不允许跳级：跳级会让留痕断链，客户问「煎到哪一步」时答不上；非法流转返回 400 并列出下一步可选值。
+- 快递单（`express_required=1`）到 `shipped` 必须填快递公司、单号、收件人、电话、地址，缺一项即拒——包裹发出去追不回来。
+- `shipped` 之后不能作废（先确认客户收到改为 `done`）；任意非终态可作废，作废必须填原因。
+- 一次就诊只能有一张生效代煎单（`uk_visit` 唯一键）；作废后重开沿用原单号（复活原记录，状态回待煎）。
+
+### 接口
+| act | 权限 | 说明 |
+|---|---|---|
+| `decoction_candidates` | `decoction_view` | 可开单的就诊（已收款 + 有饮片处方 + 无生效代煎单），含付数建议与代煎单价 |
+| `decoction_stats` | `decoction_view` | KPI：待煎/煎制中/待取待发/已发货/今日完成/今日代煎费 |
+| `decoction_list` | `decoction_view` | 流水列表（状态/快递/关键词筛选） |
+| `decoction_get` | `decoction_view` | 单张详情 + 饮片明细 + 流转留痕 + 可选下一步 |
+| `decoction_print` | `decoction_view` | 打印数据（药房联 + 客户联） |
+| `decoction_save` | `decoction_edit` | 开代煎单（未收款拒；重复开单 409），写审计 `decoction_save` |
+| `decoction_update` | `decoction_edit` | 改付数/煎法/费用，仅待煎与浸泡阶段可改，写审计 |
+| `decoction_set_status` | `decoction_edit` | 状态流转（含发货校验），写审计 `decoction_status` |
+| `decoction_cancel` | `decoction_edit` | 作废（需原因），写审计 `decoction_cancel` |
+
+权限矩阵：`decoction_view` 给 doctor/cashier/pharmacy/assistant；`decoction_edit` 给 cashier/pharmacy。医生只读——煎药与发货是药房和收费台的活。
+
+### 验收对应（线上实测）
+- 开单：付数 7 × 单价 3.00 = 21.00 元，`fee` 与单价×付数一致；未收款就诊被拒「未收款，不能开代煎单」；同一就诊重复开单 409。
+- 跳级：待煎 → 煎制 被拒，返回「下一步只能是：浸泡、已作废」。
+- 全链：待煎→浸泡→煎制→包装→待取/待发→已发货→已完成，7 条留痕（含操作人、前后状态、备注）与 7 条审计一一对应。
+- 发货校验：待取/待发 → 已发货 缺快递公司被拒；补齐后通过，`express_co/express_no/receiver/address` 落库。
+- 终态保护：已发货作废被拒「已发货需先确认客户已收到」；已完成无可用下一步。
+- 作废重开：作废（原因入库）后重开沿用原单号、状态回待煎、作废原因清空、旧快递信息清空。
+- 权限：医生读 200、写 403；匿名读 401。
+
+### 已知边界
+- 代煎费是「付数 × 单价」的一口价，不含加急加价、贴数分装、快递费；需要时手工改 `fee`（页面允许覆盖）。
+- 快递只登记单号，不调物流接口查轨迹；客户问「到哪了」仍需人工查单号。
+- 打印为浏览器打印（`window.print`），不生成 PDF/OFD 文件；两联同页，需按纸张自行裁切。
+- 饮片明细直接读处方 JSON 快照，处方后续修改不会回写已开的代煎单（煎药以开单时处方为准）。
+- 代煎单不做收费联动：代煎费目前只记录在代煎单上，未并入 `charge_orders` 明细（后续接入收费时需补一条计费项）。

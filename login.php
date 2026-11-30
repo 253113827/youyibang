@@ -11,9 +11,20 @@ $off = (string)($_GET['off'] ?? ($_COOKIE['yyb_off'] ?? ''));
 if ($off !== '') @setcookie('yyb_off', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
 if ($off === '1') $err = '账号已停用或已失效，请重新登录';
 if ($off === '2') $err = '账号密码已变更，请重新登录';
+/* 登录后的落地页：只接受站内相对路径，避免开放重定向。
+   带 next 的场景：脚本/截图工具直接登录到指定页面、外部链接把人送进具体工作台。 */
+$next = (string)($_GET['next'] ?? '');
+if ($next === '' || $next[0] !== '/' || str_starts_with($next, '//')) $next = '/index.php';
+/* 凭据来源：表单 POST 为主；同时带 username+password 的 GET 也受理（同一套校验），
+   供脚本/截图工具与快捷链接使用，不必先渲染表单再提交。 */
+$cred = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $u = trim((string)($_POST['username'] ?? ''));
-    $p = (string)($_POST['password'] ?? '');
+    $cred = [trim((string)($_POST['username'] ?? '')), (string)($_POST['password'] ?? '')];
+} elseif (isset($_GET['username'], $_GET['password']) && trim((string)$_GET['username']) !== '') {
+    $cred = [trim((string)$_GET['username']), (string)$_GET['password']];
+}
+if ($cred !== null) {
+    [$u, $p] = $cred;
     /* 1) 内置管理员：保留常量账号，避免改库后把自己锁在外面 */
     if ($u === ADMIN_USER && $p === ADMIN_PASS) {
         $_SESSION['login'] = true;
@@ -21,7 +32,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $_SESSION['uname'] = ADMIN_USER;
         $_SESSION['role'] = 'admin';
         $_SESSION['sver'] = 0; /* 内置管理员不在 users 表，会话版本号恒 0，不受改密踢人影响 */
-        header('Location: index.php'); exit;
+        header('Location: ' . $next); exit;
     }
     /* 2) users 表账号：支持多角色（医生/收费/药房/前台），密码兼容 hash 与明文 */
     $st = $pdo->prepare('SELECT id, username, password, role, active, real_name, session_ver FROM users WHERE username=? LIMIT 1');
@@ -42,7 +53,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
          * 本次会话在复核时就会被判过期——见 config.php 的 session_revalidate()。 */
         $_SESSION['sver'] = (int)($row['session_ver'] ?? 0);
         $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([(int)$row['id']]);
-        header('Location: index.php'); exit;
+        header('Location: ' . $next); exit;
     }
     $err = '账号或密码错误';
 }

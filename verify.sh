@@ -64,8 +64,9 @@ db=open('db.sql',encoding='utf-8').read()
 def tabs(s): return set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)? `?([a-z_]+)`?', s))
 bt, dt = tabs(base), tabs(db)
 need=['appointments','appt_settings','visit_images','visit_recordings','followup_tasks',
-      'charge_orders','stock_moves','patient_tags','audit_logs']
-for cond,name in [(len(bt)>=38,'基线表数≥38（实际%d）'%len(bt)), (len(dt)>=38,'db.sql 表数≥38（实际%d）'%len(dt))]:
+      'charge_orders','stock_moves','patient_tags','audit_logs',
+      'decoction_orders','decoction_logs']
+for cond,name in [(len(bt)>=40,'基线表数≥40（实际%d）'%len(bt)), (len(dt)>=40,'db.sql 表数≥40（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
@@ -91,7 +92,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             [ "$h" = "200" ] && ok "接口 $a 200" || bad "接口 $a 返回 $h"

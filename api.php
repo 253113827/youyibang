@@ -7,6 +7,7 @@ require __DIR__ . '/lib/asr_clean.php';
 require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
 require __DIR__ . '/lib/followup.php';
+require __DIR__ . '/lib/decoction.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -4580,6 +4581,229 @@ case 'dispense_get': {
     $st = $pdo->prepare('SELECT * FROM dispense_items WHERE order_id=? ORDER BY id');
     $st->execute([$oid]);
     ok(['order' => $o, 'items' => $st->fetchAll()]);
+}
+
+/* ============ 代煎与快递 ============
+ * 状态机/计费/发货校验的唯一来源在 lib/decoction.php，这里只做参数校验、落库与留痕。
+ * 所有写动作都要 decoction_edit，且写审计——代煎是「东西离开诊所」的环节，必须可追溯。 */
+case 'decoction_candidates': {
+    require_perm('decoction_view');
+    ok(['rows' => deco_candidates($pdo, 300), 'unit_fee' => deco_unit_fee($pdo)]);
+}
+case 'decoction_stats': {
+    require_perm('decoction_view');
+    ok(['stats' => deco_stats($pdo), 'statuses' => deco_status_map()]);
+}
+case 'decoction_list': {
+    require_perm('decoction_view');
+    $status = trim((string)($_GET['status'] ?? ''));
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $express = (string)($_GET['express'] ?? '');
+    $limit = min(300, max(1, (int)($_GET['limit'] ?? 100)));
+    $w = '1=1';
+    $args = [];
+    if ($status !== '' && isset(deco_status_map()[$status])) { $w .= ' AND d.status=?'; $args[] = $status; }
+    if ($express === '1' || $express === '0') { $w .= ' AND d.express_required=?'; $args[] = (int)$express; }
+    if ($kw !== '') {
+        $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR d.express_no LIKE ? OR d.receiver LIKE ?)';
+        $like = '%' . $kw . '%';
+        array_push($args, $like, $like, $like, $like);
+    }
+    $sql = "SELECT d.id, d.visit_id, d.patient_id, d.packs, d.method, d.urgency, d.status, d.fee,
+                   d.express_required, d.receiver, d.receiver_phone, d.express_co, d.express_no,
+                   d.created_at, d.ready_at, d.shipped_at, d.done_at, d.created_username,
+                   p.name AS patient_name, p.phone AS patient_phone,
+                   (SELECT COUNT(*) FROM decoction_logs l WHERE l.order_id=d.id) AS log_cnt
+            FROM decoction_orders d LEFT JOIN patients p ON p.id=d.patient_id
+            WHERE {$w} ORDER BY d.id DESC LIMIT {$limit}";
+    $st = $pdo->prepare($sql);
+    $st->execute($args);
+    ok(['rows' => $st->fetchAll(), 'statuses' => deco_status_map(), 'unit_fee' => deco_unit_fee($pdo)]);
+}
+case 'decoction_get': {
+    require_perm('decoction_view');
+    $oid = (int)($_GET['order_id'] ?? $_POST['order_id'] ?? 0);
+    $o = deco_get($pdo, $oid);
+    $st = $pdo->prepare('SELECT * FROM decoction_logs WHERE order_id=? ORDER BY id');
+    $st->execute([$oid]);
+    $logs = $st->fetchAll();
+    /* 处方明细：让药房在煎之前能看到「哪几味、多少克、有什么特殊煎法」 */
+    $items = [];
+    if (!empty($o['rx_id'])) {
+        $st = $pdo->prepare('SELECT items, doses FROM prescriptions WHERE id=?');
+        $st->execute([(int)$o['rx_id']]);
+        $rx = $st->fetch() ?: [];
+        $items = json_decode((string)($rx['items'] ?? ''), true) ?: [];
+    }
+    ok(['order' => $o, 'logs' => $logs, 'items' => $items,
+        'next_statuses' => deco_next_statuses((string)$o['status']), 'statuses' => deco_status_map()]);
+}
+case 'decoction_save': {
+    require_perm('decoction_edit');
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    if ($vid <= 0) fail('缺少就诊ID');
+    $packs = (int)($_POST['packs'] ?? 0);
+    if ($packs <= 0 || $packs > 60) fail('付数需在 1-60 之间');
+    $method = trim((string)($_POST['method'] ?? ''));
+    $urgency = ($_POST['urgency'] ?? 'normal') === 'urgent' ? 'urgent' : 'normal';
+    $express = (int)!empty($_POST['express_required']);
+    $receiver = trim((string)($_POST['receiver'] ?? ''));
+    $rphone = trim((string)($_POST['receiver_phone'] ?? ''));
+    $addr = trim((string)($_POST['address'] ?? ''));
+    $remark = trim((string)($_POST['remark'] ?? ''));
+    $unit = deco_unit_fee($pdo);
+    /* 允许前端传自定义代煎费；不传则按单价×付数算，保证口径可复算 */
+    $fee = isset($_POST['fee']) && $_POST['fee'] !== '' ? round((float)$_POST['fee'], 2) : deco_fee($packs, $unit);
+    if ($fee < 0) fail('代煎费不能为负');
+
+    $st = $pdo->prepare("SELECT v.id, v.patient_id, v.pay_status, rx.id AS rx_id
+        FROM visits v JOIN prescriptions rx ON rx.visit_id=v.id AND rx.type='chinese'
+        WHERE v.id=? AND rx.items IS NOT NULL AND JSON_LENGTH(rx.items)>0 ORDER BY rx.id DESC LIMIT 1");
+    $st->execute([$vid]);
+    $v = $st->fetch();
+    if (!$v) fail('该就诊没有饮片处方');
+    if ($v['pay_status'] !== 'paid') fail('未收款，不能开代煎单');
+
+    $u = current_user();
+    $st = $pdo->prepare('SELECT * FROM decoction_orders WHERE visit_id=?');
+    $st->execute([$vid]);
+    $old = $st->fetch();
+    if ($old && $old['status'] !== 'cancelled') {
+        /* 同一就诊已有生效代煎单：不允许重复开，只能改（避免一张处方两张代煎单） */
+        fail('该就诊已有代煎单（状态：' . deco_status_map()[$old['status']] . '），请直接编辑', 409);
+    }
+    try {
+        if ($old) {
+            /* 作废过的复活：沿用原单号，状态回到待煎，清空作废原因与旧快递信息 */
+            $st = $pdo->prepare("UPDATE decoction_orders SET patient_id=?, rx_id=?, packs=?, method=?, urgency=?,
+                fee=?, express_required=?, receiver=?, receiver_phone=?, address=?,
+                status='pending', remark=?, cancel_reason='', express_co='', express_no='',
+                ready_at=NULL, shipped_at=NULL, done_at=NULL, created_uid=?, created_username=?
+                WHERE id=?");
+            $st->execute([(int)$v['patient_id'], (int)$v['rx_id'], $packs, $method, $urgency, $fee, $express,
+                $receiver, $rphone, $addr, $remark, $u['uid'], $u['username'], (int)$old['id']]);
+            $oid = (int)$old['id'];
+            deco_log($pdo, $oid, 'create', 'cancelled', 'pending', '作废后重开', $u['uid'], $u['username']);
+        } else {
+            $st = $pdo->prepare("INSERT INTO decoction_orders (visit_id, patient_id, rx_id, packs, method, urgency, status,
+                fee, express_required, receiver, receiver_phone, address, remark, created_uid, created_username)
+                VALUES (?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)");
+            $st->execute([$vid, (int)$v['patient_id'], (int)$v['rx_id'], $packs, $method, $urgency,
+                $fee, $express, $receiver, $rphone, $addr, $remark, $u['uid'], $u['username']]);
+            $oid = (int)$pdo->lastInsertId();
+            deco_log($pdo, $oid, 'create', null, 'pending', '开代煎单', $u['uid'], $u['username']);
+        }
+    } catch (Throwable $e) {
+        fail('开代煎单失败：' . mb_substr($e->getMessage(), 0, 80), 500);
+    }
+    audit_write('decoction_save', 'decoction', (string)$oid, [
+        'visit_id' => $vid, 'patient_id' => (int)$v['patient_id'],
+        'summary' => '开代煎单：' . $packs . ' 付，代煎费 ' . $fee . ' 元',
+    ]);
+    ok(['id' => $oid, 'fee' => $fee, 'unit_fee' => $unit]);
+}
+/* 修改代煎单（仅在待煎/浸泡阶段允许改付数与煎法，已下锅再改口径会与实物不符） */
+case 'decoction_update': {
+    require_perm('decoction_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $o = deco_get($pdo, $oid);
+    if (!in_array($o['status'], ['pending', 'soaking'], true)) fail('已进入煎制，不能再改付数/煎法');
+    $packs = (int)($_POST['packs'] ?? 0);
+    if ($packs <= 0 || $packs > 60) fail('付数需在 1-60 之间');
+    $unit = deco_unit_fee($pdo);
+    $fee = isset($_POST['fee']) && $_POST['fee'] !== '' ? round((float)$_POST['fee'], 2) : deco_fee($packs, $unit);
+    $u = current_user();
+    $st = $pdo->prepare('UPDATE decoction_orders SET packs=?, method=?, urgency=?, fee=?, express_required=?,
+        receiver=?, receiver_phone=?, address=?, remark=? WHERE id=?');
+    $st->execute([$packs, trim((string)($_POST['method'] ?? $o['method'])),
+        ($_POST['urgency'] ?? $o['urgency']) === 'urgent' ? 'urgent' : 'normal', $fee,
+        (int)!empty($_POST['express_required']), trim((string)($_POST['receiver'] ?? $o['receiver'])),
+        trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone'])),
+        trim((string)($_POST['address'] ?? $o['address'])),
+        trim((string)($_POST['remark'] ?? $o['remark'])), $oid]);
+    deco_log($pdo, $oid, 'edit', (string)$o['status'], (string)$o['status'],
+        '修改：' . $o['packs'] . '→' . $packs . ' 付，代煎费 ' . $o['fee'] . '→' . $fee, $u['uid'], $u['username']);
+    audit_write('decoction_update', 'decoction', (string)$oid, [
+        'visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '改代煎单：' . $packs . ' 付，代煎费 ' . $fee . ' 元',
+        'before' => ['packs' => (int)$o['packs'], 'fee' => (float)$o['fee'], 'method' => $o['method']],
+        'after' => ['packs' => $packs, 'fee' => $fee, 'method' => trim((string)($_POST['method'] ?? $o['method']))],
+    ]);
+    ok(['id' => $oid, 'fee' => $fee]);
+}
+case 'decoction_set_status': {
+    require_perm('decoction_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $to = trim((string)($_POST['status'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $o = deco_get($pdo, $oid);
+    $from = (string)$o['status'];
+    try { deco_check_transition($from, $to); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    /* 发货是唯一「东西离开诊所」的流转，缺快递信息不允许过 */
+    if ($to === 'shipped') {
+        try {
+            deco_check_ship($o,
+                trim((string)($_POST['express_co'] ?? $o['express_co'])),
+                trim((string)($_POST['express_no'] ?? $o['express_no'])),
+                trim((string)($_POST['receiver'] ?? $o['receiver'])),
+                trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone'])),
+                trim((string)($_POST['address'] ?? $o['address'])));
+        } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    }
+    $set = ['status=?']; $args = [$to];
+    if ($to === 'ready') { $set[] = 'ready_at=NOW()'; }
+    if ($to === 'shipped') {
+        $set[] = 'shipped_at=NOW()';
+        $set[] = 'express_co=?'; $args[] = trim((string)($_POST['express_co'] ?? $o['express_co']));
+        $set[] = 'express_no=?'; $args[] = trim((string)($_POST['express_no'] ?? $o['express_no']));
+        $set[] = 'receiver=?'; $args[] = trim((string)($_POST['receiver'] ?? $o['receiver']));
+        $set[] = 'receiver_phone=?'; $args[] = trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone']));
+        $set[] = 'address=?'; $args[] = trim((string)($_POST['address'] ?? $o['address']));
+    }
+    if ($to === 'done') { $set[] = 'done_at=NOW()'; }
+    $args[] = $oid;
+    $st = $pdo->prepare('UPDATE decoction_orders SET ' . implode(',', $set) . ' WHERE id=?');
+    $st->execute($args);
+    $u = current_user();
+    deco_log($pdo, $oid, 'status', $from, $to, $note, $u['uid'], $u['username']);
+    audit_write('decoction_status', 'decoction', (string)$oid, [
+        'visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '代煎流转：' . deco_status_map()[$from] . ' → ' . deco_status_map()[$to],
+        'before' => ['status' => $from], 'after' => ['status' => $to],
+    ]);
+    ok(['id' => $oid, 'status' => $to, 'next_statuses' => deco_next_statuses($to)]);
+}
+case 'decoction_cancel': {
+    require_perm('decoction_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $reason = trim((string)($_POST['reason'] ?? ''));
+    if ($reason === '') fail('作废必须填写原因');
+    $o = deco_get($pdo, $oid);
+    $from = (string)$o['status'];
+    if (in_array($from, ['done', 'cancelled'], true)) fail('已完成/已作废的单不能再作废');
+    if ($from === 'shipped') fail('已发货需先确认客户已收到，改为完成后再处理');
+    $u = current_user();
+    $st = $pdo->prepare("UPDATE decoction_orders SET status='cancelled', cancel_reason=? WHERE id=?");
+    $st->execute([$reason, $oid]);
+    deco_log($pdo, $oid, 'cancel', $from, 'cancelled', $reason, $u['uid'], $u['username']);
+    audit_write('decoction_cancel', 'decoction', (string)$oid, [
+        'visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
+        'summary' => '作废代煎单：' . $reason,
+        'before' => ['status' => $from], 'after' => ['status' => 'cancelled'],
+    ]);
+    ok(['id' => $oid, 'status' => 'cancelled']);
+}
+case 'decoction_print': {
+    require_perm('decoction_view');
+    /* 代煎单打印数据：一张给煎药房（含煎法与付数），一张给客户（含取药/快递信息） */
+    $oid = (int)($_GET['order_id'] ?? 0);
+    $o = deco_get($pdo, $oid);
+    $st = $pdo->prepare('SELECT items, doses FROM prescriptions WHERE id=?');
+    $st->execute([(int)$o['rx_id']]);
+    $rx = $st->fetch() ?: [];
+    $items = json_decode((string)($rx['items'] ?? ''), true) ?: [];
+    ok(['order' => $o, 'items' => $items, 'status_label' => deco_status_map()[$o['status']] ?? '',
+        'unit_fee' => deco_unit_fee($pdo)]);
 }
 
 /* ============ 三单联动核销：当日 / 单就诊 ============ */

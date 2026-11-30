@@ -660,4 +660,52 @@ CREATE TABLE IF NOT EXISTS `visits` (
   KEY `idx_pay_status` (`pay_status`,`registered_at`)
 ) ENGINE=InnoDB AUTO_INCREMENT=6531 DEFAULT CHARSET=utf8mb4;
 
+-- ---------- decoction_orders ----------
+CREATE TABLE IF NOT EXISTS `decoction_orders` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL COMMENT '来源就诊',
+  `patient_id` int(11) NOT NULL,
+  `rx_id` int(11) DEFAULT NULL COMMENT '饮片处方ID',
+  `packs` int(11) NOT NULL DEFAULT '1' COMMENT '付数',
+  `method` varchar(60) DEFAULT '' COMMENT '煎法说明（先煎/后下/包煎等）',
+  `urgency` enum('normal','urgent') NOT NULL DEFAULT 'normal' COMMENT '普通/加急',
+  `status` enum('pending','soaking','decocting','packing','ready','shipped','done','cancelled') NOT NULL DEFAULT 'pending',
+  `fee` decimal(10,2) NOT NULL DEFAULT '0.00' COMMENT '代煎费',
+  `express_required` tinyint(1) NOT NULL DEFAULT '0' COMMENT '1=需快递 0=自取',
+  `receiver` varchar(40) DEFAULT '' COMMENT '收件人',
+  `receiver_phone` varchar(20) DEFAULT '',
+  `address` varchar(255) DEFAULT '',
+  `express_co` varchar(40) DEFAULT '' COMMENT '快递公司',
+  `express_no` varchar(40) DEFAULT '' COMMENT '快递单号',
+  `remark` varchar(500) DEFAULT '',
+  `cancel_reason` varchar(200) DEFAULT '' COMMENT '作废原因',
+  `created_uid` int(11) DEFAULT '0',
+  `created_username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `ready_at` datetime DEFAULT NULL,
+  `shipped_at` datetime DEFAULT NULL,
+  `done_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_visit` (`visit_id`),
+  KEY `idx_status` (`status`),
+  KEY `idx_express` (`express_required`,`status`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- decoction_logs ----------
+CREATE TABLE IF NOT EXISTS `decoction_logs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `action` varchar(30) NOT NULL,
+  `from_status` varchar(20) DEFAULT NULL,
+  `to_status` varchar(20) DEFAULT NULL,
+  `note` varchar(500) DEFAULT '',
+  `uid` int(11) DEFAULT '0',
+  `username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 SET FOREIGN_KEY_CHECKS=1;
