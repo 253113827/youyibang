@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['do'] ?? 'create') === 'create') {
@@ -44,12 +45,12 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>有医帮 - 医案列表</title>
 <link rel="stylesheet" href="assets/style.css">
-<style>.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a,.navbar span.mod{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
+<style>.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
+.navbar a,.navbar span.mod{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
 .navbar a.act{background:#2e9159;color:#fff}
 .navbar .mod{opacity:.45;cursor:not-allowed}
-.navbar .right{margin-left:auto}
+.navbar .right{margin-left:auto;white-space:nowrap}
 .case-item{display:flex;align-items:center;gap:10px}
 .case-item .ops{margin-left:auto;display:flex;gap:4px;align-items:center}
 .case-item .ops a{text-decoration:none;font-size:14px}
@@ -63,7 +64,13 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
   <a class="act" href="index.php">医案问诊</a>
   <a href="patient_query.php">🔎 患者查询</a>
   <a href="appointment.php">📅 预约挂号</a>
-  <a href="charge.php">收费</a><span class="mod">药房</span><span class="mod">库存</span><span class="mod">统计</span>
+  <a href="charge.php">收费</a>
+  <a href="dispense.php">药房</a>
+  <a href="stock.php">库存</a>
+  <?php if (can('followup_view')): ?><a href="followup.php">客户维护</a><?php endif; ?>
+  <?php if (can('report_view')): ?><a href="analytics.php">统计</a><a href="report.php">业绩</a><?php endif; ?>
+  <?php if (can('audit_view')): ?><a href="audit.php">审计</a><?php endif; ?>
+  <?php if (can('export_data')): ?><a href="export.php">导出</a><?php endif; ?>
   <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
 </nav>
 <header class="top">

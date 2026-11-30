@@ -58,6 +58,7 @@ button { font-family:inherit; }
 .tag.unpaid { background:#fff2e8; color:#d4380d; }
 .tag.paid { background:#e8f8ef; color:#00875a; }
 .tag.refunded { background:#f0f0f0; color:#888; }
+.tag.void { background:#f3e8fd; color:#7c3aed; }
 .empty { padding:30px; text-align:center; color:#aaa; font-size:13px; }
 .card { background:#fff; border:1px solid var(--line); border-radius:6px; margin-bottom:12px; }
 .card h3 { margin:0; padding:10px 14px; font-size:13px; font-weight:600; border-bottom:1px solid var(--line); background:#fafbfc; border-radius:6px 6px 0 0; }
@@ -175,7 +176,9 @@ function loadQueue() {
     if (!rows.length) h = '<div class="empty">该筛选下暂无就诊</div>';
     rows.forEach(function (x) {
       var st = x.pay_status || 'unpaid';
-      var tag = st === 'paid' ? '<span class="tag paid">已收费</span>' : (st === 'refunded' ? '<span class="tag refunded">已退费</span>' : '<span class="tag unpaid">待收费</span>');
+      var tag = st === 'paid' ? '<span class="tag paid">已收费</span>'
+        : (st === 'refunded' ? '<span class="tag refunded">已退费</span>'
+        : (st === 'void' ? '<span class="tag void">已作废</span>' : '<span class="tag unpaid">待收费</span>'));
       h += '<div class="qitem' + (x.id === S.vid ? ' on' : '') + '" onclick="selectVisit(' + x.id + ')">' +
         '<div class="f">' + money(x.total_fee) + '</div>' +
         '<div class="n">' + esc(x.name) + ' <span style="font-weight:400;color:#888;font-size:11px">' + esc(x.gender) + ' ' + esc(x.age) + '</span>' + tag + '</div>' +

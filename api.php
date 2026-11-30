@@ -6,7 +6,15 @@ require __DIR__ . '/rules.php';
 require __DIR__ . '/lib/asr_clean.php';
 require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
+require __DIR__ . '/lib/followup.php';
 header('Content-Type: application/json; charset=utf-8');
+/* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
+ * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
+ * 这里把所有非致命错误转进 error_log，不进响应体；E_ERROR 属致命错误，不经此 handler，仍照常暴露。 */
+set_error_handler(function ($no, $str, $file, $line) {
+    error_log('[api] ' . $str . ' @ ' . basename((string)$file) . ':' . $line);
+    return true;
+});
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
 /* 患者自助查询为公开接口（三要素验证），其余一律要求登录 */
@@ -1209,6 +1217,7 @@ case 'ask': {
 
 /* 快速接诊：新建患者并挂号（waiting visit） */
 case 'create_patient': {
+    require_perm('patient_edit');
     $name = trim($_POST['name'] ?? '');
     if ($name === '') fail('患者姓名为空');
     $gender = in_array($_POST['gender'] ?? '', ['男', '女', '未知']) ? $_POST['gender'] : '未知';
@@ -1250,11 +1259,17 @@ case 'visit_start': {
         $vid = (int)$pdo->lastInsertId();
         $created = true;
     }
+    /* 到诊即闭环：新建就诊说明这位患者来了，把他所有未关闭的随访任务自动标为已到诊。
+       放在 ok() 之前、$created 之内——复用当天已有就诊时不重复查。 */
+    if ($created) {
+        try { fu_close_on_arrive($pdo, $pid, $uid); } catch (Throwable $e) { /* 闭环失败不影响接诊 */ }
+    }
     ok(['visit_id' => $vid, 'patient_id' => $pid, 'name' => $p['name'], 'created' => $created]);
 }
 
 /* 编辑患者档案（经 visit 归属校验，仅本人接诊中的患者可改） */
 case 'update_patient': {
+    require_perm('patient_edit');
     /* 校验患者是否属于当前医生的就诊 */
     $pid = (int)($_POST['patient_id'] ?? 0);
     $uid = (int)($_SESSION['uid'] ?? 1);
@@ -1937,6 +1952,7 @@ case 'appt_slots_set': {
 /* 今日队列 + 患者列表 + 历史就诊 */
 /* 删除患者（软删除：病历/处方数据保留，仅从列表隐藏） */
 case 'del_patient': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     if ($pid <= 0) fail('缺少患者 ID');
     $pdo->prepare('UPDATE patients SET is_deleted = 1 WHERE id = ?')->execute([$pid]);
@@ -2012,6 +2028,7 @@ case 'patient_get': {
     ok(['patient' => $p]);
 }
 case 'patient_admin_save': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     $name = trim($_POST['name'] ?? '');
     if ($name === '') fail('姓名必填');
@@ -2036,6 +2053,7 @@ case 'patient_admin_save': {
     ok(['patient_id' => $newId]);
 }
 case 'patient_restore': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     if ($pid <= 0) fail('缺少患者 ID');
     $pdo->prepare('UPDATE patients SET is_deleted = 0 WHERE id = ?')->execute([$pid]);
@@ -2100,6 +2118,7 @@ case 'tag_list': {
     ok(['rows' => $st->fetchAll(), 'categories' => $cats]);
 }
 case 'tag_save': {
+    require_perm('patient_edit');
     $id = (int)($_POST['id'] ?? 0);
     $name = trim((string)($_POST['name'] ?? ''));
     $cat = trim((string)($_POST['category'] ?? '')) ?: '自定义';
@@ -2121,6 +2140,7 @@ case 'tag_save': {
     ok(['id' => (int)$pdo->lastInsertId(), 'created' => true]);
 }
 case 'tag_del': {
+    require_perm('patient_edit');
     $id = (int)($_POST['id'] ?? 0);
     $st = $pdo->prepare('SELECT COUNT(*) FROM patient_tag_links WHERE tag_id=?');
     $st->execute([$id]);
@@ -2131,6 +2151,7 @@ case 'tag_del': {
 }
 /* 给患者打标/去标：写关联表并重写 patients.tags 展示缓存 */
 case 'tag_set': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     $tid = (int)($_POST['tag_id'] ?? 0);
     $on = (int)($_POST['on'] ?? 1);
@@ -2223,6 +2244,7 @@ case 'family_get': {
         'family_stats' => ['member_cnt' => count($members), 'visit_cnt' => $sumVisit, 'total_fee' => round($sumFee, 2)]]);
 }
 case 'family_link': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     $mid = (int)($_POST['member_id'] ?? 0);
     $rel = trim((string)($_POST['relation'] ?? ''));
@@ -2242,6 +2264,7 @@ case 'family_link': {
     ok(['patient_id' => $pid, 'member_id' => $mid, 'relation' => $rel]);
 }
 case 'family_unlink': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     $mid = (int)($_POST['member_id'] ?? 0);
     $st = $pdo->prepare('DELETE FROM patient_family WHERE (patient_id=? AND member_id=?) OR (patient_id=? AND member_id=?)');
@@ -2561,6 +2584,11 @@ case 'save_opd': {
     /* 望诊（脸色/舌质/舌苔） */
     $insDec = json_decode($_POST['inspection'] ?? '', true);
     $ins = is_array($insDec) ? json_encode($insDec, JSON_UNESCAPED_UNICODE) : null;
+    /* 写入段包事务：病历 + 处方（先 DELETE 后逐条 INSERT）+ 费用回写是四张表的连续动作，
+       原先无事务，中途任何一条失败都会留下「处方删了一半」或「病历存了费用没回写」的半成品。
+       校验与计算都在事务外完成，事务内只有写入，避免长事务。 */
+    $pdo->beginTransaction();
+    try {
     $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection, dental_chart)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE chief_complaint=VALUES(chief_complaint), present_illness=VALUES(present_illness),
@@ -2597,6 +2625,11 @@ case 'save_opd': {
     $pdo->prepare('UPDATE visits SET total_fee = ?, herb_fee = ?, drug_fee = ?, treat_fee = ? WHERE id = ?')
         ->execute([round($regFee + $total, 2), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
+    $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        fail('保存失败：' . $e->getMessage(), 500);
+    }
     /* 留痕：记录改动前后的差异（谁、何时、改了哪几个字段、前后值） */
     $afterSnap = opd_snapshot($vid);
     $diffCnt = count(audit_diff($beforeSnap, $afterSnap));
@@ -3050,6 +3083,7 @@ case 'patient_profile': {
         'visits' => $visits, 'images' => $images, 'recording_cnt' => $recCnt, 'recordings' => $recs]);
 }
 case 'patient_ext_save': {
+    require_perm('patient_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     if ($pid <= 0) fail('缺少患者 ID');
     $st = $pdo->prepare('SELECT id FROM patients WHERE id=?'); $st->execute([$pid]);
@@ -3151,6 +3185,188 @@ case 'analytics_overview': {
     ], 'monthly' => $monthly, 'fee_breakdown' => $fees, 'diagnosis' => $diag,
         'gender' => $gender, 'age_dist' => $ageDist, 'top_patients' => $top,
         'dormant' => $dormant, 'new_monthly' => $newMonthly, 'visit_types' => $vt]);
+}
+
+/* ===== 客户自动分析与随访（客户维护闭环） =====
+ * 口径统一在 lib/followup.php（分层 SQL 只有一份），这里只做参数校验与落库。
+ * 权限：查看走 followup_view；生成任务与写触达记录走 followup_edit。
+ */
+case 'followup_stats': {
+    require_perm('followup_view');
+    ok(['stats' => fu_stats($pdo)]);
+}
+
+case 'followup_layers': {
+    require_perm('followup_view');
+    $sample = (int)($_GET['sample'] ?? 6);
+    if ($sample < 1) $sample = 6; if ($sample > 30) $sample = 30;
+    ok(['layers' => fu_all_layers($pdo, $sample)]);
+}
+
+case 'followup_rows': {
+    require_perm('followup_view');
+    $kind = trim((string)($_GET['kind'] ?? ''));
+    $limit = (int)($_GET['limit'] ?? 200);
+    $offset = (int)($_GET['offset'] ?? 0);
+    if (!isset(fu_layers()[$kind])) fail('未知分层：' . $kind);
+    $rows = fu_layer_rows($pdo, $kind, $limit, $offset);
+    /* 标注每行当前是否已有未关闭任务，页面据此把「生成」按钮置灰 */
+    if ($rows) {
+        $ids = array_map(fn($r) => (int)$r['pid'], $rows);
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $st = $pdo->prepare("SELECT patient_id, kind, id, status FROM followup_tasks
+            WHERE open_key IS NOT NULL AND patient_id IN ($ph)");
+        $st->execute($ids);
+        $map = [];
+        foreach ($st->fetchAll() as $t) $map[$t['patient_id'] . '-' . $t['kind']] = ['id' => (int)$t['id'], 'status' => $t['status']];
+        foreach ($rows as &$r) $r['task'] = $map[$r['pid'] . '-' . $kind] ?? null;
+        unset($r);
+    }
+    $L = fu_layers()[$kind];
+    ok(['kind' => $kind, 'label' => $L['label'], 'desc' => $L['desc'], 'color' => $L['color'], 'rows' => $rows]);
+}
+
+case 'followup_scan': {
+    require_perm('followup_edit');
+    $raw = trim((string)($_POST['kinds'] ?? $_GET['kinds'] ?? ''));
+    $kinds = $raw === '' ? [] : array_filter(array_map('trim', explode(',', $raw)));
+    $cap = (int)($_POST['cap'] ?? 500);
+    if ($cap < 50) $cap = 500; if ($cap > 2000) $cap = 2000;
+    $u = current_user();
+    $res = fu_scan($pdo, $kinds, (int)$u['uid'], (string)$u['username'], $cap);
+    audit_write('followup_scan', 'followup', $res['batch'], [
+        'summary' => '生成随访任务 ' . $res['created'] . ' 条，已存在跳过 ' . $res['skipped'] . ' 条',
+        'after' => ['batch' => $res['batch'], 'kinds' => array_keys($res['layers']),
+            'created' => $res['created'], 'skipped' => $res['skipped']]]);
+    ok($res);
+}
+
+case 'followup_list': {
+    require_perm('followup_view');
+    $status = trim((string)($_GET['status'] ?? 'open'));
+    $kind = trim((string)($_GET['kind'] ?? ''));
+    $kw = trim((string)($_GET['kw'] ?? ''));
+    $limit = (int)($_GET['limit'] ?? 100); if ($limit < 1) $limit = 100; if ($limit > 500) $limit = 500;
+    $w = '1'; $p = [];
+    if ($status === 'open') { $w .= ' AND t.open_key IS NOT NULL'; }
+    elseif ($status === 'overdue') { $w .= " AND t.open_key IS NOT NULL AND t.due_date<CURDATE()"; }
+    elseif ($status !== '' && $status !== 'all') { $w .= ' AND t.status=?'; $p[] = $status; }
+    if ($kind !== '' && isset(fu_layers()[$kind])) { $w .= ' AND t.kind=?'; $p[] = $kind; }
+    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.archive_no LIKE ?)';
+        $p[] = "%$kw%"; $p[] = "%$kw%"; $p[] = "%$kw%"; }
+    $st = $pdo->prepare("SELECT t.id, t.patient_id, t.kind, t.reason, t.due_date, t.status, t.assignee_uid,
+        t.batch, t.created_at, t.closed_at, p.name, p.phone, p.archive_no, p.gender, p.age,
+        DATEDIFF(CURDATE(), t.due_date) overdue_days,
+        (SELECT COUNT(*) FROM followup_logs l WHERE l.task_id=t.id) log_cnt,
+        (SELECT MAX(l.created_at) FROM followup_logs l WHERE l.task_id=t.id) last_log_at
+        FROM followup_tasks t JOIN patients p ON p.id=t.patient_id
+        WHERE $w ORDER BY (t.open_key IS NULL), t.due_date ASC, t.id DESC LIMIT $limit");
+    $st->execute($p);
+    $rows = $st->fetchAll();
+    $LB = []; foreach (fu_layers() as $k => $v) $LB[$k] = ['label' => $v['label'], 'color' => $v['color']];
+    $ST = ['pending' => '待随访', 'contacted' => '已联系', 'booked' => '已预约',
+        'arrived' => '已到诊', 'lost' => '失联', 'closed' => '已关闭'];
+    foreach ($rows as &$r) {
+        $r['id'] = (int)$r['id']; $r['patient_id'] = (int)$r['patient_id'];
+        $r['log_cnt'] = (int)$r['log_cnt']; $r['overdue_days'] = (int)$r['overdue_days'];
+        $r['kind_label'] = $LB[$r['kind']]['label'] ?? $r['kind'];
+        $r['kind_color'] = $LB[$r['kind']]['color'] ?? '#888';
+        $r['status_label'] = $ST[$r['status']] ?? $r['status'];
+        $r['is_open'] = $r['closed_at'] === null;
+    }
+    unset($r);
+    ok(['rows' => $rows, 'status_labels' => $ST, 'kind_labels' => $LB, 'stats' => fu_stats($pdo)]);
+}
+
+case 'followup_log': {
+    require_perm('followup_edit');
+    $tid = (int)($_POST['task_id'] ?? 0);
+    if ($tid <= 0) fail('缺少任务 ID');
+    $st = $pdo->prepare('SELECT id, patient_id, kind, status, open_key FROM followup_tasks WHERE id=?');
+    $st->execute([$tid]); $t = $st->fetch();
+    if (!$t) fail('随访任务不存在', 404);
+    if ($t['open_key'] === null) fail('该任务已关闭，不能再记录触达');
+
+    $method = trim((string)($_POST['method'] ?? '电话'));
+    $result = trim((string)($_POST['result'] ?? ''));
+    $note = mb_substr(trim((string)($_POST['note'] ?? '')), 0, 500);
+    $next = trim((string)($_POST['next_date'] ?? ''));
+    $M = ['电话', '微信', '短信', '到店', '其他'];
+    $R = ['已联系', '未接', '空号', '已预约', '已到诊', '拒绝', '其他'];
+    if (!in_array($method, $M, true)) fail('未知触达方式：' . $method);
+    if (!in_array($result, $R, true)) fail('未知触达结果：' . $result);
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $next)) $next = null;
+
+    $u = current_user();
+    $pdo->prepare('INSERT INTO followup_logs (task_id, patient_id, method, result, note, next_date, auto, uid, username)
+        VALUES (?,?,?,?,?,?,0,?,?)')
+        ->execute([$tid, (int)$t['patient_id'], $method, $result, $note, $next,
+            (int)$u['uid'], mb_substr((string)$u['username'], 0, 50)]);
+
+    /* 状态推进：结果决定任务状态。已到诊/已预约直接闭环或推进；拒绝与空号不闭环（还留着后续再试）。 */
+    $newStatus = null; $close = false;
+    if ($result === '已到诊') { $newStatus = 'arrived'; $close = true; }
+    elseif ($result === '已预约') { $newStatus = 'booked'; }
+    elseif ($result === '拒绝') { $newStatus = 'closed'; $close = true; }
+    elseif ($result === '空号') { $newStatus = 'lost'; $close = true; }
+    else { $newStatus = 'contacted'; }
+
+    if ($close) {
+        $pdo->prepare('UPDATE followup_tasks SET status=?, closed_at=NOW(), updated_at=NOW(), open_key=NULL WHERE id=?')
+            ->execute([$newStatus, $tid]);
+    } else {
+        /* 未闭环则把应随访日推到约定日期，避免明天又出现在「逾期」里 */
+        $pdo->prepare('UPDATE followup_tasks SET status=?, updated_at=NOW(), due_date=COALESCE(?, due_date) WHERE id=?')
+            ->execute([$newStatus, $next, $tid]);
+    }
+    audit_write('followup_log', 'followup_task', (string)$tid, [
+        'summary' => '随访触达 ' . $method . '→' . $result . '（患者 ' . (int)$t['patient_id'] . '）',
+        'patient_id' => (int)$t['patient_id'],
+        'after' => ['method' => $method, 'result' => $result, 'status' => $newStatus]]);
+    ok(['task_id' => $tid, 'status' => $newStatus, 'closed' => $close, 'stats' => fu_stats($pdo)]);
+}
+
+case 'followup_close': {
+    require_perm('followup_edit');
+    $tid = (int)($_POST['task_id'] ?? 0);
+    if ($tid <= 0) fail('缺少任务 ID');
+    $st = $pdo->prepare('SELECT id, patient_id, status, open_key FROM followup_tasks WHERE id=?');
+    $st->execute([$tid]); $t = $st->fetch();
+    if (!$t) fail('随访任务不存在', 404);
+    if ($t['open_key'] === null) fail('该任务已关闭');
+    $to = trim((string)($_POST['to'] ?? 'closed'));
+    if (!in_array($to, ['closed', 'lost', 'arrived'], true)) fail('未知关闭去向：' . $to);
+    $note = mb_substr(trim((string)($_POST['note'] ?? '')), 0, 500);
+    $u = current_user();
+    $pdo->prepare("UPDATE followup_tasks SET status=?, closed_at=NOW(), updated_at=NOW(), open_key=NULL WHERE id=?")
+        ->execute([$to, $tid]);
+    $pdo->prepare('INSERT INTO followup_logs (task_id, patient_id, method, result, note, auto, uid, username)
+        VALUES (?,?,?,?,?,0,?,?)')
+        ->execute([$tid, (int)$t['patient_id'], '其他',
+            $to === 'arrived' ? '已到诊' : ($to === 'lost' ? '空号' : '其他'), $note,
+            (int)$u['uid'], mb_substr((string)$u['username'], 0, 50)]);
+    audit_write('followup_close', 'followup_task', (string)$tid, [
+        'summary' => '关闭随访任务（' . $t['status'] . '→' . $to . '）',
+        'patient_id' => (int)$t['patient_id'], 'after' => ['status' => $to]]);
+    ok(['task_id' => $tid, 'status' => $to, 'stats' => fu_stats($pdo)]);
+}
+
+case 'followup_patient': {
+    require_perm('followup_view');
+    $pid = (int)($_GET['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺少患者 ID');
+    $st = $pdo->prepare("SELECT id, kind, reason, due_date, status, created_at, closed_at
+        FROM followup_tasks WHERE patient_id=? ORDER BY id DESC LIMIT 50");
+    $st->execute([$pid]);
+    $tasks = $st->fetchAll();
+    $st = $pdo->prepare("SELECT l.id, l.task_id, l.method, l.result, l.note, l.next_date, l.auto, l.username, l.created_at
+        FROM followup_logs l WHERE l.patient_id=? ORDER BY l.id DESC LIMIT 100");
+    $st->execute([$pid]);
+    $logs = $st->fetchAll();
+    $LB = []; foreach (fu_layers() as $k => $v) $LB[$k] = $v['label'];
+    foreach ($tasks as &$t) { $t['kind_label'] = $LB[$t['kind']] ?? $t['kind']; $t['id'] = (int)$t['id']; }
+    unset($t);
+    ok(['tasks' => $tasks, 'logs' => $logs]);
 }
 
 /* ===== 业绩报表：医生/项目/人群/时段/复诊周期/环比多维统计 ===== */
@@ -4301,7 +4517,7 @@ case 'dispense_return': {
         $pdo->rollBack();
         fail($e->getMessage());
     }
-    audit_write('dispense_return', 'dispense_order', (string)$oid, ['visit_id' => $vid,
+    audit_write('dispense_return', 'dispense_order', (string)$oid, ['visit_id' => (int)($o['visit_id'] ?? 0),
         'summary' => '整单退药回库' . ($reason !== '' ? '，原因：' . $reason : '')]);
     ok(['order_id' => $oid, 'status' => 'returned', 'reason' => $reason]);
 }
