@@ -326,12 +326,14 @@ function member_search(PDO $pdo, string $kw, int $limit = 30): array {
 }
 
 function member_stats(PDO $pdo): array {
+    /* SUM(...) 在零行时返回 NULL，KPI 会显示空白而不是 0，一律 IFNULL 兜底 */
     $row = $pdo->query("SELECT COUNT(*) AS cards,
         IFNULL(SUM(balance),0) AS balance_sum,
         IFNULL(SUM(points),0) AS points_sum,
-        SUM(status='active') AS active_cnt,
-        SUM(status='frozen') AS frozen_cnt,
-        SUM(level='silver') AS silver, SUM(level='gold') AS gold, SUM(level='diamond') AS diamond
+        IFNULL(SUM(status='active'),0) AS active_cnt,
+        IFNULL(SUM(status='frozen'),0) AS frozen_cnt,
+        IFNULL(SUM(level='silver'),0) AS silver, IFNULL(SUM(level='gold'),0) AS gold,
+        IFNULL(SUM(level='diamond'),0) AS diamond
         FROM member_cards")->fetch() ?: [];
     $row['recharge_today'] = (float)$pdo->query("SELECT IFNULL(SUM(amount),0) FROM member_logs WHERE kind='recharge' AND DATE(created_at)=CURDATE()")->fetchColumn();
     $row['consume_today'] = (float)$pdo->query("SELECT IFNULL(-SUM(amount),0) FROM member_logs WHERE kind='consume' AND DATE(created_at)=CURDATE()")->fetchColumn();

@@ -119,7 +119,7 @@ $canEdit = can('member_edit');
       <input id="kw" placeholder="姓名 / 电话 / 卡号" onkeydown="if(event.key==='Enter')doSearch()">
       <button class="btn sm" onclick="doSearch()">查询</button>
     </div>
-    <div id="searchBox"><div class="empty">输入关键词或直接查询全部</div></div>
+    <div id="searchBox"><div class="empty">加载中…</div></div>
   </div>
 
   <div class="card" id="detailCard" style="display:none">
@@ -389,7 +389,10 @@ document.addEventListener('click', async ev => {
 });
 document.getElementById('dlg').addEventListener('click', ev => { if (ev.target.id === 'dlg') closeDlg(); });
 
+/* 进页即加载：空关键词返回全部患者（有卡的排前面），
+   这样会员工作台一打开就有名单，不用先点一次查询。 */
 loadStats();
+doSearch();
 </script>
 </body>
 </html>

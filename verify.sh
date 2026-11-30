@@ -95,6 +95,11 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
+            # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判
+            if [ "$h" = "000" ]; then
+                h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
+                    -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
+            fi
             [ "$h" = "200" ] && ok "接口 $a 200" || bad "接口 $a 返回 $h"
         done
         # 流式导出的关键特征：不给 Content-Length（客户端无从预知大小）

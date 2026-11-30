@@ -116,14 +116,15 @@ function deco_candidates(PDO $pdo, int $limit = 200): array {
 }
 
 function deco_stats(PDO $pdo): array {
+    /* SUM(...) 零行返回 NULL，KPI 会显示空白；全部 IFNULL 兜底成 0 */
     $row = $pdo->query("SELECT
-        SUM(status='pending') AS pending,
-        SUM(status IN ('soaking','decocting','packing')) AS working,
-        SUM(status='ready') AS ready,
-        SUM(status='shipped') AS shipped,
-        SUM(status='done' AND DATE(done_at)=CURDATE()) AS done_today,
-        SUM(status<>'cancelled' AND express_required=1 AND status IN ('ready','shipped')) AS express_wait,
-        SUM(status<>'cancelled') AS total
+        IFNULL(SUM(status='pending'),0) AS pending,
+        IFNULL(SUM(status IN ('soaking','decocting','packing')),0) AS working,
+        IFNULL(SUM(status='ready'),0) AS ready,
+        IFNULL(SUM(status='shipped'),0) AS shipped,
+        IFNULL(SUM(status='done' AND DATE(done_at)=CURDATE()),0) AS done_today,
+        IFNULL(SUM(status<>'cancelled' AND express_required=1 AND status IN ('ready','shipped')),0) AS express_wait,
+        IFNULL(SUM(status<>'cancelled'),0) AS total
         FROM decoction_orders")->fetch() ?: [];
     $fee = $pdo->query("SELECT IFNULL(SUM(fee),0) FROM decoction_orders WHERE status<>'cancelled' AND DATE(created_at)=CURDATE()")->fetchColumn();
     $row['fee_today'] = (float)$fee;
