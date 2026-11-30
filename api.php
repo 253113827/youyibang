@@ -708,19 +708,48 @@ function report_range(): array {
 
 /* CSV 输出：不用 fputcsv 是因为它按流写且中文 Excel 需另加 BOM；这里一次性拼好再输出，
  * 同时给 Content-Length，浏览器能显示进度而不是挂成未知大小。 */
+/* 逐格转义：新旧两条导出通道共用同一份实现，否则新旧文件对不上账（审计底稿要能逐字节比对） */
+function csv_cell_line(array $r): string {
+    $cells = [];
+    foreach ($r as $c) $cells[] = '"' . str_replace('"', '""', (string)$c) . '"';
+    return implode(',', $cells) . "\r\n";
+}
+/* 一次性输出（小结果集用）：仍在内存拼串，仅适合几百行的场景 */
 function csv_send(string $filename, array $rows): void {
     $out = "\xEF\xBB\xBF";
-    foreach ($rows as $r) {
-        $cells = [];
-        foreach ($r as $c) $cells[] = '"' . str_replace('"', '""', (string)$c) . '"';
-        $out .= implode(',', $cells) . "\r\n";
-    }
+    foreach ($rows as $r) $out .= csv_cell_line($r);
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="' . $filename . '"');
     header('Content-Length: ' . strlen($out));
     echo $out;
     exit;
 }
+/* 流式输出（全库归档用）：边查边写，不把结果集攒在内存里。
+ * 十万级就诊时原实现要同时扛「结果集数组 + 拼串缓冲」两份内存，撞 memory_limit 直接 500；
+ * 这里改成逐行吐给客户端，内存只与单行大小有关。 */
+function csv_stream_start(string $filename): void {
+    /* 关掉所有缓冲层：fpm/nginx 的压缩与缓冲会把「流式」变回「攒完再发」，
+     * 十万级时等于又回到内存里拼串，流式就白做了。 */
+    while (ob_get_level() > 0) ob_end_clean();
+    @ini_set('zlib.output_compression', '0');
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('X-Accel-Buffering: no'); /* 让 nginx 不缓存整包 */
+    header('Cache-Control: no-store');
+    echo "\xEF\xBB\xBF";
+}
+function csv_stream_row(array $r): void {
+    static $n = 0;
+    echo csv_cell_line($r);
+    $n++;
+    /* 每 500 行刷一次：太密会把 syscall 打满，太稀会让客户端长时间收不到数据 */
+    if ($n % 500 === 0) flush();
+}
+function csv_stream_end(): void { flush(); exit; }
+/* 无缓冲查询开关：PDO 默认把整个结果集拉到客户端内存，十万级就诊会直接吃掉几十 MB。
+ * 注意：无缓冲期间同一连接上不能再执行其它查询，循环里用到的映射必须先取好。 */
+function export_unbuffered(PDO $pdo): void { $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false); }
+function export_buffered(PDO $pdo): void { $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, true); }
 /* 导出区间：与 report_range() 的「非法回退近 30 天」不同，导出允许留空表示全量，
  * 否则想做全库归档时会被区间卡住。 */
 function export_range(): array {
@@ -3276,16 +3305,9 @@ case 'report_export': {
         number_format($cur['reg'], 2, '.', ''), number_format($cur['herb'], 2, '.', ''),
         number_format($cur['treat'], 2, '.', ''), number_format($cur['drug'], 2, '.', ''),
         $cur['first_cnt'], $cur['revisit_cnt'], $cur['revisit_rate']];
-    $csv = '';
-    foreach ($rows as $r) {
-        $cells = [];
-        foreach ($r as $c) { $cells[] = '"' . str_replace('"', '""', (string)$c) . '"'; }
-        $csv .= implode(',', $cells) . "\r\n";
-    }
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="perf_' . $from . '_' . $to . '.csv"');
-    echo "\xEF\xBB\xBF" . $csv;
-    exit;
+    /* 转义口径统一走 csv_cell_line：报表导出行数很少（医生榜+合计几十行），不需要流式，
+     * 但绝不能自己再写一份转义——两处转义必然漂移，改一处漏一处就出脏 CSV。 */
+    csv_send('perf_' . $from . '_' . $to . '.csv', $rows);
 }
 /* ==================== AI 缓存命中率 ====================
  * 缓存本身早就有了（同参数 15 分钟内复用），但一直是「黑盒省调用」：没人知道到底省了多少、
@@ -3319,20 +3341,25 @@ case 'export_visits': {
         FROM visits v LEFT JOIN patients p ON p.id = v.patient_id
         LEFT JOIN opd_records o ON o.visit_id = v.id"
         . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY v.registered_at, v.id';
-    $st = $pdo->prepare($sql); $st->execute($args);
+    /* 医生名映射必须在开无缓冲查询之前取好：无缓冲期间同一连接不允许再跑别的查询 */
     $names = doctor_names();
     $PAY = ['unpaid' => '未付', 'paid' => '已付', 'refunded' => '已退'];
     $ST = ['waiting' => '待诊', 'in_visit' => '就诊中', 'done' => '已诊'];
-    $rows = [['就诊号', '挂号时间', '患者ID', '姓名', '性别', '年龄', '电话', '建档号', '接诊医生',
-        '就诊类型', '状态', '挂号费', '中药费', '治疗费', '西药费', '合计', '支付状态', '诊断']];
-    foreach ($st->fetchAll() as $r) {
-        $rows[] = [$r['id'], (string)$r['registered_at'], $r['patient_id'], (string)$r['name'], (string)$r['gender'],
+    export_unbuffered($pdo);
+    $st = $pdo->prepare($sql); $st->execute($args);
+    csv_stream_start('visits_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');
+    csv_stream_row(['就诊号', '挂号时间', '患者ID', '姓名', '性别', '年龄', '电话', '建档号', '接诊医生',
+        '就诊类型', '状态', '挂号费', '中药费', '治疗费', '西药费', '合计', '支付状态', '诊断']);
+    while ($r = $st->fetch()) {
+        csv_stream_row([$r['id'], (string)$r['registered_at'], $r['patient_id'], (string)$r['name'], (string)$r['gender'],
             (string)$r['age'], (string)$r['phone'], (string)$r['archive_no'],
             report_doctor_label((int)$r['doctor_id'], $names), (string)$r['visit_type'],
             $ST[$r['status']] ?? $r['status'], $r['reg_fee'], $r['herb_fee'], $r['treat_fee'], $r['drug_fee'],
-            $r['total_fee'], $PAY[$r['pay_status']] ?? $r['pay_status'], strip_ai_note((string)$r['diagnosis'])];
+            $r['total_fee'], $PAY[$r['pay_status']] ?? $r['pay_status'], strip_ai_note((string)$r['diagnosis'])]);
     }
-    csv_send('visits_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+    $st->closeCursor();
+    export_buffered($pdo);
+    csv_stream_end();
 }
 
 /* 处方逐味明细：一行一味，供药房抓药核对与用药审计。空处方保留一行（否则剂数/金额信息丢失） */
@@ -3344,43 +3371,51 @@ case 'export_rx_items': {
         FROM prescriptions rx LEFT JOIN visits v ON v.id = rx.visit_id
         LEFT JOIN patients p ON p.id = v.patient_id"
         . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY rx.created_at, rx.id';
-    $st = $pdo->prepare($sql); $st->execute($args);
     $TP = ['western' => '西药', 'chinese' => '中药', 'infusion' => '输液'];
-    $rows = [['处方ID', '就诊号', '患者ID', '姓名', '开方时间', '处方类型', '剂数', '处方金额',
-        '药味', '炮制/规格', '单味数量', '单位', '单价', '备注']];
-    foreach ($st->fetchAll() as $r) {
+    export_unbuffered($pdo);
+    $st = $pdo->prepare($sql); $st->execute($args);
+    csv_stream_start('rx_items_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');
+    csv_stream_row(['处方ID', '就诊号', '患者ID', '姓名', '开方时间', '处方类型', '剂数', '处方金额',
+        '药味', '炮制/规格', '单味数量', '单位', '单价', '备注']);
+    while ($r = $st->fetch()) {
         $items = json_decode((string)$r['items'], true);
         $items = is_array($items) ? $items : [];
         $base = [$r['id'], $r['visit_id'], $r['patient_id'], (string)$r['name'], (string)$r['created_at'],
             $TP[$r['type']] ?? $r['type'], (string)$r['doses'], $r['total']];
-        if (!$items) { $rows[] = array_merge($base, ['（空处方）', '', '', '', '', '']); continue; }
+        if (!$items) { csv_stream_row(array_merge($base, ['（空处方）', '', '', '', '', ''])); continue; }
         foreach ($items as $it) {
             /* 空药名也照原样输出一行，不跳过：导出是审计底稿，行数必须与库里逐味条目
              * 一一对应。跳过空行会让「处方有几味」对不上账，比多一行噪音更难查。 */
-            $rows[] = array_merge($base, [trim((string)($it['name'] ?? '')), (string)($it['prep'] ?? ''),
+            csv_stream_row(array_merge($base, [trim((string)($it['name'] ?? '')), (string)($it['prep'] ?? ''),
                 (string)($it['qty'] ?? ''), (string)($it['qty_unit'] ?? ''), (string)($it['price'] ?? ''),
-                (string)($it['note'] ?? '')]);
+                (string)($it['note'] ?? '')]));
         }
     }
-    csv_send('rx_items_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+    $st->closeCursor();
+    export_buffered($pdo);
+    csv_stream_end();
 }
 
 /* 患者档案：含身份证与过敏史（导出用途明确，不做脱敏；未建档删除的排除） */
 case 'export_patients': {
     require_perm('export_data');
+    export_unbuffered($pdo);
     $st = $pdo->query("SELECT id, archive_no, name, gender, age, birthdate, phone, id_card, address, allergy,
         past_history, family_history, tags, member_level, first_visit_at, last_visit_at, created_at, py_abbr
         FROM patients WHERE is_deleted = 0 ORDER BY id");
-    $rows = [['患者ID', '建档号', '姓名', '性别', '年龄', '出生日期', '电话', '身份证', '地址', '过敏史',
-        '既往史', '家族史', '标签', '会员等级', '初诊时间', '末诊时间', '建档时间', '拼音简拼']];
-    foreach ($st->fetchAll() as $r) {
-        $rows[] = [$r['id'], (string)$r['archive_no'], (string)$r['name'], (string)$r['gender'], (string)$r['age'],
+    csv_stream_start('patients_' . date('Ymd') . '.csv');
+    csv_stream_row(['患者ID', '建档号', '姓名', '性别', '年龄', '出生日期', '电话', '身份证', '地址', '过敏史',
+        '既往史', '家族史', '标签', '会员等级', '初诊时间', '末诊时间', '建档时间', '拼音简拼']);
+    while ($r = $st->fetch()) {
+        csv_stream_row([$r['id'], (string)$r['archive_no'], (string)$r['name'], (string)$r['gender'], (string)$r['age'],
             (string)$r['birthdate'], (string)$r['phone'], (string)$r['id_card'], (string)$r['address'],
             (string)$r['allergy'], (string)$r['past_history'], (string)$r['family_history'], (string)$r['tags'],
             (string)$r['member_level'], (string)$r['first_visit_at'], (string)$r['last_visit_at'],
-            (string)$r['created_at'], (string)$r['py_abbr']];
+            (string)$r['created_at'], (string)$r['py_abbr']]);
     }
-    csv_send('patients_' . date('Ymd') . '.csv', $rows);
+    $st->closeCursor();
+    export_buffered($pdo);
+    csv_stream_end();
 }
 
 /* 收费流水：按开单时间，含支付/退款状态与操作员（对账与日结的底稿） */
@@ -3392,18 +3427,22 @@ case 'export_charge': {
             o.pay_method, o.operator, o.paid_at, o.refund_at, o.refund_reason, o.created_at
         FROM charge_orders o LEFT JOIN patients p ON p.id = o.patient_id"
         . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY o.created_at, o.id';
-    $st = $pdo->prepare($sql); $st->execute($args);
     $ST = ['pending' => '待付', 'paid' => '已付', 'refunded' => '已退', 'void' => '作废'];
     $PM = ['cash' => '现金', 'wechat' => '微信', 'alipay' => '支付宝', 'card' => '银行卡', 'insurance' => '医保', 'other' => '其他'];
-    $rows = [['单号', '就诊号', '患者ID', '姓名', '应收', '实收', '找零', '状态', '支付方式', '操作员',
-        '支付时间', '退款时间', '退款原因', '开单时间']];
-    foreach ($st->fetchAll() as $r) {
-        $rows[] = [$r['order_no'], $r['visit_id'], $r['patient_id'], (string)$r['name'], $r['total'], $r['paid'],
+    export_unbuffered($pdo);
+    $st = $pdo->prepare($sql); $st->execute($args);
+    csv_stream_start('charge_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');
+    csv_stream_row(['单号', '就诊号', '患者ID', '姓名', '应收', '实收', '找零', '状态', '支付方式', '操作员',
+        '支付时间', '退款时间', '退款原因', '开单时间']);
+    while ($r = $st->fetch()) {
+        csv_stream_row([$r['order_no'], $r['visit_id'], $r['patient_id'], (string)$r['name'], $r['total'], $r['paid'],
             $r['change_amt'], $ST[$r['status']] ?? $r['status'], $PM[$r['pay_method']] ?? (string)$r['pay_method'],
             (string)$r['operator'], (string)$r['paid_at'], (string)$r['refund_at'], (string)$r['refund_reason'],
-            (string)$r['created_at']];
+            (string)$r['created_at']]);
     }
-    csv_send('charge_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+    $st->closeCursor();
+    export_buffered($pdo);
+    csv_stream_end();
 }
 
 /* 审计日志：留痕导出（合规检查与纠纷复盘用），权限按 audit_view 单独判定 */
@@ -3413,14 +3452,18 @@ case 'export_audit': {
     list($w, $args) = export_where([], [], 'created_at', $f, $t);
     $sql = "SELECT created_at, username, role, action, target_type, target_id, visit_id, patient_id, summary, ip
         FROM audit_logs" . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY id';
+    export_unbuffered($pdo);
     $st = $pdo->prepare($sql); $st->execute($args);
-    $rows = [['时间', '操作人', '角色', '动作', '对象类型', '对象ID', '就诊号', '患者ID', '摘要', 'IP']];
-    foreach ($st->fetchAll() as $r) {
-        $rows[] = [(string)$r['created_at'], (string)$r['username'], (string)$r['role'], (string)$r['action'],
+    csv_stream_start('audit_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');
+    csv_stream_row(['时间', '操作人', '角色', '动作', '对象类型', '对象ID', '就诊号', '患者ID', '摘要', 'IP']);
+    while ($r = $st->fetch()) {
+        csv_stream_row([(string)$r['created_at'], (string)$r['username'], (string)$r['role'], (string)$r['action'],
             (string)$r['target_type'], (string)$r['target_id'], $r['visit_id'], $r['patient_id'],
-            (string)$r['summary'], (string)$r['ip']];
+            (string)$r['summary'], (string)$r['ip']]);
     }
-    csv_send('audit_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv', $rows);
+    $st->closeCursor();
+    export_buffered($pdo);
+    csv_stream_end();
 }
 
 case 'visit_images': {
