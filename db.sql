@@ -303,6 +303,30 @@ CREATE TABLE IF NOT EXISTS `drug_kb` (
   KEY `idx_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='药品说明书知识库';
 
+-- ---------- clinics（连锁门店档案）----------
+CREATE TABLE IF NOT EXISTS `clinics` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `code` varchar(20) NOT NULL COMMENT '门店编码（监管上报与对账用，唯一）',
+  `name` varchar(80) NOT NULL COMMENT '门店全称',
+  `short_name` varchar(30) NOT NULL DEFAULT '' COMMENT '简称（导航/单据抬头用）',
+  `kind` enum('direct','franchise') NOT NULL DEFAULT 'direct' COMMENT '直营/加盟',
+  `license_no` varchar(50) NOT NULL DEFAULT '' COMMENT '医疗机构执业许可证号',
+  `org_code` varchar(40) NOT NULL DEFAULT '' COMMENT '医保/监管机构代码',
+  `address` varchar(200) NOT NULL DEFAULT '',
+  `phone` varchar(30) NOT NULL DEFAULT '',
+  `manager` varchar(50) NOT NULL DEFAULT '' COMMENT '负责人',
+  `open_date` date DEFAULT NULL COMMENT '开业日期',
+  `status` enum('active','suspended','closed') NOT NULL DEFAULT 'active' COMMENT '营业/停业/关店',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='连锁门店档案';
+
 
 -- ---------- followup_logs ----------
 CREATE TABLE IF NOT EXISTS `followup_logs` (
@@ -549,6 +573,7 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `family_history` varchar(1000) DEFAULT NULL COMMENT '家族史',
   `source` varchar(50) DEFAULT NULL COMMENT '来源渠道',
   `tags` varchar(200) DEFAULT NULL COMMENT '标签',
+  `clinic_id` int(11) NOT NULL DEFAULT '0' COMMENT '建档门店',
   `member_level` varchar(20) DEFAULT '普通' COMMENT '会员等级',
   `member_card` varchar(30) DEFAULT NULL COMMENT '会员卡号',
   `first_visit_at` datetime DEFAULT NULL COMMENT '首次就诊',
@@ -692,6 +717,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `active` tinyint(1) NOT NULL DEFAULT '1',
   `last_login_at` datetime DEFAULT NULL,
   `session_ver` int(11) NOT NULL DEFAULT '0' COMMENT '会话版本号，递增即踢掉既有会话',
+  `clinic_id` int(11) NOT NULL DEFAULT '0' COMMENT '归属门店（0=未归属）',
   PRIMARY KEY (`id`),
   UNIQUE KEY `username` (`username`)
 ) ENGINE=InnoDB AUTO_INCREMENT=8 DEFAULT CHARSET=utf8mb4;

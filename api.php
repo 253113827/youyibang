@@ -17,6 +17,7 @@ require __DIR__ . '/lib/rxcheck.php';
 require __DIR__ . '/lib/emr.php';
 require __DIR__ . '/lib/reg.php';
 require __DIR__ . '/lib/kb.php';
+require __DIR__ . '/lib/chain.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1212,6 +1213,58 @@ case 'kb_stats': {
         'cats' => kb_cat_map(), 'headers' => kb_csv_headers()]);
 }
 
+/* ---------- 连锁多门店（门店档案 / 当前门店 / 跨店汇总） ----------
+ * 口径：门店编码唯一（监管与医保按编码区分门店）；切换门店受归属限制（admin 例外）；
+ * 收入与报表同口径（done 就诊的 total_fee 求和），不按收费单求和。 */
+case 'clinic_list': {
+    require_perm('clinic_view');
+    $cur = chain_current($pdo);
+    ok(['rows' => chain_list($pdo), 'current' => $cur, 'users' => chain_users($pdo),
+        'statuses' => chain_status_map(), 'kinds' => chain_kind_map(),
+        'stats' => chain_stats($pdo)]);
+}
+case 'clinic_get': {
+    require_perm('clinic_view');
+    $id = (int)($_GET['id'] ?? 0);
+    try { $r = chain_get($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok(['row' => $r, 'statuses' => chain_status_map(), 'kinds' => chain_kind_map()]);
+}
+case 'clinic_save': {
+    require_perm('clinic_edit');
+    $u = current_user();
+    try { $r = chain_save($pdo, $_POST, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['row' => $r, 'stats' => chain_stats($pdo)]);
+}
+case 'clinic_switch': {
+    require_perm('clinic_view');
+    $u = current_user();
+    $id = (int)($_POST['id'] ?? 0);
+    try { $r = chain_switch($pdo, $id, (string)$u['role']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['current' => $r]);
+}
+case 'clinic_stats': {
+    require_perm('clinic_view');
+    ok(chain_stats($pdo) + ['current' => chain_current($pdo)]);
+}
+case 'clinic_overview': {
+    require_perm('clinic_view');
+    $from = trim((string)($_GET['from'] ?? ''));
+    $to = trim((string)($_GET['to'] ?? ''));
+    if ($from === '') $from = date('Y-m-01');
+    if ($to === '') $to = date('Y-m-d');
+    try { $r = chain_overview($pdo, $from, $to); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
+}
+case 'clinic_assign': {
+    require_perm('clinic_edit');
+    $uid2 = (int)($_POST['uid'] ?? 0);
+    $cid = (int)($_POST['clinic_id'] ?? 0);
+    try { $r = chain_assign_user($pdo, $uid2, $cid); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r + ['users' => chain_users($pdo)]);
+}
+
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */
 case 'export': {
     $cid = (int)($_GET['case_id'] ?? 0);
@@ -1379,16 +1432,18 @@ case 'create_patient': {
     $gender = in_array($_POST['gender'] ?? '', ['男', '女', '未知']) ? $_POST['gender'] : '未知';
     $uid = (int)($_SESSION['uid'] ?? 1);
     $pdo->beginTransaction();
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, allergy, py_abbr) VALUES (?,?,?,?,?,?,?,?)');
+    /* 建档门店=当前门店：患者是门店的资产，跨店就诊时才知道是谁的客户 */
+    $cid = chain_current_id($pdo);
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, allergy, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?)');
     $st->execute([$name, $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
                   trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''),
-                  py_abbr($name)]);
+                  py_abbr($name), $cid]);
     $pid = (int)$pdo->lastInsertId();
     $arc = 'OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT);
     $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute([$arc, $pid]);
     $regFee = (float)($_POST['reg_fee'] ?? 10);
-    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee) VALUES (?,?,?,?)')
-        ->execute([$pid, $uid, 'waiting', $regFee]);
+    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id) VALUES (?,?,?,?,?)')
+        ->execute([$pid, $uid, 'waiting', $regFee, $cid]);
     $vid = (int)$pdo->lastInsertId();
     $pdo->commit();
     ok(['patient_id' => $pid, 'visit_id' => $vid, 'archive_no' => $arc]);
@@ -1410,8 +1465,8 @@ case 'visit_start': {
         $vt = ((int)$cnt->fetchColumn() > 0) ? '复诊' : '初诊';
         $regFee = (float)($_POST['reg_fee'] ?? 10);
         if ($regFee <= 0) $regFee = 10;
-        $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type) VALUES (?,?,?,?,?)')
-            ->execute([$pid, $uid, 'waiting', $regFee, $vt]);
+        $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type, clinic_id) VALUES (?,?,?,?,?,?)')
+            ->execute([$pid, $uid, 'waiting', $regFee, $vt, chain_current_id($pdo)]);
         $vid = (int)$pdo->lastInsertId();
         $created = true;
     }
@@ -1791,13 +1846,13 @@ case 'appt_walkin': {
     $stP->execute([$ap['name'], $ap['phone']]);
     $pid = (int)$stP->fetchColumn();
     if (!$pid) {
-        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone, py_abbr) VALUES (?,?,?,?,?)');
-        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $ap['phone'], py_abbr((string)$ap['name'])]);
+        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone, py_abbr, clinic_id) VALUES (?,?,?,?,?,?)');
+        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $ap['phone'], py_abbr((string)$ap['name']), chain_current_id($pdo)]);
         $pid = (int)$pdo->lastInsertId();
         $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $pid]);
     }
-    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee) VALUES (?,?,?,?)')
-        ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10))]); /* 沿用预约上的挂号费 */
+    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id) VALUES (?,?,?,?,?)')
+        ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10)), chain_current_id($pdo)]); /* 沿用预约上的挂号费 */
     $vid = (int)$pdo->lastInsertId();
     /* 写回 visit_id：面板「完成」据此走 finish_visit，避免只改预约留下悬空 waiting 就诊 */
     $pdo->prepare("UPDATE appointments SET status='in_visit', visit_id=? WHERE id=?")->execute([$vid, $id]);
@@ -2142,6 +2197,9 @@ case 'patient_list': {
             (SELECT COALESCE(SUM(v.total_fee),0) FROM visits v WHERE v.patient_id = p.id) AS total_fee
             FROM patients p WHERE 1";
     $params = [];
+    /* 患者查询按当前门店过滤；总部要横着看时传 all_clinics=1（只对 admin 放开，避免店员误看别店客户） */
+    $allStore = ((int)($_GET['all_clinics'] ?? 0) === 1) && (current_user()['role'] === 'admin');
+    if (!$allStore) { $sql .= ' AND p.clinic_id = ?'; $params[] = chain_current_id($pdo); }
     if (!$showDel) { $sql .= ' AND p.is_deleted = 0'; }
     if ($q !== '') {
         $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?';
@@ -2213,8 +2271,9 @@ case 'patient_admin_save': {
         $st->execute($fields);
         ok(['patient_id' => $pid]);
     }
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, address, allergy, note, py_abbr) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, address, allergy, note, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     $fields[] = py_abbr($name);
+    $fields[] = chain_current_id($pdo);
     $st->execute($fields);
     $newId = (int)$pdo->lastInsertId();
     $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$newId, 6, '0', STR_PAD_LEFT), $newId]);
@@ -2248,17 +2307,19 @@ case 'case_del': {
 
 case 'queue': {
     $uid = (int)($_SESSION['uid'] ?? 1);
+    /* 按当前门店过滤：多店环境下不串店——否则 A 店医生会在队列里看到 B 店的病人 */
+    $cid = chain_current_id($pdo);
     $today = $pdo->prepare("SELECT v.id, v.status, v.reg_fee, v.registered_at, v.case_id, p.id AS patient_id, p.name, p.gender, p.age, p.phone
         FROM visits v JOIN patients p ON p.id = v.patient_id
-        WHERE v.doctor_id = ? AND DATE(v.registered_at) = CURDATE() AND p.is_deleted = 0
+        WHERE v.doctor_id = ? AND DATE(v.registered_at) = CURDATE() AND p.is_deleted = 0 AND v.clinic_id = ?
         ORDER BY FIELD(v.status,'waiting','in_visit','done'), v.id DESC");
-    $today->execute([$uid]);
+    $today->execute([$uid, $cid]);
     $hist = $pdo->prepare("SELECT v.id, v.finished_at, r.diagnosis, p.name, v.doctor_id AS uid
         FROM visits v JOIN patients p ON p.id = v.patient_id
         LEFT JOIN opd_records r ON r.visit_id = v.id
-        WHERE v.doctor_id = ? AND v.status = 'done' AND DATE(v.registered_at) < CURDATE() AND p.is_deleted = 0
+        WHERE v.doctor_id = ? AND v.status = 'done' AND DATE(v.registered_at) < CURDATE() AND p.is_deleted = 0 AND v.clinic_id = ?
         ORDER BY v.finished_at DESC LIMIT 30");
-    $hist->execute([$uid]);
+    $hist->execute([$uid, $cid]);
     $apt = $pdo->query("SELECT id, name, phone, time_period, time_slot, queue_no, status
         FROM appointments WHERE visit_date = CURDATE() AND status IN ('pending','called')
         ORDER BY FIELD(time_period,'上午','下午'), time_slot");
