@@ -19,6 +19,7 @@ function webhook_events(): array {
         'dispense.done' => '发药完成',
         'stock.changed' => '库存变动',
         'emr.committed' => '病历归档',
+        'report.daily' => '经营日报（定时推送）',
     ];
 }
 

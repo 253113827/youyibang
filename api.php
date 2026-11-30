@@ -19,6 +19,8 @@ require __DIR__ . '/lib/reg.php';
 require __DIR__ . '/lib/kb.php';
 require __DIR__ . '/lib/chain.php';
 require __DIR__ . '/lib/webhook.php';
+require __DIR__ . '/lib/report.php'; /* 经营口径单一实现：业绩报表/日报/开放 API 共用，禁止各处再写一份 */
+require __DIR__ . '/lib/dailyreport.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -801,46 +803,15 @@ function report_prev_range(string $from, string $to): array {
     return [$pFrom, $pTo];
 }
 /* 区间聚合：本期与环比基期共用同一 SQL，避免两侧口径漂移 */
+/* 口径实现已抽到 lib/report.php（日报、开放 API 共用同一份）。这里只保留原签名，
+ * 让既有调用点不用改，同时杜绝"再写一份公式"。 */
 function report_agg(string $from, string $to, int $doctorId = 0): array {
     global $pdo;
-    $dw = $doctorId > 0 ? ' AND doctor_id=?' : '';
-    $st = $pdo->prepare("SELECT COUNT(*) visits, COUNT(DISTINCT patient_id) pts,
-        COALESCE(SUM(total_fee),0) revenue, COALESCE(SUM(reg_fee),0) reg, COALESCE(SUM(herb_fee),0) herb,
-        COALESCE(SUM(treat_fee),0) treat, COALESCE(SUM(drug_fee),0) drug,
-        SUM(visit_type='初诊') first_cnt, SUM(visit_type='复诊') revisit_cnt,
-        SUM(pay_status='refunded') refund_cnt,
-        COALESCE(SUM(CASE WHEN pay_status='refunded' THEN total_fee ELSE 0 END),0) refund_fee
-        FROM visits WHERE registered_at BETWEEN ? AND ?$dw");
-    $p = [$from . ' 00:00:00', $to . ' 23:59:59'];
-    if ($doctorId > 0) $p[] = $doctorId;
-    $st->execute($p);
-    $r = $st->fetch() ?: [];
-    $visits = (int)($r['visits'] ?? 0);
-    $revenue = round((float)($r['revenue'] ?? 0), 2);
-    $refund = round((float)($r['refund_fee'] ?? 0), 2);
-    $st = $pdo->prepare("SELECT COUNT(*) FROM patients WHERE created_at BETWEEN ? AND ? AND is_deleted=0");
-    $st->execute([$from . ' 00:00:00', $to . ' 23:59:59']);
-    $newPts = (int)$st->fetchColumn();
-    $st = $pdo->prepare("SELECT COUNT(*) c, COALESCE(SUM(paid),0) amt FROM charge_orders WHERE status='paid' AND paid_at BETWEEN ? AND ?");
-    $st->execute([$from . ' 00:00:00', $to . ' 23:59:59']);
-    $ch = $st->fetch() ?: [];
-    $rv = (int)($r['revisit_cnt'] ?? 0);
-    return ['visits' => $visits, 'patients' => (int)($r['pts'] ?? 0), 'revenue' => $revenue,
-        'net_revenue' => round($revenue - $refund, 2), 'refund_cnt' => (int)($r['refund_cnt'] ?? 0),
-        'refund_fee' => $refund, 'avg_fee' => $visits > 0 ? round($revenue / $visits, 2) : 0.0,
-        'reg' => round((float)($r['reg'] ?? 0), 2), 'herb' => round((float)($r['herb'] ?? 0), 2),
-        'treat' => round((float)($r['treat'] ?? 0), 2), 'drug' => round((float)($r['drug'] ?? 0), 2),
-        'first_cnt' => (int)($r['first_cnt'] ?? 0), 'revisit_cnt' => $rv,
-        'revisit_rate' => $visits > 0 ? round($rv / $visits * 100, 1) : 0.0,
-        'new_patients' => $newPts, 'charge_cnt' => (int)($ch['c'] ?? 0),
-        'charge_paid' => round((float)($ch['amt'] ?? 0), 2)];
+    return report_agg_pdo($pdo, $from, $to, $doctorId);
 }
 function report_delta($now, $prev) {
-    $prev = (float)$prev;
-    if ($prev == 0.0) return null;
-    return round(((float)$now - $prev) / $prev * 100, 1);
+    return report_delta_pdo($now, $prev);
 }
-
 
 /* 拼音简拼转换见 lib/pinyin.php（py_abbr/py_map），由 require 引入，脚本与接口共用同一实现 */
 switch ($act) {
@@ -1310,6 +1281,55 @@ case 'webhook_key_revoke': {
     $id = (int)($_POST['id'] ?? 0);
     api_key_revoke($pdo, $id);
     ok(['keys' => api_key_list($pdo)]);
+}
+
+/* ---------- 经营日报：生成/留档/推送/配置 ---------- */
+case 'daily_list': {
+    require_perm('daily_view');
+    ok(['rows' => dr_list($pdo, (int)($_GET['limit'] ?? 60)), 'settings' => dr_settings($pdo),
+        'today' => date('Y-m-d'), 'yesterday' => date('Y-m-d', strtotime('-1 day'))]);
+}
+case 'daily_get': {
+    require_perm('daily_view');
+    $date = trim((string)($_GET['date'] ?? ''));
+    if ($date === '') $date = date('Y-m-d', strtotime('-1 day'));
+    $r = dr_get($pdo, $date);
+    if (!$r) fail('该日期还没有日报：' . $date, 404);
+    ok(['row' => $r, 'settings' => dr_settings($pdo)]);
+}
+/* 生成是幂等的：同一天重复生成覆盖同一份（date 唯一键），不堆重复记录 */
+case 'daily_build': {
+    require_perm('daily_push');
+    $u = current_user();
+    $date = trim((string)($_POST['date'] ?? ''));
+    if ($date === '') $date = date('Y-m-d', strtotime('-1 day'));
+    try { $d = dr_build($pdo, $date); $row = dr_save($pdo, $d, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['row' => $row, 'data' => $d, 'rows' => dr_list($pdo, 60)]);
+}
+case 'daily_push': {
+    require_perm('daily_push');
+    $u = current_user();
+    $date = trim((string)($_POST['date'] ?? ''));
+    if ($date === '') $date = date('Y-m-d', strtotime('-1 day'));
+    try { $r = dr_push($pdo, $date, $u['uid'], $u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    ok($r + ['rows' => dr_list($pdo, 60)]);
+}
+case 'daily_setting_save': {
+    require_perm('daily_push');
+    try { $s = dr_settings_save($pdo, $_POST); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['settings' => $s]);
+}
+case 'daily_stats': {
+    require_perm('daily_view');
+    $cnt = (int)$pdo->query('SELECT COUNT(*) FROM daily_reports')->fetchColumn();
+    $st = $pdo->query("SELECT COUNT(*) FROM daily_reports WHERE push_ok=1");
+    $pushed = (int)$st->fetchColumn();
+    $st = $pdo->query('SELECT MAX(date) FROM daily_reports');
+    $last = (string)($st->fetchColumn() ?: '');
+    ok(['stats' => ['cnt' => $cnt, 'pushed' => $pushed, 'last_date' => $last], 'settings' => dr_settings($pdo),
+        'due' => dr_due($pdo)]);
 }
 
 /* ---------- 导出打印版式（A4，OFD-H 2027 国标过渡方案） ---------- */

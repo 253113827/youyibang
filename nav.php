@@ -27,6 +27,7 @@ $navItems = [
     ['kb.php',        '知识库',   'kb_view'],
     ['clinic.php',    '门店',     'clinic_view'],
     ['webhook.php',   '对接',     'webhook_view'],
+    ['daily.php',     '日报',     'daily_view'],
     ['analytics.php', '统计',     'report_view'],
     ['report.php',    '业绩',     'report_view'],
     ['audit.php',     '审计',     'audit_view'],

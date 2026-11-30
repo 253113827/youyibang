@@ -1222,3 +1222,19 @@ CREATE TABLE IF NOT EXISTS `api_keys` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_prefix` (`prefix`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='开放 API 密钥';
+
+-- ---------- daily_reports ----------
+CREATE TABLE IF NOT EXISTS `daily_reports` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `date` date NOT NULL COMMENT '日报所属日期（每天一份）',
+  `payload` mediumtext NOT NULL COMMENT '生成时刻的完整日报数据（JSON）',
+  `text` text NOT NULL COMMENT '纯文本摘要（推送正文）',
+  `pushed_at` datetime DEFAULT NULL COMMENT '最近一次推送时间',
+  `push_ok` tinyint(1) NOT NULL DEFAULT '0' COMMENT '最近一次推送是否成功',
+  `push_msg` varchar(200) NOT NULL DEFAULT '' COMMENT '推送结果说明（失败原因/投递条数）',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_date` (`date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='经营日报留档';
