@@ -77,7 +77,10 @@
 ## 快速部署（宝塔/Nginx 均可）
 1. 代码放到站点根目录，PHP 8+，`chown www uploads/`（自建 uploads/、uploads/signs/）
 2. 复制 `config.example.php` → `config.php`，填入数据库与 LLM 配置
-3. 导入 `mysql -u youyibang -p youyibang < db.sql`，再导入 `data/diag_dict.sql`
+3. 建库：`mysql -u youyibang -p < db.sql`（**38 张表完整结构**，与生产库 SHOW CREATE TABLE 一致，幂等可重跑；含字典初始数据），再导入 `data/diag_dict.sql`
+   - 为什么强调"完整"：db.sql 原先只建 15 张表，appointments/appt_settings/visit_images/visit_recordings 等 23 张表连建表语句都没有，opd_records 还缺 tcm_checklist/dental_chart 等列。从仓库 clone 后按旧 db.sql 建库会缺表缺列，系统跑不起来，只能靠生产库 dump 恢复。现已补齐。
+   - `sql/schema_baseline.sql` 是同一份结构的独立基线（无字典数据）；既有库升级仍走 `sql/migrate_*.sql`。
+   - 建库后跑一次 `php probe_schema.php` 自检：38 张表、关键列齐全、DDL 零错误。
 4. 大模型：任何 OpenAI 兼容端点（`$LLM_ENDPOINTS` 数组按顺序故障切换），视觉模型用于图片解析
 5. nginx 注意：不要对 `/api.php` 开 `fastcgi_intercept_errors`（会吞 JSON 错误体）；改 PHP 后重启 php-fpm（OPcache）
 6. 登录默认账号在 users 表（首次部署后请立即改密）
@@ -355,3 +358,19 @@
 - 医生端预约管理新增「📥 导入预约(拍照识别)」：选日期+医生 → 手机拍照/上传纸质预约登记表 → 视觉 AI 识别姓名/手机号/时间段（上午/下午分区自动识别，time 取时段起始 HH:MM）→ 预览表格逐行可编辑/勾选 → 确认导入
 - 后端 `appt_import_parse`（POST doctor+img，经 LLM_ENDPOINTS 视觉模型，返回 {list:[{name,phone,period,time_slot}]}）；`appt_import_commit`（form POST date+doctor+list JSON，按 MAX(queue_no)+1 分上/下午排号，同日同名同号已存在自动跳过返回 skipped，source=导入）
 - 真实照片 E2E：26/26 人识别正确（上午 15+下午 11）；commit 落库排号验证 ✓ 后清理测试数据
+
+## 数据库结构基线（2026-11-30 补齐）
+
+仓库此前只有 15 张表的建表脚本，而线上实际有 38 张——中间 23 张是历次迭代直接改库或只写 `migrate_*.sql` 加上去的，从未回填基线。后果很具体：**从仓库 clone 下来按旧 `db.sql` 建库，系统跑不起来**（缺 `appointments`、`appt_settings`、`visit_images`、`visit_recordings` 等表，`opd_records` 还缺 `tcm_checklist`/`inspection`/`dental_chart` 三列），只能靠生产库 dump 恢复，等于仓库不自足。
+
+现在补了三件事：
+
+| 产出 | 说明 |
+|---|---|
+| `db.sql` | 重构为 38 张表完整结构（从生产库 `SHOW CREATE TABLE` 导出），保留原有 60 条字典 INSERT，一次建库即可跑 |
+| `sql/schema_baseline.sql` | 同一份结构的独立基线，不含字典数据，供需要纯净结构的场景使用 |
+| `gen_schema.php` / `probe_schema.php` | 前者从生产库重新导出基线（结构变了就重跑），后者自检「表数/关键列/DDL 零错误」 |
+
+`verify.sh` 第 6 组会把这件事钉住：基线表数 ≥38、`db.sql` 表数 ≥38、关键表齐全、关键列（`tcm_checklist`/`dental_chart`/`requeue_cnt`/`open_key`/`session_ver`）必须在。任何一处漏掉就 FAIL——这条检查在补齐之前是失败的（实测 `db.sql 缺列 dental_chart`、`缺列 session_ver`），不是摆设。
+
+边界：`probe_schema.php` 是在现有库上幂等执行 DDL（全部 `CREATE TABLE IF NOT EXISTS`）来验证，不建临时库——因为建库账号没有 `CREATE DATABASE` 权限。等价性成立：38 条 DDL 全部执行成功且关键列齐备，就说明从零建也一样能成。

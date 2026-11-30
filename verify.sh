@@ -52,12 +52,38 @@ echo "== 5. 会话版本号链路 =="
 if grep -q "session_ver" config.example.php && grep -q "session_ver" login.php && grep -q "session_ver" api.php; then ok "登录/复核/改密三处齐备"; else bad "会话版本号链路缺失"; fi
 if [ -f sql/migrate_session_ver.sql ]; then ok "迁移脚本在库"; else bad "缺 sql/migrate_session_ver.sql"; fi
 
-echo "== 6. 敏感文件不入库 =="
+echo "== 6. 建库脚本完整性（clone 下来必须能建出可跑的库）=="
+# 历史缺陷：仓库只有 15 张表的建表脚本，线上实际 38 张；4 张核心表（appointments/appt_settings/
+# visit_images/visit_recordings）连建表语句都没有，opd_records 还缺 tcm_checklist 等 3 列。
+# 后果是从仓库 clone 后按 db.sql 建库会缺表缺列，系统跑不起来，只能靠生产库 dump 恢复。
+python3 - <<'PY'
+import re,sys
+bad=0
+base=open('sql/schema_baseline.sql',encoding='utf-8').read() if __import__('os').path.exists('sql/schema_baseline.sql') else ''
+db=open('db.sql',encoding='utf-8').read()
+def tabs(s): return set(re.findall(r'CREATE TABLE(?: IF NOT EXISTS)? `?([a-z_]+)`?', s))
+bt, dt = tabs(base), tabs(db)
+need=['appointments','appt_settings','visit_images','visit_recordings','followup_tasks',
+      'charge_orders','stock_moves','patient_tags','audit_logs']
+for cond,name in [(len(bt)>=38,'基线表数≥38（实际%d）'%len(bt)), (len(dt)>=38,'db.sql 表数≥38（实际%d）'%len(dt))]:
+    if cond: print('PASS  '+name)
+    else: print('FAIL  '+name); bad+=1
+miss=[t for t in need if t not in dt]
+if miss: print('FAIL  db.sql 缺表: '+','.join(miss)); bad+=1
+else: print('PASS  db.sql 覆盖全部关键表')
+for col,where in [('tcm_checklist','db.sql'),('dental_chart','db.sql'),('requeue_cnt','db.sql'),('open_key','db.sql'),('session_ver','db.sql')]:
+    if col in db: print('PASS  db.sql 含列 %s'%col)
+    else: print('FAIL  db.sql 缺列 %s'%col); bad+=1
+sys.exit(1 if bad else 0)
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
+echo "== 7. 敏感文件不入库 =="
 if git ls-files | grep -qx "config.php"; then bad "config.php 被纳入版本库（含数据库密码）"; else ok "config.php 未入库"; fi
 if git ls-files | grep -q "^\.evidence/"; then bad ".evidence 被纳入版本库"; else ok ".evidence 未入库"; fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 7. 线上冒烟 =="
+    echo "== 8. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -65,7 +91,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             [ "$h" = "200" ] && ok "接口 $a 200" || bad "接口 $a 返回 $h"

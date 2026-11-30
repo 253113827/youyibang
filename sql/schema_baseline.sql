@@ -1,0 +1,663 @@
+/* 有医帮 - 数据库结构基线（从生产库 SHOW CREATE TABLE 导出）
+ * 用途：新环境从零建库。既有库升级走 sql/migrate_*.sql，本文件不重复执行。
+ * 生成方式：逐表 SHOW CREATE TABLE，DDL 改写为 CREATE TABLE IF NOT EXISTS 以保证可重复执行。
+ * 注意：只有结构、无数据；初始标签等字典数据由 migrate_tags_family.sql 等迁移负责。 */
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS=0;
+
+/* ---------- appointments ---------- */
+CREATE TABLE IF NOT EXISTS `appointments` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(50) NOT NULL,
+  `gender` enum('男','女','未知') DEFAULT '未知',
+  `age` varchar(10) DEFAULT '',
+  `phone` varchar(20) NOT NULL,
+  `id_card` varchar(20) DEFAULT '',
+  `dept` varchar(30) DEFAULT '中医科',
+  `doctor` varchar(30) DEFAULT '',
+  `visit_date` date NOT NULL,
+  `time_period` varchar(10) DEFAULT '上午',
+  `time_slot` varchar(10) DEFAULT '',
+  `queue_no` int(11) NOT NULL DEFAULT '0',
+  `status` enum('pending','called','in_visit','done','cancelled','noshow') DEFAULT 'pending',
+  `source` varchar(10) DEFAULT '网上',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `called_at` datetime DEFAULT NULL,
+  `finished_at` datetime DEFAULT NULL,
+  `reg_fee` decimal(8,2) NOT NULL DEFAULT '10.00',
+  `visit_id` int(11) DEFAULT NULL COMMENT '关联就诊ID（appt_walkin 接诊后写回，供「完成」走 finish_visit）',
+  `call_cnt` int(11) NOT NULL DEFAULT '0',
+  `noshow_cnt` int(11) NOT NULL DEFAULT '0',
+  `requeue_cnt` int(11) NOT NULL DEFAULT '0',
+  `noshow_at` datetime DEFAULT NULL,
+  `priority` tinyint(4) NOT NULL DEFAULT '0',
+  `queue_note` varchar(120) NOT NULL DEFAULT '',
+  PRIMARY KEY (`id`),
+  KEY `idx_date` (`visit_date`),
+  KEY `idx_phone` (`phone`),
+  KEY `idx_status` (`status`),
+  KEY `idx_queue` (`visit_date`,`status`,`priority`,`queue_no`)
+) ENGINE=InnoDB AUTO_INCREMENT=76 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- appt_settings ---------- */
+CREATE TABLE IF NOT EXISTS `appt_settings` (
+  `k` varchar(30) NOT NULL,
+  `v` varchar(1000) DEFAULT NULL,
+  PRIMARY KEY (`k`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+/* ---------- audit_logs ---------- */
+CREATE TABLE IF NOT EXISTS `audit_logs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `username` varchar(50) NOT NULL DEFAULT '',
+  `role` varchar(20) NOT NULL DEFAULT '',
+  `action` varchar(40) NOT NULL,
+  `target_type` varchar(30) NOT NULL DEFAULT '',
+  `target_id` varchar(40) NOT NULL DEFAULT '',
+  `visit_id` int(11) NOT NULL DEFAULT '0',
+  `patient_id` int(11) NOT NULL DEFAULT '0',
+  `summary` varchar(255) NOT NULL DEFAULT '',
+  `before_json` mediumtext,
+  `after_json` mediumtext,
+  `diff_json` mediumtext,
+  `ip` varchar(45) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_created` (`created_at`),
+  KEY `idx_uid` (`uid`,`created_at`),
+  KEY `idx_action` (`action`),
+  KEY `idx_target` (`target_type`,`target_id`),
+  KEY `idx_visit` (`visit_id`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=54 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- cases ---------- */
+CREATE TABLE IF NOT EXISTS `cases` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL DEFAULT '1',
+  `patient_name` varchar(50) NOT NULL,
+  `gender` enum('男','女','未知') DEFAULT '未知',
+  `age` varchar(10) DEFAULT '',
+  `chief_complaint` varchar(500) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `is_deleted` tinyint(1) DEFAULT '0',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB AUTO_INCREMENT=20 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- cashier_days ---------- */
+CREATE TABLE IF NOT EXISTS `cashier_days` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `day` date NOT NULL,
+  `orders_cnt` int(11) NOT NULL DEFAULT '0',
+  `amount` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `refund_cnt` int(11) NOT NULL DEFAULT '0',
+  `refund_amount` decimal(12,2) NOT NULL DEFAULT '0.00',
+  `by_method` json DEFAULT NULL,
+  `operator` varchar(40) DEFAULT '',
+  `closed_at` datetime DEFAULT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_day` (`day`)
+) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- charge_items ---------- */
+CREATE TABLE IF NOT EXISTS `charge_items` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `kind` enum('reg','herb','drug','infusion','treat','exam','other') NOT NULL DEFAULT 'other',
+  `ref_id` int(11) DEFAULT NULL,
+  `name` varchar(120) NOT NULL,
+  `spec` varchar(120) DEFAULT '',
+  `qty` decimal(10,2) NOT NULL DEFAULT '1.00',
+  `unit_price` decimal(12,4) NOT NULL DEFAULT '0.0000' COMMENT '单价，保留 4 位以匹配饮片计价口径',
+  `amount` decimal(10,2) NOT NULL DEFAULT '0.00',
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=61 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- charge_orders ---------- */
+CREATE TABLE IF NOT EXISTS `charge_orders` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `order_no` varchar(24) NOT NULL,
+  `visit_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL,
+  `total` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `paid` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `change_amt` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `status` enum('pending','paid','refunded','void') NOT NULL DEFAULT 'pending',
+  `pay_method` enum('cash','wechat','alipay','card','insurance','other') DEFAULT NULL,
+  `operator` varchar(40) DEFAULT '',
+  `paid_at` datetime DEFAULT NULL,
+  `refund_at` datetime DEFAULT NULL,
+  `refund_reason` varchar(200) DEFAULT '',
+  `remark` varchar(200) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_order_no` (`order_no`),
+  KEY `idx_visit` (`visit_id`),
+  KEY `idx_patient` (`patient_id`),
+  KEY `idx_status_time` (`status`,`created_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=10 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- diag_dict ---------- */
+CREATE TABLE IF NOT EXISTS `diag_dict` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `zd_code` varchar(50) NOT NULL,
+  `name` varchar(200) DEFAULT '' COMMENT '西医病名',
+  `name_tcm` varchar(200) DEFAULT '' COMMENT '中医病名',
+  `icd_code` varchar(50) DEFAULT '',
+  `category` varchar(20) DEFAULT '' COMMENT 'WM/TCM',
+  PRIMARY KEY (`id`),
+  KEY `name` (`name`),
+  KEY `name_tcm` (`name_tcm`),
+  KEY `zd_code` (`zd_code`)
+) ENGINE=InnoDB AUTO_INCREMENT=36203 DEFAULT CHARSET=utf8mb4 COMMENT='诊断字典（来源 OpenHIS xt_zd, GPL-3.0）';
+
+/* ---------- dispense_items ---------- */
+CREATE TABLE IF NOT EXISTS `dispense_items` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `prescription_id` int(11) DEFAULT NULL,
+  `drug_id` int(11) DEFAULT NULL,
+  `name` varchar(120) NOT NULL,
+  `spec` varchar(120) DEFAULT '',
+  `qty` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `unit` varchar(20) DEFAULT '',
+  `returned_qty` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `batch_json` json DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- dispense_orders ---------- */
+CREATE TABLE IF NOT EXISTS `dispense_orders` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL,
+  `charge_order_id` int(11) DEFAULT NULL,
+  `status` enum('pending','issued','returned') NOT NULL DEFAULT 'pending',
+  `operator` varchar(40) DEFAULT '',
+  `issued_at` datetime DEFAULT NULL,
+  `returned_at` datetime DEFAULT NULL,
+  `return_reason` varchar(200) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_visit` (`visit_id`),
+  KEY `idx_status_time` (`status`,`created_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- drug_dict ---------- */
+CREATE TABLE IF NOT EXISTS `drug_dict` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(100) NOT NULL,
+  `spec` varchar(100) DEFAULT '',
+  `manufacturer` varchar(100) DEFAULT '',
+  `type` enum('western','chinese') NOT NULL DEFAULT 'western',
+  `unit` varchar(20) DEFAULT '',
+  `default_usage` varchar(100) DEFAULT '口服',
+  `default_freq` varchar(20) DEFAULT 'qd',
+  `price` decimal(8,2) NOT NULL DEFAULT '0.00',
+  `stock` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `min_stock` decimal(10,2) NOT NULL DEFAULT '0.00',
+  PRIMARY KEY (`id`),
+  KEY `name` (`name`),
+  KEY `idx_stock` (`stock`)
+) ENGINE=InnoDB AUTO_INCREMENT=52 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- emr_records ---------- */
+CREATE TABLE IF NOT EXISTS `emr_records` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL,
+  `uid` int(11) NOT NULL,
+  `content_md` longtext NOT NULL,
+  `content_hash` char(64) NOT NULL COMMENT 'SHA256(content_md|prev_hash)',
+  `prev_hash` char(64) NOT NULL COMMENT '上一条 hash，首条为 EMR_SEED 种子',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `case_id` (`case_id`,`id`)
+) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- followup_logs ---------- */
+CREATE TABLE IF NOT EXISTS `followup_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `task_id` int(11) NOT NULL DEFAULT '0',
+  `patient_id` int(11) NOT NULL,
+  `method` varchar(20) NOT NULL DEFAULT '电话' COMMENT '电话/微信/短信/到店/其他',
+  `result` varchar(20) NOT NULL DEFAULT '' COMMENT '已联系/未接/空号/已预约/已到诊/拒绝/其他',
+  `note` varchar(500) NOT NULL DEFAULT '',
+  `next_date` date DEFAULT NULL COMMENT '约定下次联系或就诊日期',
+  `auto` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否系统自动写入（到诊闭环）',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `username` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_tid` (`task_id`),
+  KEY `idx_pid` (`patient_id`),
+  KEY `idx_created` (`created_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- followup_scans ---------- */
+CREATE TABLE IF NOT EXISTS `followup_scans` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `batch` varchar(20) NOT NULL,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `username` varchar(50) NOT NULL DEFAULT '',
+  `created_cnt` int(11) NOT NULL DEFAULT '0',
+  `skipped_cnt` int(11) NOT NULL DEFAULT '0',
+  `layer_json` text,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_batch` (`batch`)
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- followup_tasks ---------- */
+CREATE TABLE IF NOT EXISTS `followup_tasks` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `kind` varchar(20) NOT NULL COMMENT '分层类型 lost/risk/due/chronic/no_return/vip_lost',
+  `reason` varchar(200) NOT NULL DEFAULT '' COMMENT '触发原因（自动生成时写明依据）',
+  `due_date` date DEFAULT NULL COMMENT '应随访日期',
+  `status` varchar(20) NOT NULL DEFAULT 'pending' COMMENT 'pending/contacted/booked/arrived/lost/closed',
+  `assignee_uid` int(11) NOT NULL DEFAULT '0',
+  `batch` varchar(20) NOT NULL DEFAULT '',
+  `open_key` varchar(40) DEFAULT NULL COMMENT '未关闭任务的去重键 pid-kind',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT NULL,
+  `closed_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_open` (`open_key`),
+  KEY `idx_status` (`status`),
+  KEY `idx_pid` (`patient_id`),
+  KEY `idx_kind` (`kind`),
+  KEY `idx_due` (`due_date`)
+) ENGINE=InnoDB AUTO_INCREMENT=1126 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- herb_prices ---------- */
+CREATE TABLE IF NOT EXISTS `herb_prices` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `supplier` varchar(50) NOT NULL DEFAULT '',
+  `name` varchar(100) NOT NULL,
+  `price` decimal(10,4) DEFAULT '0.0000',
+  `unit` varchar(10) DEFAULT '克',
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_supplier_name` (`supplier`,`name`),
+  KEY `idx_name` (`name`)
+) ENGINE=InnoDB AUTO_INCREMENT=19438 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- images ---------- */
+CREATE TABLE IF NOT EXISTS `images` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL,
+  `path` varchar(255) NOT NULL,
+  `type` varchar(20) NOT NULL DEFAULT '其他',
+  `ai_result` text,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `case_id` (`case_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=14 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- import_batches ---------- */
+CREATE TABLE IF NOT EXISTS `import_batches` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `filename` varchar(255) NOT NULL,
+  `file_sha` varchar(64) DEFAULT NULL,
+  `file_size` int(11) DEFAULT NULL,
+  `sheet` varchar(120) DEFAULT NULL,
+  `headers_json` json DEFAULT NULL,
+  `mapping_json` json DEFAULT NULL,
+  `rows_total` int(11) DEFAULT '0',
+  `rows_new` int(11) DEFAULT '0',
+  `rows_dup` int(11) DEFAULT '0',
+  `rows_invalid` int(11) DEFAULT '0',
+  `rows_extra` int(11) DEFAULT '0',
+  `fee_new` decimal(14,2) DEFAULT '0.00',
+  `new_patients` int(11) DEFAULT '0',
+  `status` varchar(20) DEFAULT 'done',
+  `note` text,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `finished_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_sha` (`file_sha`),
+  KEY `idx_time` (`created_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- import_rows ---------- */
+CREATE TABLE IF NOT EXISTS `import_rows` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `batch_id` int(11) NOT NULL,
+  `row_no` int(11) DEFAULT NULL,
+  `fingerprint` varchar(64) DEFAULT NULL,
+  `status` varchar(16) DEFAULT NULL,
+  `reason` varchar(255) DEFAULT NULL,
+  `patient_id` int(11) DEFAULT NULL,
+  `visit_id` int(11) DEFAULT NULL,
+  `raw_json` json DEFAULT NULL,
+  `extra_json` json DEFAULT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_batch` (`batch_id`),
+  KEY `idx_fp` (`fingerprint`),
+  KEY `idx_status` (`status`)
+) ENGINE=InnoDB AUTO_INCREMENT=6473 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- messages ---------- */
+CREATE TABLE IF NOT EXISTS `messages` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL,
+  `role` enum('system','assistant','user') NOT NULL,
+  `content` text NOT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `case_id` (`case_id`,`id`)
+) ENGINE=InnoDB AUTO_INCREMENT=47 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- opd_records ---------- */
+CREATE TABLE IF NOT EXISTS `opd_records` (
+  `visit_id` int(11) NOT NULL,
+  `chief_complaint` text,
+  `present_illness` text,
+  `allergy_history` text,
+  `physical_exam` text,
+  `inspection` text COMMENT '望诊:face/tongue_body/tongue_coat JSON',
+  `diagnosis` text,
+  `auxiliary_exam` json DEFAULT NULL,
+  `treatments` json DEFAULT NULL,
+  `notes` text,
+  `tcm_checklist` json DEFAULT NULL COMMENT '中医四诊勾选（问诊/舌象/面色/脉象）',
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `dental_chart` json DEFAULT NULL,
+  PRIMARY KEY (`visit_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+/* ---------- opd_templates ---------- */
+CREATE TABLE IF NOT EXISTS `opd_templates` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `doctor_id` int(11) NOT NULL DEFAULT '1',
+  `name` varchar(80) NOT NULL,
+  `category` varchar(40) NOT NULL DEFAULT '',
+  `chief_complaint` text,
+  `present_illness` text,
+  `physical_exam` text,
+  `inspection` mediumtext,
+  `diagnosis` text,
+  `notes` text,
+  `rx_items` mediumtext,
+  `aux` mediumtext,
+  `treatments` mediumtext,
+  `use_cnt` int(11) NOT NULL DEFAULT '0',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_doc_cat` (`doctor_id`,`category`),
+  KEY `idx_name` (`name`)
+) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- patient_family ---------- */
+CREATE TABLE IF NOT EXISTS `patient_family` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `member_id` int(11) NOT NULL,
+  `relation` varchar(20) NOT NULL DEFAULT '其他',
+  `is_primary` tinyint(1) NOT NULL DEFAULT '0',
+  `note` varchar(100) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fam` (`patient_id`,`member_id`),
+  KEY `idx_fam_pid` (`patient_id`),
+  KEY `idx_fam_mid` (`member_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- patient_tag_links ---------- */
+CREATE TABLE IF NOT EXISTS `patient_tag_links` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `tag_id` int(11) NOT NULL,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_pt` (`patient_id`,`tag_id`),
+  KEY `idx_pt_tag` (`tag_id`),
+  KEY `idx_pt_pid` (`patient_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- patient_tags ---------- */
+CREATE TABLE IF NOT EXISTS `patient_tags` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(30) NOT NULL,
+  `category` varchar(20) NOT NULL DEFAULT '自定义',
+  `color` varchar(20) NOT NULL DEFAULT '',
+  `note` varchar(120) NOT NULL DEFAULT '',
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_tag_name` (`name`),
+  KEY `idx_tag_cat` (`category`)
+) ENGINE=InnoDB AUTO_INCREMENT=13 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- patients ---------- */
+CREATE TABLE IF NOT EXISTS `patients` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(50) NOT NULL,
+  `gender` enum('男','女','未知') DEFAULT '未知',
+  `age` varchar(10) DEFAULT '',
+  `birthdate` date DEFAULT NULL,
+  `phone` varchar(20) DEFAULT '',
+  `id_card` varchar(20) DEFAULT NULL,
+  `address` varchar(200) DEFAULT NULL,
+  `archive_no` varchar(30) DEFAULT '',
+  `allergy` varchar(500) DEFAULT '',
+  `note` varchar(500) DEFAULT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `is_deleted` tinyint(1) DEFAULT '0',
+  `occupation` varchar(50) DEFAULT NULL COMMENT '职业',
+  `marital` enum('未婚','已婚','离异','丧偶','未知') DEFAULT '未知' COMMENT '婚育状况',
+  `contact_name` varchar(50) DEFAULT NULL COMMENT '紧急联系人',
+  `contact_phone` varchar(20) DEFAULT NULL COMMENT '联系人电话',
+  `height` decimal(5,1) DEFAULT NULL COMMENT '身高cm',
+  `weight` decimal(5,1) DEFAULT NULL COMMENT '体重kg',
+  `blood_pressure` varchar(20) DEFAULT NULL COMMENT '血压',
+  `past_history` varchar(1000) DEFAULT NULL COMMENT '既往史',
+  `family_history` varchar(1000) DEFAULT NULL COMMENT '家族史',
+  `source` varchar(50) DEFAULT NULL COMMENT '来源渠道',
+  `tags` varchar(200) DEFAULT NULL COMMENT '标签',
+  `member_level` varchar(20) DEFAULT '普通' COMMENT '会员等级',
+  `member_card` varchar(30) DEFAULT NULL COMMENT '会员卡号',
+  `first_visit_at` datetime DEFAULT NULL COMMENT '首次就诊',
+  `last_visit_at` datetime DEFAULT NULL COMMENT '末次就诊',
+  `birthdate_est` tinyint(1) DEFAULT '0' COMMENT '出生日期是否为推算值',
+  `py_abbr` varchar(32) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `name` (`name`),
+  KEY `idx_py_abbr` (`py_abbr`)
+) ENGINE=InnoDB AUTO_INCREMENT=428 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- prescriptions ---------- */
+CREATE TABLE IF NOT EXISTS `prescriptions` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL,
+  `type` enum('western','chinese','infusion') NOT NULL DEFAULT 'western',
+  `items` json DEFAULT NULL,
+  `doses` int(11) DEFAULT NULL,
+  `total` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `visit_id` (`visit_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=57 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- procedure_dict ---------- */
+CREATE TABLE IF NOT EXISTS `procedure_dict` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(100) NOT NULL,
+  `type` enum('exam','treat','material') NOT NULL DEFAULT 'exam',
+  `price` decimal(8,2) NOT NULL DEFAULT '0.00',
+  PRIMARY KEY (`id`),
+  KEY `name` (`name`)
+) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- records ---------- */
+CREATE TABLE IF NOT EXISTS `records` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL,
+  `content_md` longtext,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `is_signed` tinyint(4) NOT NULL DEFAULT '0',
+  `archived` tinyint(4) NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `case_id` (`case_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=27 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- rx_rules ---------- */
+CREATE TABLE IF NOT EXISTS `rx_rules` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `code` varchar(48) NOT NULL,
+  `kind` enum('pair','limit','pregnancy','special') NOT NULL,
+  `level` enum('block','warn') NOT NULL DEFAULT 'warn',
+  `title` varchar(120) NOT NULL,
+  `terms_a` text NOT NULL,
+  `terms_b` text,
+  `max_dose` decimal(10,2) DEFAULT NULL,
+  `dose_unit` varchar(10) NOT NULL DEFAULT 'g',
+  `cond_json` varchar(255) DEFAULT NULL,
+  `note` text,
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_code` (`code`),
+  KEY `idx_kind` (`kind`,`active`)
+) ENGINE=InnoDB AUTO_INCREMENT=33 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- rx_templates ---------- */
+CREATE TABLE IF NOT EXISTS `rx_templates` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `doctor_id` int(11) NOT NULL,
+  `name` varchar(100) NOT NULL,
+  `items` json DEFAULT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `doctor_id` (`doctor_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- signatures ---------- */
+CREATE TABLE IF NOT EXISTS `signatures` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `case_id` int(11) NOT NULL,
+  `uid` int(11) NOT NULL,
+  `signer_name` varchar(50) NOT NULL,
+  `sign_path` varchar(255) NOT NULL,
+  `snapshot_json` text COMMENT '签名时校验结果快照(errors/warnings)',
+  `content_hash` char(64) NOT NULL COMMENT 'SHA256(病历全文|时间戳|uid)',
+  `signed_at` datetime NOT NULL,
+  `revoked` tinyint(4) NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  KEY `case_id` (`case_id`,`id`)
+) ENGINE=InnoDB AUTO_INCREMENT=12 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- stock_batches ---------- */
+CREATE TABLE IF NOT EXISTS `stock_batches` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `drug_id` int(11) NOT NULL,
+  `batch_no` varchar(40) NOT NULL DEFAULT '',
+  `supplier` varchar(60) DEFAULT '',
+  `qty` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `remain` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `cost_price` decimal(10,4) NOT NULL DEFAULT '0.0000',
+  `expire_date` date DEFAULT NULL,
+  `in_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `operator` varchar(40) DEFAULT '',
+  PRIMARY KEY (`id`),
+  KEY `idx_drug_remain` (`drug_id`,`remain`),
+  KEY `idx_expire` (`expire_date`)
+) ENGINE=InnoDB AUTO_INCREMENT=68 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- stock_moves ---------- */
+CREATE TABLE IF NOT EXISTS `stock_moves` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `drug_id` int(11) NOT NULL,
+  `batch_id` int(11) DEFAULT NULL,
+  `type` enum('in','dispense','dispense_return','use','loss','adjust','return_supplier') NOT NULL,
+  `qty` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `before_stock` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `after_stock` decimal(10,2) NOT NULL DEFAULT '0.00',
+  `ref_type` varchar(20) DEFAULT '',
+  `ref_id` int(11) DEFAULT NULL,
+  `note` varchar(200) DEFAULT '',
+  `operator` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_drug_time` (`drug_id`,`created_at`),
+  KEY `idx_ref` (`ref_type`,`ref_id`),
+  KEY `idx_type_time` (`type`,`created_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=82 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- users ---------- */
+CREATE TABLE IF NOT EXISTS `users` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `username` varchar(50) NOT NULL,
+  `password` varchar(255) NOT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `role` enum('admin','doctor','cashier','pharmacy','assistant') NOT NULL DEFAULT 'doctor',
+  `real_name` varchar(50) DEFAULT NULL,
+  `active` tinyint(1) NOT NULL DEFAULT '1',
+  `last_login_at` datetime DEFAULT NULL,
+  `session_ver` int(11) NOT NULL DEFAULT '0' COMMENT '会话版本号，递增即踢掉既有会话',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `username` (`username`)
+) ENGINE=InnoDB AUTO_INCREMENT=8 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- visit_images ---------- */
+CREATE TABLE IF NOT EXISTS `visit_images` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL,
+  `path` varchar(255) NOT NULL,
+  `type` varchar(20) DEFAULT '化验单',
+  `ai_result` text,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_vid` (`visit_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=13 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- visit_recordings ---------- */
+CREATE TABLE IF NOT EXISTS `visit_recordings` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `visit_id` int(11) NOT NULL,
+  `file_path` varchar(255) NOT NULL,
+  `duration_sec` int(11) DEFAULT '0',
+  `transcript` mediumtext,
+  `segments` mediumtext,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_visit` (`visit_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=33 DEFAULT CHARSET=utf8mb4;
+
+/* ---------- visits ---------- */
+CREATE TABLE IF NOT EXISTS `visits` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `case_id` int(11) DEFAULT NULL,
+  `doctor_id` int(11) NOT NULL DEFAULT '1',
+  `status` enum('waiting','in_visit','done') NOT NULL DEFAULT 'waiting',
+  `reg_fee` decimal(8,2) NOT NULL DEFAULT '0.00',
+  `registered_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `finished_at` datetime DEFAULT NULL,
+  `visit_type` enum('初诊','复诊','未知') DEFAULT '未知' COMMENT '初复诊',
+  `herb_fee` decimal(8,2) DEFAULT '0.00' COMMENT '草药费',
+  `treat_fee` decimal(8,2) DEFAULT '0.00' COMMENT '治疗费',
+  `drug_fee` decimal(8,2) DEFAULT '0.00' COMMENT '西成药费',
+  `total_fee` decimal(8,2) DEFAULT '0.00' COMMENT '费用合计',
+  `clinic_name` varchar(80) DEFAULT NULL COMMENT '门店',
+  `clinic_id` int(11) DEFAULT NULL COMMENT '门店ID',
+  `source` varchar(20) DEFAULT 'opd' COMMENT '数据来源 opd/his',
+  `extra_json` json DEFAULT NULL,
+  `pay_status` enum('unpaid','paid','refunded') NOT NULL DEFAULT 'unpaid',
+  PRIMARY KEY (`id`),
+  KEY `doctor_id` (`doctor_id`,`status`,`registered_at`),
+  KEY `idx_patient_date` (`patient_id`,`registered_at`),
+  KEY `idx_source` (`source`),
+  KEY `idx_pay_status` (`pay_status`,`registered_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=6531 DEFAULT CHARSET=utf8mb4;
+
+SET FOREIGN_KEY_CHECKS=1;
