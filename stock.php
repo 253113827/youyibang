@@ -99,6 +99,7 @@ table.t td.r, table.t th.r { text-align:right; }
   <a class="act" href="stock.php">库存</a>
   <?php if (can('dispense')): ?><a href="dispense.php">药房</a><?php endif; ?>
   <?php if (can('decoction_view')): ?><a href="decoction.php">代煎快递</a><?php endif; ?>
+  <?php if (can('therapy_view')): ?><a href="therapy.php">理疗执行</a><?php endif; ?>
   <span class="mod dis">执行</span><span class="mod dis">检查</span>
   <span class="right"><span class="ritem" onclick="location.href='account.php'">我的账号</span><span class="ritem" onclick="location.href='logout.php'">退出</span><span class="avatar-mini">医</span></span>
 </nav>

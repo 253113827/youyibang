@@ -8,14 +8,15 @@ function perm_matrix(): array {
     return [
         'admin'     => ['*'],
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
-                        'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view'],
+                        'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view',
+                        'therapy_view'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
                         'followup_view', 'queue_manage', 'decoction_view', 'decoction_edit',
-                        'member_view', 'member_edit'],
+                        'member_view', 'member_edit', 'therapy_view', 'therapy_edit'],
         'pharmacy'  => ['dispense', 'stock_edit', 'drug_master', 'audit_view', 'export_data',
-                        'decoction_view', 'decoction_edit', 'member_view'],
+                        'decoction_view', 'decoction_edit', 'member_view', 'therapy_view'],
         'assistant' => ['patient_edit', 'queue_manage', 'export_data', 'followup_view', 'followup_edit',
-                        'decoction_view', 'member_view'],
+                        'decoction_view', 'member_view', 'therapy_view', 'therapy_edit'],
     ];
 }
 function perm_labels(): array {
@@ -26,7 +27,8 @@ function perm_labels(): array {
         'report_view' => '业绩报表查看', 'user_manage' => '账号管理', 'export_data' => '数据导出',
         'followup_view' => '客户分析与随访查看', 'followup_edit' => '随访任务生成与触达记录',
         'decoction_view' => '代煎单查看', 'decoction_edit' => '代煎开单/流转/发货',
-        'member_view' => '会员储值/积分查看', 'member_edit' => '会员开卡/充值/消费/卡项'];
+        'member_view' => '会员储值/积分查看', 'member_edit' => '会员开卡/充值/消费/卡项',
+        'therapy_view' => '理疗预约/执行单查看', 'therapy_edit' => '理疗预约排期与执行划扣'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {

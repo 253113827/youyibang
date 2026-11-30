@@ -10,6 +10,7 @@ require __DIR__ . '/lib/followup.php';
 require __DIR__ . '/lib/decoction.php';
 require __DIR__ . '/lib/pay.php';
 require __DIR__ . '/lib/member.php';
+require __DIR__ . '/lib/therapy.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -4943,6 +4944,158 @@ case 'member_pkg_use': {
     audit_write('member_pkg_use', 'member', (string)$o['patient_id'], [
         'patient_id' => (int)$o['patient_id'],
         'summary' => '卡项核销：' . (string)$o['name'] . ' 第 ' . (int)$o['times_used'] . '/' . (int)$o['times_total'] . ' 次',
+    ]);
+    ok(['order' => $o]);
+}
+
+/* ============ 理疗预约与执行单 ============
+ * 预约是「占人占床」的资源排期，执行单是「次数」的账：两者口径不同，动作也分开。
+ * 判定逻辑全在 lib/therapy.php（时长计算、排期冲突、次数锁行、撤销复算），这里只做参数校验与审计。 */
+case 'therapy_dict': {
+    require_perm('therapy_view');
+    ok(['rows' => therapy_dict($pdo), 'statuses' => therapy_status_map()]);
+}
+case 'therapy_stats': {
+    require_perm('therapy_view');
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    ok(['date' => $date, 'stats' => therapy_stats($pdo, $date)]);
+}
+case 'therapy_appt_list': {
+    require_perm('therapy_view');
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $rows = therapy_appts_of_day($pdo, $date);
+    foreach ($rows as &$r) {
+        $r['status_cn'] = therapy_status_map()[$r['status']] ?? $r['status'];
+        $r['next'] = therapy_appt_flow()[$r['status']] ?? [];
+    }
+    ok(['date' => $date, 'rows' => $rows]);
+}
+case 'therapy_appt_save': {
+    require_perm('therapy_edit');
+    $u = current_user();
+    $id = (int)($_POST['id'] ?? 0);
+    try {
+        if ($id > 0) {
+            /* 改期：先看新时段是否与别人冲突，再更新（排除自己这张单） */
+            $old = therapy_appt_get($pdo, $id);
+            if (in_array((string)$old['status'], therapy_appt_terminal(), true)) fail('已完成/未到店/已取消的预约不能改期');
+            $procId = (int)($_POST['procedure_id'] ?? $old['procedure_id']);
+            $st = $pdo->prepare('SELECT * FROM procedure_dict WHERE id=? LIMIT 1');
+            $st->execute([$procId]);
+            $p = $st->fetch();
+            if (!$p) fail('理疗项目不存在');
+            $date = trim((string)($_POST['appt_date'] ?? $old['appt_date']));
+            $time = trim((string)($_POST['appt_time'] ?? $old['appt_time']));
+            $dur = max(5, (int)($p['duration_min'] ?? 30));
+            $end = therapy_end_time($time, $dur);
+            $th = trim((string)($_POST['therapist'] ?? $old['therapist']));
+            $cf = therapy_conflict($pdo, $date, $th, $time, $end, $id);
+            if ($cf) fail('排期冲突：' . $th . ' 在 ' . substr($cf['appt_time'], 0, 5) . '~' . substr($cf['end_time'], 0, 5) . ' 已有「' . $cf['procedure_name'] . '」');
+            $pdo->prepare('UPDATE therapy_appointments SET procedure_id=?, procedure_name=?, duration_min=?, appt_date=?, appt_time=?, end_time=?, therapist=?, note=? WHERE id=?')
+                ->execute([(int)$p['id'], (string)$p['name'], $dur, $date, $time, $end, $th,
+                    mb_substr(trim((string)($_POST['note'] ?? $old['note'])), 0, 255), $id]);
+            $a = therapy_appt_get($pdo, $id);
+            audit_write('therapy_appt_update', 'therapy_appt', (string)$id, [
+                'patient_id' => (int)$a['patient_id'],
+                'summary' => '理疗预约改期：' . $a['procedure_name'] . ' ' . substr($a['appt_time'], 0, 5) . '~' . substr($a['end_time'], 0, 5),
+                'before' => ['date' => $old['appt_date'], 'time' => $old['appt_time'], 'therapist' => $old['therapist']],
+                'after' => ['date' => $a['appt_date'], 'time' => $a['appt_time'], 'therapist' => $a['therapist']],
+            ]);
+        } else {
+            $a = therapy_appt_save($pdo, $_POST, (int)$u['uid']);
+            audit_write('therapy_appt_create', 'therapy_appt', (string)$a['id'], [
+                'patient_id' => (int)$a['patient_id'],
+                'summary' => '理疗预约：' . $a['procedure_name'] . ' ' . $a['appt_date'] . ' ' . substr($a['appt_time'], 0, 5) . '~' . substr($a['end_time'], 0, 5),
+            ]);
+        }
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok(['appt' => $a, 'statuses' => therapy_status_map()]);
+}
+case 'therapy_appt_set_status': {
+    require_perm('therapy_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    $to = trim((string)($_POST['status'] ?? ''));
+    try { $a = therapy_appt_set_status($pdo, $id, $to, (int)current_user()['uid']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('therapy_appt_status', 'therapy_appt', (string)$id, [
+        'patient_id' => (int)$a['patient_id'],
+        'summary' => '理疗预约状态改为' . (therapy_status_map()[$to] ?? $to),
+    ]);
+    ok(['appt' => $a]);
+}
+case 'therapy_order_list': {
+    require_perm('therapy_view');
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    ok(['date' => $date, 'rows' => therapy_orders_of_day($pdo, $date)]);
+}
+case 'therapy_patient_orders': {
+    require_perm('therapy_view');
+    $pid = (int)($_GET['patient_id'] ?? 0);
+    if ($pid <= 0) fail('缺患者');
+    ok(['patient_id' => $pid, 'rows' => therapy_orders_of_patient($pdo, $pid)]);
+}
+case 'therapy_order_get': {
+    require_perm('therapy_view');
+    $id = (int)($_GET['order_id'] ?? 0);
+    try { $o = therapy_order_get($pdo, $id); } catch (InvalidArgumentException $e) { fail($e->getMessage(), 404); }
+    $logs = therapy_order_logs($pdo, $id);
+    /* 有效执行次数必须与订单 used_times 对得上，对不上就是账错了——这里直接暴露出来 */
+    $valid = therapy_valid_exec_count($pdo, $id);
+    $o['valid_exec'] = $valid;
+    $o['ledger_ok'] = ($valid === (int)$o['used_times']);
+    ok(['order' => $o, 'logs' => $logs]);
+}
+case 'therapy_order_create': {
+    require_perm('therapy_edit');
+    $u = current_user();
+    try {
+        $o = therapy_order_create($pdo, (int)($_POST['patient_id'] ?? 0), (int)($_POST['procedure_id'] ?? 0),
+            (int)($_POST['times'] ?? 1), trim((string)($_POST['valid_until'] ?? '')),
+            (float)($_POST['amount'] ?? 0), trim((string)($_POST['note'] ?? '')),
+            (int)$u['uid'], (string)$u['username']);
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('therapy_order_create', 'therapy_order', (string)$o['id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '开理疗执行单：' . $o['procedure_name'] . ' ' . (int)$o['total_times'] . ' 次（' . $o['amount'] . ' 元）',
+    ]);
+    ok(['order' => $o]);
+}
+case 'therapy_execute': {
+    require_perm('therapy_edit');
+    $u = current_user();
+    try {
+        $o = therapy_execute($pdo, (int)($_POST['order_id'] ?? 0), (int)($_POST['appt_id'] ?? 0),
+            trim((string)($_POST['therapist'] ?? '')), trim((string)($_POST['note'] ?? '')),
+            (int)$u['uid'], (string)$u['username']);
+    } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('therapy_execute', 'therapy_order', (string)$o['id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '理疗划扣：' . $o['procedure_name'] . ' 第 ' . (int)$o['seq'] . ' 次（已用 ' . (int)$o['used_times'] . '/' . (int)$o['total_times'] . '）',
+    ]);
+    ok(['order' => $o]);
+}
+case 'therapy_revoke': {
+    require_perm('therapy_edit');
+    $u = current_user();
+    try { $o = therapy_revoke($pdo, (int)($_POST['order_id'] ?? 0), trim((string)($_POST['note'] ?? '')), (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('therapy_revoke', 'therapy_order', (string)$o['id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '撤销理疗划扣：第 ' . (int)$o['revoked_seq'] . ' 次（已用回到 ' . (int)$o['used_times'] . '/' . (int)$o['total_times'] . '）',
+    ]);
+    ok(['order' => $o]);
+}
+case 'therapy_void': {
+    require_perm('therapy_edit');
+    $u = current_user();
+    try { $o = therapy_order_void($pdo, (int)($_POST['order_id'] ?? 0), trim((string)($_POST['note'] ?? '')), (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('therapy_void', 'therapy_order', (string)$o['id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '作废理疗执行单：' . $o['procedure_name'],
     ]);
     ok(['order' => $o]);
 }

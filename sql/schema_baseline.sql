@@ -494,6 +494,9 @@ CREATE TABLE IF NOT EXISTS `procedure_dict` (
   `name` varchar(100) NOT NULL,
   `type` enum('exam','treat','material') NOT NULL DEFAULT 'exam',
   `price` decimal(8,2) NOT NULL DEFAULT '0.00',
+  `duration_min` int(11) NOT NULL DEFAULT 30 COMMENT '单次占用时长（分钟），理疗排期用',
+  `course_times` int(11) NOT NULL DEFAULT 1 COMMENT '默认疗程次数',
+  `therapy` tinyint(1) NOT NULL DEFAULT 0 COMMENT '是否可开理疗执行单',
   PRIMARY KEY (`id`),
   KEY `name` (`name`)
 ) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4;
@@ -752,6 +755,69 @@ CREATE TABLE IF NOT EXISTS `member_logs` (
   KEY `idx_patient` (`patient_id`),
   KEY `idx_kind_time` (`kind`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- therapy_appointments ----------
+CREATE TABLE IF NOT EXISTS `therapy_appointments` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `procedure_id` int(11) NOT NULL DEFAULT 0,
+  `procedure_name` varchar(100) NOT NULL COMMENT '项目名快照（项目改名不影响历史预约）',
+  `duration_min` int(11) NOT NULL DEFAULT 30,
+  `appt_date` date NOT NULL,
+  `appt_time` time NOT NULL,
+  `end_time` time NOT NULL COMMENT '按项目时长自动算出的结束时间，用于排期冲突检测',
+  `therapist` varchar(50) NOT NULL DEFAULT '' COMMENT '执行人（护士/理疗师姓名，不强制绑定账号）',
+  `status` enum('booked','arrived','in_progress','done','no_show','cancelled') NOT NULL DEFAULT 'booked',
+  `order_id` int(11) NOT NULL DEFAULT 0 COMMENT '关联执行单（划扣时回填）',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `created_by` int(11) NOT NULL DEFAULT 0,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_patient` (`patient_id`),
+  KEY `idx_date` (`appt_date`,`status`),
+  KEY `idx_therapist` (`appt_date`,`therapist`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='理疗预约（按项目时长排期，与门诊叫号分开）';
+
+-- ---------- therapy_orders ----------
+CREATE TABLE IF NOT EXISTS `therapy_orders` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL,
+  `procedure_id` int(11) NOT NULL DEFAULT 0,
+  `procedure_name` varchar(100) NOT NULL,
+  `total_times` int(11) NOT NULL DEFAULT 1,
+  `used_times` int(11) NOT NULL DEFAULT 0,
+  `valid_until` date DEFAULT NULL,
+  `amount` decimal(10,2) NOT NULL DEFAULT '0.00' COMMENT '开单金额（疗程收费快照）',
+  `status` enum('active','used','expired','void') NOT NULL DEFAULT 'active',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `created_by` int(11) NOT NULL DEFAULT 0,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_patient` (`patient_id`,`status`),
+  KEY `idx_proc` (`procedure_id`),
+  KEY `idx_valid` (`valid_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='理疗执行单（疗程卡：总次数/已用次数）';
+
+-- ---------- therapy_logs ----------
+CREATE TABLE IF NOT EXISTS `therapy_logs` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL DEFAULT 0,
+  `appt_id` int(11) NOT NULL DEFAULT 0,
+  `action` enum('create','execute','revoke','void','expire') NOT NULL,
+  `seq` int(11) NOT NULL DEFAULT 0 COMMENT '第几次执行（撤销后序号不复用，留空号）',
+  `used_after` int(11) NOT NULL DEFAULT 0 COMMENT '本次动作后的已用次数，可逐笔复算',
+  `therapist` varchar(50) NOT NULL DEFAULT '',
+  `note` varchar(255) NOT NULL DEFAULT '',
+  `uid` int(11) NOT NULL DEFAULT 0,
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`,`id`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='理疗执行留痕（划扣/撤销/作废，逐笔可复算）';
 
 -- ---------- member_packages ----------
 CREATE TABLE IF NOT EXISTS `member_packages` (
