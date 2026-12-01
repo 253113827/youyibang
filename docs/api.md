@@ -216,7 +216,7 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 | act | 方法 | 入参 | 返回 |
 | --- | --- | --- | --- |
 | `tpl_list` | GET | `category` `kw` | `{"rows":[{id,name,category,chief_complaint,diagnosis,rx_cnt,aux_cnt,trt_cnt,use_cnt,updated_at}],"categories":[{category,c}]}`；按使用次数降序 |
-| `tpl_get` | GET | `id` | `{"template":{...全文，rx_items/aux/treatments/inspection 已解析}}`；取用时 `use_cnt+1` |
+| `tpl_get` | GET | `id` | `{"template":{...全文，rx_items/aux/treatments/inspection 已解析},"repriced":N,"unpriced":["药名"]}`；取用时 `use_cnt+1`。**模板存的是方子不是价快照**：西药/输液条目按 `drug_id`（没有则按药名）回查 `drug_dict` 重取价与规格；字典里标价 0 或查不到字典的进 `unpriced` 由页面提示，不静默按 0 收；中药/外治不覆盖（中药按克计价走 `herb_price_batch`，外治是手法项目） |
 | `tpl_save` | POST | `id`(0=新增) `name`(必填) `category` + 病历字段 + `rx_items/aux/treatments/inspection` + `visit_id`(回落来源) | `{"id","created"\|"updated"}` |
 | `tpl_del` | POST | `id` | `{"id","deleted":true}`；仅本人模板，不存在返回 404 |
 | `rx_last` | GET | `patient_id` `exclude_visit_id` | `{"visit_id","registered_at","groups":{type:{items,doses}}}`；取该患者最近一次（排除本次）有处方的就诊 |

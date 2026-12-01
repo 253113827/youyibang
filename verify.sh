@@ -261,8 +261,16 @@ if grep -qF "SELECT COUNT(*) FROM appointments WHERE visit_id=?" api.php && grep
 if [ -f lib/appt.php ] && [ "$(grep -rn 'function appt_check' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ] && [ "$(grep -rn 'function appt_fix' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ]; then ok "预约联动自检/修复唯一实现（lib/appt.php）"; else bad "预约联动自检/修复存在第二份实现或缺实现"; fi
 if grep -q "WHERE a.status IN ('pending','called','in_visit') AND v.status = 'done'" lib/appt.php; then ok "修复只动已完成的就诊（不把没点完成的强行标完成）"; else bad "修复口径不明（可能虚高完成率）"; fi
 
+echo "== 15. 模板取价（套用模板不得按 0 元开方）=="
+# 历史缺陷：模板条目存的是价格快照，旧模板迁过来的 price 全是 0、drug_id 为空，套用后按 0 元开方，
+# 收费少收且不报错。模板该存「方子」不该存价，取用时要按药品字典回查。
+if grep -qF '$findByName = $pdo->prepare' api.php && grep -qF "'repriced' => \$priced" api.php; then ok "tpl_get 按药品字典回查取价（模板不存价快照）"; else bad "tpl_get 未按字典回查取价（旧模板会按 0 元开方）"; fi
+if grep -qF '$unpriced[] = ' api.php; then ok "查不到字典的条目进 unpriced（不静默按 0 收）"; else bad "查不到字典时静默按 0（收费不报错）"; fi
+if grep -qF 'j.unpriced' reception.php; then ok "接诊页提示未定价的药（医生看得见）"; else bad "接诊页未提示未定价的药"; fi
+if grep -qF "if (\$ty === 'chinese' || \$ty === 'external') continue;" api.php; then ok "中药/外治不走字典取价（口径各自独立）"; else bad "中药/外治被字典取价覆盖（口径混了）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 15. 线上冒烟 =="
+    echo "== 16. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -346,6 +354,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         ap=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=appt_check")
         if echo "$ap" | grep -q '"ok":true'; then ok "预约联动自检（无「就诊已完成但预约未完成」）"; else bad "预约联动有漏：$ap"; fi
+        # 模板取价：取模板必须带 repriced/unpriced 两个字段（没有字段说明还在按存的价快照走）
+        tg=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=tpl_get&id=3")
+        if echo "$tg" | grep -q '"repriced"' && echo "$tg" | grep -q '"unpriced"'; then ok "模板取价接口在位（repriced/unpriced）"; else bad "模板取价接口缺字段：$tg"; fi
     fi
 fi
 

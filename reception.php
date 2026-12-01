@@ -1791,7 +1791,11 @@ async function applyTpl(id) {
   window._rxDoses = { chinese: doses };
   renderAux(); renderTrt(); renderRx();
   $('mTpl').classList.remove('show');
-  flash('已应用模板「' + t.name + '」，核对后点保存');
+  /* 模板条目按药品字典重新取价（后端做的），查不到字典的会进 unpriced——不提示的话医生
+     看到合计 0 也不知道为什么，最后按 0 元收钱。这里明确点名哪几味没定价。 */
+  const un = j.unpriced || [];
+  if (un.length) flash('已应用模板「' + t.name + '」，但 ' + un.length + ' 味药未入药品字典、价格按 0 计：' + un.join('、') + '（请核对或先补档）', 1);
+  else flash('已应用模板「' + t.name + '」，核对后点保存');
 }
 async function delTpl(id, name) {
   if (!confirm('删除模板「' + name + '」？')) return;

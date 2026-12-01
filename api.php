@@ -4696,7 +4696,34 @@ case 'tpl_get': {
     $t['aux'] = json_decode((string)$t['aux'], true) ?: [];
     $t['treatments'] = json_decode((string)$t['treatments'], true) ?: [];
     $t['inspection'] = json_decode((string)$t['inspection'], true) ?: [];
-    ok(['template' => $t]);
+    /* 模板存的是「方子」，不是价格快照——套用时按药品字典重新取价。
+     * 旧模板迁过来的条目 price 全是 0、drug_id 为空（迁移那会儿字典里没有这几味），照原样套用
+     * 就是按 0 元开方：收费少收、还不报错。这里按 drug_id / 名称回查字典补价与规格，查不到的
+     * 进 unpriced 让页面提示，而不是静悄悄按 0 收。中药/外治不在此列：中药按克计价走
+     * herb_price_batch（饮片价与字典口径不同），外治是手法项目不挂字典。 */
+    $priced = 0; $unpriced = [];
+    $findById = $pdo->prepare('SELECT id, spec, price FROM drug_dict WHERE id=?');
+    $findByName = $pdo->prepare('SELECT id, spec, price FROM drug_dict WHERE name=? ORDER BY id LIMIT 1');
+    foreach ($t['rx_items'] as &$it) {
+        $ty = (string)($it['type'] ?? 'western');
+        if ($ty === 'chinese' || $ty === 'external') continue;
+        $d = null;
+        if (!empty($it['drug_id'])) { $findById->execute([(int)$it['drug_id']]); $d = $findById->fetch() ?: null; }
+        if (!$d && (string)($it['name'] ?? '') !== '') { $findByName->execute([(string)$it['name']]); $d = $findByName->fetch() ?: null; }
+        if ($d) {
+            $it['drug_id'] = (int)$d['id'];
+            if ((string)$d['spec'] !== '') $it['spec'] = (string)$d['spec'];
+            $it['price'] = (float)$d['price'];
+            /* 字典里标价 0 = 未定价（补档时还不知道价），也算进 unpriced：否则「在字典里」就等于
+             * 「已定价」，0 元会被当成正常价格悄悄收下去。 */
+            if ((float)$d['price'] > 0) $priced++;
+            else $unpriced[] = (string)($it['name'] ?? '');
+        } else {
+            $unpriced[] = (string)($it['name'] ?? '');
+        }
+    }
+    unset($it);
+    ok(['template' => $t, 'repriced' => $priced, 'unpriced' => array_values(array_unique($unpriced))]);
 }
 
 /* 存模板：优先用前端传来的当前表单值（含未保存的编辑），缺项回落到该就诊已存病历 */
