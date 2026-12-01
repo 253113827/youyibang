@@ -970,3 +970,53 @@ cnt= {'total': 55, 'low': 3, 'out': 5, 'near': 0, 'expired': 0, 'unpriced': 2}
 - 判定只看 `price <= 0`，不区分「故意免费」与「还没定价」。真要区分得加一个「免收」标记，当前没有——两味药价 0 是明确待定价，其它 53 味都有价，暂时不值得为此加字段。
 - 定价动作仍在药品字典的编辑弹窗里，一药一次；没有批量定价。55 味的规模下逐条点不算负担，上百味就该做批处理了。
 - 清单只覆盖 `drug_dict`（西药/中成药/输液）。中药饮片价走 `herb_price_batch`（不同供应商不同价），外治是手法项目，都不在这个口径里。
+
+## 三十一、SSH 收敛到只认密钥（2026-12-01 晚）
+
+### 缺口在哪
+
+`PermitRootLogin yes` + `PasswordAuthentication yes`。等于把 root 账号交给公网字典攻击：每天几千次尝试，只要密码在字典里就进来了。应用层有五道口令校验、失败锁定、登录审计——但那些是**网页登录**的防线，SSH 完全在它们之外，一次都不记。
+
+等保自评里这项一直写"部分满足，SSH 端口未改、未限制来源 IP"。端口不改有理由（改了要同步所有脚本与面板配置，收益小），来源 IP 不设白名单也有理由（运营者家宽是动态地址，白名单会经常把自己挡在外面）。但"密码认证开着"没有理由——三把密钥都在位，日常运维全走密钥。
+
+### 改法
+
+`/etc/ssh/sshd_config.d/10-youyibang.conf`：
+
+```
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+MaxAuthTries 3
+LoginGraceTime 20
+```
+
+### 踩到的坑：drop-in 的加载顺序
+
+第一版写成 `99-youyibang.conf`，`sshd -t` 通过、`sshd -T` 却照样报 `passwordauthentication yes`。原因不在语法，在**取值顺序**：sshd 对同一选项取「首个出现的值」，drop-in 按文件名排序加载，而 `/etc/ssh/sshd_config.d/50-cloud-init.conf` 里写着 `PasswordAuthentication yes`——`99-` 排在它后面，输给它了。
+
+改名成 `10-` 之后才生效（`50-cloud-init.conf` 不动，它是 cloud-init 管的，改它会被覆盖）。这个坑很隐蔽：`sshd -t` 只验语法不验取值，看着"配置没问题"其实一条没生效。
+
+**由此得到一条检查口径**：不能只看 `sshd -T` 的期望值，还要**真去连一次**。所以 `verify.sh` 这一组既有"设置值对不对"，也有"密码登录实测被拒 / 密钥登录实测可用"——后者才是真凭据。
+
+### 验收（线上实测）
+
+```
+PASS  密码认证已关（只认密钥）
+PASS  root 只认密钥（禁密码登录）
+PASS  MaxAuthTries=3（≤3）
+PASS  密钥登录实测可用（收敛没把人关在外面）
+PASS  密码登录实测被拒
+```
+
+密钥登录实测：`ssh -i /root/.ssh/id_ed25519_new root@127.0.0.1` 通；密码登录实测：`ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password` 得 `Permission denied (publickey,...)`。面板的 SSH 终端走本地 pty，不经 sshd 认证，不受影响（面板页面仍 200）。
+
+改前备份 `/etc/ssh/sshd_config.bak_20261201`，改后 `sshd -t` 通过才 reload。
+
+### 已知边界
+
+- **端口仍是 22**。改端口要同步面板配置、备份脚本、本机 `~/.ssh/config`，收益是少掉一部分扫描噪音；当前靠密钥兜底，噪音不构成风险，所以没改。
+- **来源 IP 不设白名单**。动态家宽下白名单会频繁失效，"只认密钥"已经足够；真要限来源，得先有固定出口（专线/跳板机）。
+- 没有 fail2ban：本机没装，也不想为一个"只认密钥"的 sshd 再引一个守护进程。失败尝试靠 sshd 自身 `MaxAuthTries 3` 限制，但**不记进应用审计**——SSH 层的失败在 `/var/log/secure`，跟网页登录审计是两套账。
+- 密钥一人一把、离岗收回这条是制度动作（已写进 `docs/security-policy.md` 4.2 第 4 条），系统侧只管 authorized_keys 里那几行。

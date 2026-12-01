@@ -568,3 +568,15 @@
 补法：`stock_list` 每条行加 `unpriced`（`price<=0` 判定）、`cnt.unpriced` 计数、`unpriced=1` 筛选；药品字典页加「只看未定价」勾选、行内蓝底标签、预警卡一行计数。**不塞进 `alerts`**——预警口径是库存/效期，把"未定价但库存充足"混进去会让「只看预警」失真。
 
 实测：`unpriced=1` 返回 2 条（叶酸片、多糖铁复合物胶囊，正是补档时价填 0 的那两味），`cnt.unpriced=2`，`alert=1` 仍按库存/效期出 5 条；页面 200、筛选与标签都在。`verify.sh` 第 15 组扩到七项。
+
+## SSH 收敛到只认密钥（2026-12-01，等保「最小化服务与端口」那条）
+
+原先 `PermitRootLogin yes` + `PasswordAuthentication yes`，等于把 root 交给公网字典攻击。应用层那套（五道口令校验、失败锁定、登录审计）只管网页登录，SSH 一次都不记。
+
+改成 drop-in `10-youyibang.conf`：`PermitRootLogin prohibit-password`、`PasswordAuthentication no`、`MaxAuthTries 3`、`LoginGraceTime 20`。
+
+踩了个顺序坑：第一版写 `99-` 前缀，`sshd -t` 通过、`sshd -T` 仍报 `passwordauthentication yes`——sshd 取「首个出现的值」，drop-in 按文件名排序加载，`50-cloud-init.conf` 里的 `PasswordAuthentication yes` 排在前面先命中。改名 `10-` 才生效。`sshd -t` 只验语法不验取值，看着"配置没问题"其实一条没生效。
+
+因此检查口径是"设置值 + 真实连接"两条都验：`verify.sh` 第 21 组既有 `sshd -T` 的期望值，也有「密码登录实测被拒」「密钥登录实测可用」。实测全 PASS，面板 SSH 终端走本地 pty 不受影响。
+
+边界：端口仍 22（改端口要同步面板/脚本/本机 config，收益小）；来源 IP 不设白名单（家宽动态，白名单会把自己挡在外面）；没装 fail2ban，SSH 层失败在 `/var/log/secure`，与网页登录审计是两套账。

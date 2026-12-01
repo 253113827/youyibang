@@ -459,6 +459,24 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 明文入口必须跳 HTTPS（子域也一样，否则患者端第一次访问是明文的）
     mh=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --resolve "m.youyibang.com:80:127.0.0.1" "http://m.youyibang.com/")
     case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（$mh）";; esac
+
+    echo "== 21. SSH 收敛 =="
+    # 历史缺陷：PermitRootLogin yes + PasswordAuthentication yes，等于把 root 交给公网字典攻击。
+    # 收敛到「只认密钥」之后，暴力破解试密码全部落空（攻击者绝大多数只试密码）。
+    # 这里连「设置对不对」和「实际效果」都验：只看 sshd -T 会被 drop-in 加载顺序骗到——
+    # 第一版把文件写成 99- 前缀，结果 50-cloud-init.conf 里的 PasswordAuthentication yes 先命中，
+    # sshd -T 照样报 yes。所以还要真去连一次密码登录，看它是不是被拒。
+    if command -v sshd >/dev/null 2>&1; then
+        T=$(sshd -T 2>/dev/null)
+        if echo "$T" | grep -q '^passwordauthentication no$'; then ok "密码认证已关（只认密钥）"; else bad "密码认证仍开着：$(echo "$T" | grep '^passwordauthentication')"; fi
+        if echo "$T" | grep -qE '^permitrootlogin (without-password|prohibit-password)$'; then ok "root 只认密钥（禁密码登录）"; else bad "root 仍可密码登录：$(echo "$T" | grep '^permitrootlogin')"; fi
+        ma=$(echo "$T" | grep '^maxauthtries ' | awk '{print $2}')
+        if [ -n "$ma" ] && [ "$ma" -le 3 ]; then ok "MaxAuthTries=$ma（≤3）"; else bad "MaxAuthTries 过大（$ma）"; fi
+        if [ -f /root/.ssh/id_ed25519_new ]; then
+            if ssh -i /root/.ssh/id_ed25519_new -o BatchMode=yes -o StrictHostKeyChecking=no root@127.0.0.1 true 2>/dev/null; then ok "密钥登录实测可用（收敛没把人关在外面）"; else bad "密钥登录失败（有锁死风险）"; fi
+        fi
+        if ssh -o BatchMode=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password              -o StrictHostKeyChecking=no root@127.0.0.1 true 2>/dev/null; then bad "密码登录仍被接受（设置未真生效）"; else ok "密码登录实测被拒"; fi
+    else bad "无 sshd 可查（跳过 SSH 收敛检查）"; fi
 fi
 
 echo
