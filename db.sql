@@ -497,6 +497,7 @@ CREATE TABLE IF NOT EXISTS `opd_records` (
   `tcm_checklist` json DEFAULT NULL COMMENT '中医四诊勾选（问诊/舌象/面色/脉象）',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `dental_chart` json DEFAULT NULL,
+  `dx_chronic` tinyint(1) NOT NULL DEFAULT '0' COMMENT '派生：诊断是否命中慢病关键词（明文算出，供人群筛选用；密文没法 REGEXP）',
   PRIMARY KEY (`visit_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -1548,3 +1549,13 @@ CREATE TABLE IF NOT EXISTS `pw_history` (
   PRIMARY KEY (`id`),
   KEY `idx_uid_time` (`uid`,`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='历史口令（只存 hash，用于"不得重复使用"校验）';
+
+-- ========== v4: 病历自由文本库内加密（2026-12-02） ==========
+-- 派生列：明文诊断算出"是否命中慢病关键词"，供 lib/followup.php 的慢病失访人群筛选。
+-- 诊断列本身加密之后 SQL 不能再 REGEXP，所以把判断结果落成列。口径见 lib/clinical.php。
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'opd_records' AND COLUMN_NAME = 'dx_chronic');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE opd_records ADD COLUMN dx_chronic tinyint(1) NOT NULL DEFAULT 0 COMMENT ''派生：诊断是否命中慢病关键词（明文算出，供人群筛选用；密文没法 REGEXP）'' AFTER dental_chart',
+  'SELECT 1');
+PREPARE _st FROM @ddl; EXECUTE _st; DEALLOCATE PREPARE _st;

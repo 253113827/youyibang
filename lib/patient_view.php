@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/clinical.php'; /* 病历自由文本列密文：患者端读到的是明文 */
 /* 有医帮 - 患者自助视图（患者端共用）
  * 为什么抽出来：患者自助查询（网页版 patient_query.php）与微信端（wx.php）要展示的是同一件事——
  * 「我的就诊记录 + 处方 + 影像 + 诊所消息」，各写一份必然漂移（字段口径、AI 摘要截断长度、
@@ -22,7 +23,7 @@ function patient_visits_brief(PDO $pdo, array $pids, int $days = 7, int $aiLen =
         WHERE v.patient_id IN ($in) AND v.registered_at >= DATE_SUB(NOW(), INTERVAL " . max(1, $days) . " DAY)
         ORDER BY v.registered_at DESC LIMIT " . max(1, $limit));
     $st->execute($pids);
-    $visits = $st->fetchAll();
+    $visits = clinical_dec_rows($st->fetchAll()); /* 诊断/主诉/现病史/查体/医嘱密文入库 */
     $out = [];
     foreach ($visits as $v) {
         $rst = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');

@@ -2436,3 +2436,16 @@ php scripts/repair_fee.php --apply    # 写库
 - `act=verify_emr`：先解密再算哈希（链口径仍是明文），新增 `undecryptable` 计数；解不开的行只核链接、跳过内容哈希，`reason` 会写成"链完整，但有 N 条版本解不开（密钥问题，不是篡改）"
 
 写入侧：`act=record_save`（走 `emr_save_draft`）与 `act=record`（AI 生成）都落密文；`content_hash` 仍按明文计算，所以加密不改变链口径。密钥文件 `/www/backup/yyb_keys/data.key`（站点根之外、0640 + 属组 www）。存量迁移 `scripts/crypt_backfill.php`（默认 dry-run，`--apply` 才写，幂等）。
+
+## 门诊病历自由文本存储加密（2026-12-02）
+
+`opd_records` 的主诉、现病史、过敏史、体格检查、诊断、医嘱六列在库里同样是密文（同一套 AES-256-GCM、同一把密钥）。接口口径仍然不变——**对外一律返回明文**：
+
+- `act=get_opd`、`act=patient_visit_detail`、`act=patient_visits`、`act=patient_profile`、`act=print_opd`、`act=print_dispense`、`act=export_ofd`、`act=queue`、`act=patient_hist`：读点逐处解密，调用方拿到的是原文
+- 解不开时给占位 `［密文无法解密］`（不给空串，空串会被当成"医生没写"）
+- `act=analytics_overview` 与 `act=patient_profile` 的 `diagnosis` 病种统计：**聚合在服务端 PHP 里做**（密文没法 `GROUP BY`），返回结构不变（`d`/`c`/`f`），口径与原 SQL 式子一致（取第一行、取"（"之前、trim）；解不开的行跳过，不参与分组
+- `act=followup_layers` 的「慢病失访」人群：改筛派生列 `dx_chronic`（写入时按明文诊断算的 0/1），不再对诊断做 `REGEXP`——密文里搜关键词永远搜不到，人群会静默变空
+
+写入侧：`act=save_opd`、HIS 导入、CSV 导入都走 `clinical_enc_fields()`，同时写派生列 `dx_chronic`；**派生列必须与诊断同一次写入**，改诊断而派生列不跟，人群口径会悄悄偏。导入查重指纹按明文计算（拿密文算会对不上，同一行会被重复入库）。存量迁移 `scripts/clinical_backfill.php`（`--dry-run` 预演，幂等，只迁明文）。
+
+边界：JSON 列（望诊/检查/治疗/四诊勾选/牙位图）仍是明文——它们要被 `json_decode` 消费；处方明细与患者标识（姓名/手机号/身份证）也仍明文。

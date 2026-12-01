@@ -7,6 +7,7 @@
 require_once __DIR__ . '/xlsx.php';
 require_once __DIR__ . '/archive.php'; /* 建档号生成单点（与实时建档/His导入同一规则） */
 require_once __DIR__ . '/labels.php'; /* 姓名快照依赖 labels_doctor_now；本库也可能被脚本单独引入 */
+require_once __DIR__ . '/clinical.php'; /* 诊断密文入库：查重指纹必须按明文算，写入才加密 */
 
 /* ---------------- 字段别名表 ---------------- */
 function import_alias_map(): array
@@ -89,9 +90,14 @@ function import_existing_counts(PDO $pdo): array
             LEFT JOIN opd_records r ON r.visit_id = v.id";
     $full = []; $loose = [];
     foreach ($pdo->query($sql) as $row) {
-        $fp = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $row['dg'], true);
+        /* 诊断已密文入库，指纹必须按明文算——拿密文算出来的指纹跟新文件的明文指纹对不上，
+         * 查重会静默失效（同一行被当成新行重复入库）。解不开的行退回空串，宁可查不出，
+         * 不可把密文当诊断去比对。 */
+        $dg = crypt_dec((string)$row['dg']);
+        if ($dg === null) $dg = '';
+        $fp = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $dg, true);
         $full[$fp] = ($full[$fp] ?? 0) + 1;
-        $fl = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $row['dg'], false);
+        $fl = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $dg, false);
         $loose[$fl] = ($loose[$fl] ?? 0) + 1;
     }
     return ['full' => $full, 'loose' => $loose];
@@ -157,7 +163,7 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
      * （原始纸质件上的名字不在文件里），所以这份快照是"导入时的名字"，不是"当年接诊时的名字"——
      * 口径如实，不假装它是原始凭证。 */
     $stV = $pdo->prepare("INSERT INTO visits (patient_id, doctor_id, status, reg_fee, herb_fee, treat_fee, drug_fee, total_fee, visit_type, clinic_name, clinic_id, source, registered_at, finished_at, extra_json, doctor_name_snap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    $stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis) VALUES (?,?)");
+    $stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis, dx_chronic) VALUES (?,?,?)");
 
     $stBatch = $pdo->prepare("INSERT INTO import_batches (filename, file_sha, file_size, sheet, headers_json, mapping_json, status, created_at) VALUES (?,?,?,?,?,?,?,NOW())");
     $stBatch->execute([
@@ -295,7 +301,11 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
                 labels_doctor_now($pdo, (int)$doctorId),
             ]);
             $vid = (int)$pdo->lastInsertId();
-            if ($diag !== '') $stR->execute([$vid, $diag]);
+            if ($diag !== '') {
+                /* 诊断密文入库，并按明文算派生慢病标记（与接诊保存同一套口径，见 lib/clinical.php） */
+                $cd = clinical_enc_fields(['diagnosis' => $diag]);
+                $stR->execute([$vid, $cd['diagnosis'], $cd['dx_chronic']]);
+            }
 
             $res['rows_new']++;
             $res['fee_new'] += $total;

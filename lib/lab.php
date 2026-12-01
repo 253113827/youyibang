@@ -131,22 +131,25 @@ function lab_summary(PDO $pdo, int $vid = 0, int $pid = 0): array {
 /* 写入病历：追加到 opd_records.notes 的【检验】段（不改病历结构）。
  * 追加而不是覆盖：医生可能已经写了别的备注，不能被检验模块冲掉。 */
 function lab_adopt(PDO $pdo, int $vid): array {
+    require_once __DIR__ . '/crypt.php'; /* 医嘱列密文：读前解密、写前加密 */
     if ($vid <= 0) throw new InvalidArgumentException('缺就诊 id');
     $s = lab_summary($pdo, $vid);
     if ($s['text'] === '') throw new InvalidArgumentException('该就诊还没有检验结果');
     $st = $pdo->prepare('SELECT notes FROM opd_records WHERE visit_id=?');
     $st->execute([$vid]);
     $row = $st->fetch();
-    $notes = $row ? (string)$row['notes'] : '';
+    /* 医嘱列已密文入库：追加前必须先解密，否则【检验】段会被拼到密文后面，
+     * 再整串加密一遍 → 原文与密文混在一列里，越写越乱。 */
+    $notes = $row ? crypt_dec_or((string)$row['notes']) : '';
     $line = '【检验】' . $s['text'];
     /* 已有同段就先删掉旧的，避免反复写入堆成一堆重复段落 */
     $notes = preg_replace('/【检验】[^\n]*(\n|$)/u', '', $notes);
     $notes = trim($notes);
     $notes = $notes === '' ? $line : $notes . "\n" . $line;
     if ($row) {
-        $pdo->prepare('UPDATE opd_records SET notes=? WHERE visit_id=?')->execute([$notes, $vid]);
+        $pdo->prepare('UPDATE opd_records SET notes=? WHERE visit_id=?')->execute([crypt_enc($notes), $vid]);
     } else {
-        $pdo->prepare('INSERT INTO opd_records (visit_id, notes) VALUES (?,?)')->execute([$vid, $notes]);
+        $pdo->prepare('INSERT INTO opd_records (visit_id, notes) VALUES (?,?)')->execute([$vid, crypt_enc($notes)]);
     }
     return ['notes' => $notes, 'summary' => $s];
 }

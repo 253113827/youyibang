@@ -33,6 +33,7 @@ require_once __DIR__ . '/lib/wx.php';
 require_once __DIR__ . '/lib/sec.php';
 require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成但状态没跟上的 */
 require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
+require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -269,7 +270,7 @@ function opd_snapshot(int $vid): array {
     global $pdo;
     $st = $pdo->prepare('SELECT chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, notes, inspection, tcm_checklist, dental_chart FROM opd_records WHERE visit_id=?');
     $st->execute([$vid]);
-    $rec = $st->fetch() ?: [];
+    $rec = clinical_dec_row($st->fetch() ?: []); /* 六列密文入库，读出来先解密 */
     $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
     $st->execute([$vid]);
     $rx = [];
@@ -605,7 +606,7 @@ function patient_history(int $patient_id, int $exclude_vid = 0): array {
         FROM visits v LEFT JOIN opd_records r ON r.visit_id = v.id
         WHERE v.patient_id = ? AND v.id <> ? ORDER BY v.id DESC LIMIT 20');
     $st->execute([$patient_id, $exclude_vid]);
-    return $st->fetchAll();
+    return clinical_dec_rows($st->fetchAll()); /* 诊断列密文入库 */
 }
 
 function queue_timeout_min(): int { return 10; }
@@ -1669,7 +1670,7 @@ case 'export_ofd': {
     $st = $pdo->prepare('SELECT * FROM patients WHERE id=?'); $st->execute([(int)$v['patient_id']]);
     $p = $st->fetch() ?: [];
     $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
-    $rec = $st->fetch() ?: [];
+    $rec = clinical_dec_row($st->fetch() ?: []);
     $st = $pdo->prepare('SELECT type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
     $st->execute([$vid]); $rxs = $st->fetchAll();
 
@@ -2685,7 +2686,7 @@ case 'queue': {
     $hist->execute([$uid, $cid]);
     /* 历史就诊的接诊医生显示真名：前端原先直接拼「医生#uid」，患者/医生看到的是一串编号。
      * 解析走 lib/labels.php 唯一实现（真名→账号名→医生#id），不在这里再写一份。 */
-    $histRows = $hist->fetchAll();
+    $histRows = clinical_dec_rows($hist->fetchAll()); /* 诊断列密文入库 */
     $dn = labels_doctor_map($pdo);
     foreach ($histRows as &$h) {
         $h['doctor_name'] = labels_doctor_row($h, $dn);
@@ -3404,14 +3405,24 @@ case 'save_opd': {
        校验与计算都在事务外完成，事务内只有写入，避免长事务。 */
     $pdo->beginTransaction();
     try {
-    $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection, dental_chart)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    /* 自由文本临床字段密文入库：口径见 lib/clinical.php。dx_chronic 是派生列，必须与诊断
+       同一次写入——改诊断而派生列不跟，lib/followup.php 的慢病失访人群会悄悄筛错人。 */
+    $cl = clinical_enc_fields([
+        'chief_complaint' => trim($_POST['chief_complaint'] ?? ''),
+        'present_illness' => trim($_POST['present_illness'] ?? ''),
+        'allergy_history' => trim($_POST['allergy_history'] ?? ''),
+        'physical_exam' => trim($_POST['physical_exam'] ?? ''),
+        'diagnosis' => trim($_POST['diagnosis'] ?? ''),
+        'notes' => trim($_POST['notes'] ?? ''),
+    ]);
+    $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection, dental_chart, dx_chronic)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON DUPLICATE KEY UPDATE chief_complaint=VALUES(chief_complaint), present_illness=VALUES(present_illness),
         allergy_history=VALUES(allergy_history), physical_exam=VALUES(physical_exam), diagnosis=VALUES(diagnosis),
-        auxiliary_exam=VALUES(auxiliary_exam), treatments=VALUES(treatments), notes=VALUES(notes), tcm_checklist=VALUES(tcm_checklist), inspection=VALUES(inspection), dental_chart=VALUES(dental_chart)')
-        ->execute([$vid, trim($_POST['chief_complaint'] ?? ''), trim($_POST['present_illness'] ?? ''),
-                   trim($_POST['allergy_history'] ?? ''), trim($_POST['physical_exam'] ?? ''),
-                   trim($_POST['diagnosis'] ?? ''), $aux, $trt, trim($_POST['notes'] ?? ''), $tcm, $ins, $dental]);
+        auxiliary_exam=VALUES(auxiliary_exam), treatments=VALUES(treatments), notes=VALUES(notes), tcm_checklist=VALUES(tcm_checklist), inspection=VALUES(inspection), dental_chart=VALUES(dental_chart), dx_chronic=VALUES(dx_chronic)')
+        ->execute([$vid, $cl['chief_complaint'], $cl['present_illness'],
+                   $cl['allergy_history'], $cl['physical_exam'],
+                   $cl['diagnosis'], $aux, $trt, $cl['notes'], $tcm, $ins, $dental, $cl['dx_chronic']]);
     if (!empty($_POST['rx_items'])) {
         $pdo->prepare('DELETE FROM prescriptions WHERE visit_id=?')->execute([$vid]);
         foreach (['western', 'chinese', 'infusion', 'external'] as $i => $t) {
@@ -3462,6 +3473,7 @@ case 'get_opd': {
     if (!$patient) fail('就诊不存在', 404);
     $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
     $rec = $st->fetch() ?: null;
+    if ($rec) $rec = clinical_dec_row($rec); /* 六列密文入库，读出来先解密 */
     $st = $pdo->prepare('SELECT id, type, items, total FROM prescriptions WHERE visit_id=? ORDER BY id'); $st->execute([$vid]);
     $rx = [];
     foreach ($st->fetchAll() as $r) { $r['items'] = json_decode($r['items'], true); $rx[$r['type']] = $r; }
@@ -3548,7 +3560,7 @@ case 'ai_dx': {
     $st = $pdo->prepare('SELECT p.name, p.gender, p.age, r.chief_complaint, r.present_illness, r.physical_exam, r.allergy_history, r.diagnosis
         FROM visits v JOIN patients p ON p.id = v.patient_id LEFT JOIN opd_records r ON r.visit_id = v.id WHERE v.id = ?');
     $st->execute([$vid]);
-    $c = $st->fetch();
+    $c = clinical_dec_row($st->fetch() ?: []); /* 病历自由文本列密文入库，读出来先解密 */
     /* 优先采用前端传来的【实时采集病情】，未填的用数据库兜底 */
     $cc = trim($_POST['cc'] ?? '') ?: (string)($c['chief_complaint'] ?? '');
     $pi = trim($_POST['pi'] ?? '') ?: (string)($c['present_illness'] ?? '');
@@ -3613,7 +3625,7 @@ case 'ai_treatment': {
     $type = ($_POST['type'] ?? 'western') === 'tcm' ? 'tcm' : 'western';
     $st = $pdo->prepare('SELECT p.age, p.gender, r.allergy_history FROM visits v JOIN patients p ON p.id = v.patient_id LEFT JOIN opd_records r ON r.visit_id = v.id WHERE v.id = ?');
     $st->execute([$vid]);
-    $c = $st->fetch();
+    $c = clinical_dec_row($st->fetch() ?: []); /* 病历自由文本列密文入库，读出来先解密 */
     /* 优先采用前端传来的【实时采集病情】（最新主诉/现病史/查体/过敏史），数据库仅兜底 */
     $cc = trim($_POST['cc'] ?? '');
     $pi = trim($_POST['pi'] ?? '');
@@ -3833,7 +3845,7 @@ case 'patient_visits': {
         FROM visits v LEFT JOIN opd_records r ON r.visit_id = v.id
         WHERE v.patient_id = ? ORDER BY v.id DESC LIMIT 30");
     $st->execute([$pid]);
-    ok(['visits' => $st->fetchAll()]);
+    ok(['visits' => clinical_dec_rows($st->fetchAll())]); /* 诊断/主诉密文入库 */
 }
 /* ===== 门诊用户管理（患者 360 档案） ===== */
 case 'patient_profile': {
@@ -3869,15 +3881,14 @@ case 'patient_profile': {
         FROM visits WHERE patient_id=? GROUP BY m ORDER BY m");
     $st->execute([$pid]); $monthly = $st->fetchAll();
 
-    $st = $pdo->prepare("SELECT TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(r.diagnosis,'\\r',''),'\\n',1),'（',1)) d, COUNT(*) c FROM opd_records r JOIN visits v ON v.id=r.visit_id
-        WHERE v.patient_id=? AND r.diagnosis IS NOT NULL AND r.diagnosis<>'' GROUP BY d ORDER BY c DESC LIMIT 15");
-    $st->execute([$pid]); $diag = $st->fetchAll();
+    /* 病种统计：诊断已密文入库，SQL 没法 GROUP BY，聚合搬到 PHP（口径见 clinical_diag_stats） */
+    $diag = clinical_diag_stats($pdo, 'v.patient_id=?', [$pid], 15, false);
 
     $st = $pdo->prepare("SELECT v.id, v.registered_at, v.visit_type, v.status, v.reg_fee, v.herb_fee, v.treat_fee, v.drug_fee,
         v.total_fee, v.source, r.diagnosis, r.chief_complaint, r.present_illness, r.tcm_checklist, r.dental_chart
         FROM visits v LEFT JOIN opd_records r ON r.visit_id=v.id
         WHERE v.patient_id=? ORDER BY v.registered_at DESC, v.id DESC LIMIT 100");
-    $st->execute([$pid]); $visits = $st->fetchAll();
+    $st->execute([$pid]); $visits = clinical_dec_rows($st->fetchAll()); /* 诊断/主诉/现病史密文入库 */
 
     $st = $pdo->prepare("SELECT i.id, i.visit_id, i.path, i.type, i.created_at, v.registered_at
         FROM visit_images i JOIN visits v ON v.id=i.visit_id WHERE v.patient_id=? ORDER BY i.id DESC LIMIT 40");
@@ -3926,7 +3937,7 @@ case 'patient_visit_detail': {
     $v = $st->fetch(); if (!$v) fail('就诊记录不存在', 404);
     $st = $pdo->prepare("SELECT chief_complaint, present_illness, allergy_history, physical_exam, inspection,
         diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, dental_chart FROM opd_records WHERE visit_id=?");
-    $st->execute([$vid]); $r = $st->fetch(); if (!$r) { $r = new stdClass(); }
+    $st->execute([$vid]); $r = $st->fetch(); if (!$r) { $r = new stdClass(); } else { $r = clinical_dec_row($r); }
     $st = $pdo->prepare("SELECT id, type, items, doses, total, created_at FROM prescriptions WHERE visit_id=? ORDER BY id");
     $st->execute([$vid]); $rx = $st->fetchAll();
     $st = $pdo->prepare("SELECT id, path, type, created_at FROM visit_images WHERE visit_id=? ORDER BY id");
@@ -3952,9 +3963,8 @@ case 'analytics_overview': {
     $st = $pdo->prepare("SELECT SUM(v.reg_fee) reg, SUM(v.herb_fee) herb, SUM(v.treat_fee) treat, SUM(v.drug_fee) drug
         FROM visits v WHERE $where"); $st->execute($params); $fees = $st->fetch();
 
-    $st = $pdo->prepare("SELECT TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(r.diagnosis,'\\r',''),'\\n',1),'（',1)) d, COUNT(*) c, COALESCE(SUM(v.total_fee),0) f
-        FROM opd_records r JOIN visits v ON v.id=r.visit_id WHERE $where AND r.diagnosis IS NOT NULL AND r.diagnosis<>''
-        GROUP BY d ORDER BY c DESC LIMIT 20"); $st->execute($params); $diag = $st->fetchAll();
+    /* 病种统计（含金额）：同上，聚合在 PHP 里做 */
+    $diag = clinical_diag_stats($pdo, $where, $params, 20, true);
 
     $st = $pdo->prepare("SELECT p.gender, COUNT(*) c FROM patients p WHERE p.is_deleted=0 GROUP BY p.gender"); $st->execute();
     $gender = $st->fetchAll();
@@ -4381,7 +4391,7 @@ case 'export_visits': {
             (string)$r['age'], (string)$r['phone'], (string)$r['archive_no'],
             report_doctor_label((int)$r['doctor_id'], $names), (string)$r['visit_type'],
             $ST[$r['status']] ?? $r['status'], $r['reg_fee'], $r['herb_fee'], $r['treat_fee'], $r['drug_fee'],
-            $r['total_fee'], $PAY[$r['pay_status']] ?? $r['pay_status'], strip_ai_note((string)$r['diagnosis'])]);
+            $r['total_fee'], $PAY[$r['pay_status']] ?? $r['pay_status'], strip_ai_note(crypt_dec_or((string)$r['diagnosis']))]);
     }
     $st->closeCursor();
     export_buffered($pdo);
@@ -4554,7 +4564,7 @@ case 'ai_rx_review': {
     $st = $pdo->prepare('SELECT p.name, p.gender, p.age, p.allergy, r.diagnosis, r.notes
         FROM visits v JOIN patients p ON p.id = v.patient_id LEFT JOIN opd_records r ON r.visit_id = v.id WHERE v.id = ?');
     $st->execute([$vid]);
-    $c = $st->fetch();
+    $c = clinical_dec_row($st->fetch() ?: []); /* 病历自由文本列密文入库，读出来先解密 */
     $st = $pdo->prepare('SELECT items FROM prescriptions WHERE visit_id=?'); $st->execute([$vid]);
     $items = [];
     foreach ($st->fetchAll() as $r) foreach (json_decode((string)$r['items'], true) ?: [] as $it) $items[] = $it;
@@ -4770,7 +4780,7 @@ case 'tpl_save': {
     if ($vid > 0) {
         $st = $pdo->prepare('SELECT chief_complaint, present_illness, physical_exam, diagnosis, notes, inspection FROM opd_records WHERE visit_id=?');
         $st->execute([$vid]);
-        $r0 = $st->fetch() ?: [];
+        $r0 = clinical_dec_row($st->fetch() ?: []); /* 密文入库，兜底取值前先解密 */
         foreach ($rec as $k => $v) if ($v === '' && isset($r0[$k])) $rec[$k] = (string)$r0[$k];
         if ($insRaw === '' && isset($r0['inspection'])) $insRaw = (string)$r0['inspection'];
         if ($rxRaw === '') {
@@ -6348,7 +6358,7 @@ case 'print_dispense': {
     }
     $rec = $pdo->prepare('SELECT notes, allergy_history FROM opd_records WHERE visit_id=?');
     $rec->execute([$vid]);
-    $rr = $rec->fetch() ?: [];
+    $rr = clinical_dec_row($rec->fetch() ?: []); /* 医嘱/过敏史密文入库，打印前解密 */
     $body = '<h1>发 药 单 · 用 药 指 导</h1>
 <div class="sub">有医帮 · 福伦堂国医馆 ｜ 就诊号 #' . (int)$vid . ' ｜ 打印时间 ' . print_esc(date('Y-m-d H:i')) . '</div>
 <div class="kv"><span>患者：' . print_esc($b['name']) . '</span><span>性别：' . print_esc($b['gender']) . '</span>
@@ -6427,7 +6437,7 @@ case 'print_opd': {
     $st->execute([$vid]);
     $p = $st->fetch();
     $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
-    $rec = $st->fetch() ?: [];
+    $rec = clinical_dec_row($st->fetch() ?: []);
     $st = $pdo->prepare('SELECT type, items, doses, total FROM prescriptions WHERE visit_id=? ORDER BY id'); $st->execute([$vid]);
     $rx = $st->fetchAll();
     $e = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');

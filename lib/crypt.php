@@ -108,5 +108,16 @@ function crypt_status(PDO $pdo): array {
         $enc += (int)$pdo->query("SELECT COUNT(*) FROM emr_records WHERE content_md LIKE 'enc:v1:%'")->fetchColumn();
         $plain += (int)$pdo->query("SELECT COUNT(*) FROM emr_records WHERE content_md<>'' AND content_md NOT LIKE 'enc:v1:%'")->fetchColumn();
     } catch (Throwable $e) {}
-    return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain];
+    /* 门诊病历自由文本列（主诉/现病史/过敏史/体格检查/诊断/医嘱）的覆盖面。
+     * 单列出来是因为"正文加密了、诊断还明摆着"这种半拉子状态最容易被当成已完成——
+     * 一个数字（正文）看着全绿，另一个数字（临床文本）还是满屏明文。 */
+    $clEnc = 0; $clPlain = 0;
+    try {
+        foreach (['chief_complaint', 'present_illness', 'allergy_history', 'physical_exam', 'diagnosis', 'notes'] as $c) {
+            $clEnc += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c LIKE 'enc:v1:%'")->fetchColumn();
+            $clPlain += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
+        }
+    } catch (Throwable $e) {}
+    return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
+        'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain];
 }

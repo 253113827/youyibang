@@ -170,6 +170,11 @@ function renderKpis(j){
     ['病历正文加密', (j.crypt && j.crypt.key) ? (j.crypt.plain > 0 ? '部分明文' : '全密文') : '无密钥',
       (j.crypt && j.crypt.key && j.crypt.plain === 0) ? 'good' : 'warn',
       (j.crypt ? ('已加密 ' + money0(j.crypt.encrypted) + ' / 仍明文 ' + money0(j.crypt.plain)) : '—')],
+    ['临床文本加密', (j.crypt && j.crypt.key) ? (j.crypt.clin_plain > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && j.crypt.clin_plain === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.clin_encrypted === 'number'
+        ? ('主诉/诊断/医嘱等六列：已加密 ' + money0(j.crypt.clin_encrypted) + ' / 仍明文 ' + money0(j.crypt.clin_plain))
+        : '未统计')],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
   ];
   var h = '';

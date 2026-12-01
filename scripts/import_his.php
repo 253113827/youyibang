@@ -9,6 +9,7 @@ if (PHP_SAPI !== 'cli') { exit("CLI only\n"); }
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/../lib/archive.php'; /* 建档号生成单点 */
 require_once __DIR__ . '/../lib/labels.php'; /* 姓名快照依赖 labels_doctor_now */
+require_once __DIR__ . '/../lib/clinical.php'; /* 诊断密文入库（与接诊保存同一套口径） */
 $pdo = db();
 
 $CSV = '/tmp/yyb_import/visits.csv';
@@ -41,7 +42,7 @@ $stP = $pdo->prepare("SELECT id, birthdate FROM patients WHERE name=? AND phone=
 $stIns = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, source, member_level, created_at) VALUES (?,?,?,?,?,?,?)");
 $stArc = $pdo->prepare("UPDATE patients SET archive_no=? WHERE id=?");
 $stV = $pdo->prepare("INSERT INTO visits (patient_id, doctor_id, status, reg_fee, herb_fee, treat_fee, drug_fee, total_fee, visit_type, clinic_name, clinic_id, source, registered_at, finished_at, doctor_name_snap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-$stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis) VALUES (?,?)");
+$stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis, dx_chronic) VALUES (?,?,?)");
 
 $daySeq = [];   // 同一日期内序号，用于生成时间
 $nPat = 0; $nVis = 0; $skip = 0;
@@ -98,7 +99,11 @@ while (($row = fgetcsv($fh)) !== false) {
     ]);
     $vid = (int)$pdo->lastInsertId();
     $diag = $get('diagnosis');
-    if ($diag !== '') { $stR->execute([$vid, $diag]); }
+    if ($diag !== '') {
+        /* 诊断密文入库 + 派生慢病标记（口径见 lib/clinical.php） */
+        $cd = clinical_enc_fields(['diagnosis' => $diag]);
+        $stR->execute([$vid, $cd['diagnosis'], $cd['dx_chronic']]);
+    }
     $nVis++;
 
     if (!isset($firstLast[$pid])) { $firstLast[$pid] = [$regAt, $regAt]; }

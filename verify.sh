@@ -753,5 +753,28 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if grep -qF '"core_total"' /www/backup/yyb/patch_state.json; then ok "线上状态文件已含核心组件分类"; else bad "线上状态文件仍是旧格式（重跑 scripts/patch_scan.sh）"; fi
 fi
 
+echo "== 31. 病历自由文本库内加密（诊断不再贴门上）=="
+# 缺口：content_md 已是密文，但 opd_records 的主诉/现病史/过敏史/体格检查/诊断/医嘱还是明文——
+# 加密正文却不加密诊断，等于把病历锁了却把诊断贴在门上。加密之后 SQL 不能对这些列做运算，
+# 所以凡是"要用诊断判断"的地方都必须改成明文在 PHP 里算（派生列/聚合下移），漏一处就静默出错。
+if [ -f lib/clinical.php ] && grep -qF "return ['chief_complaint', 'present_illness', 'allergy_history', 'physical_exam', 'diagnosis', 'notes'];" lib/clinical.php; then ok "六列加密清单在位（单点定义）"; else bad "缺加密列清单（各写一份必然漂移）"; fi
+if grep -qF "require_once __DIR__ . '/lib/clinical.php'" api.php; then ok "接诊接口引入加密库"; else bad "接诊接口没引入加密库"; fi
+if grep -qF 'clinical_enc_fields([' api.php && grep -qF 'dx_chronic=VALUES(dx_chronic)' api.php; then ok "保存点加密且派生列与诊断同次写入"; else bad "保存点没加密或派生列没跟着写"; fi
+CNT=$(grep -c 'clinical_dec_row\|clinical_dec_rows' api.php)
+if [ "${CNT:-0}" -ge 8 ]; then ok "接口读点已逐处解密（${CNT} 处）"; else bad "接口读点解密不全（只有 ${CNT} 处，前端会看到 base64）"; fi
+if grep -qF 'clinical_diag_stats($pdo' api.php && ! grep -qF "SUBSTRING_INDEX(REPLACE(r.diagnosis" api.php; then ok "病种统计改 PHP 聚合（密文没法 GROUP BY）"; else bad "病种统计还在 SQL 里切密文（分组会按随机串分）"; fi
+if grep -qF 'r.dx_chronic=1' lib/followup.php && ! grep -qF 'r.diagnosis REGEXP' lib/followup.php; then ok "慢病人群改筛派生列（密文里搜关键词搜不到）"; else bad "慢病人群还在对密文 REGEXP（人群会静默变空）"; fi
+if grep -qF 'crypt_dec((string)$row['"'"'dg'"'"'])' lib/importer.php; then ok "导入查重按明文算指纹（拿密文算会重复入库）"; else bad "导入查重拿密文算指纹（查重失效）"; fi
+if grep -qF 'crypt_dec_or((string)$row['"'"'notes'"'"'])' lib/lab.php && [ "$(grep -c 'crypt_enc($notes)' lib/lab.php)" -ge 2 ]; then ok "检验回写先解密再加密（否则密文套密文）"; else bad "检验回写没解密（【检验】段会被拼到密文后面）"; fi
+if grep -qF 'clinical_dec_rows($st->fetchAll())' lib/patient_view.php; then ok "患者端视图解密后再展示"; else bad "患者端直接展示密文"; fi
+if [ -f scripts/clinical_backfill.php ] && grep -qF 'crypt_is_enc($v)' scripts/clinical_backfill.php && grep -qF "'--dry-run'" scripts/clinical_backfill.php; then ok "存量迁移脚本在位且只迁明文（幂等、可预演）"; else bad "缺存量迁移脚本"; fi
+if grep -qF 'dx_chronic' db.sql && grep -qF 'dx_chronic' sql/migrate_clinical_crypt.sql; then ok "建库与迁移脚本都有派生列"; else bad "建库或迁移脚本缺派生列"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT SUM(chief_complaint<>'' AND chief_complaint NOT LIKE 'enc:v1:%')+SUM(present_illness<>'' AND present_illness NOT LIKE 'enc:v1:%')+SUM(allergy_history<>'' AND allergy_history NOT LIKE 'enc:v1:%')+SUM(physical_exam<>'' AND physical_exam NOT LIKE 'enc:v1:%')+SUM(diagnosis<>'' AND diagnosis NOT LIKE 'enc:v1:%')+SUM(notes<>'' AND notes NOT LIKE 'enc:v1:%') FROM opd_records" 2>/dev/null)
+    if [ "${PLAIN:-1}" = "0" ]; then ok "线上已无明文临床列"; else bad "线上仍有 ${PLAIN} 个明文临床列"; fi
+    HIT=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM opd_records WHERE dx_chronic=1" 2>/dev/null)
+    if [ "${HIT:-0}" -gt 0 ]; then ok "线上派生列已回填（慢病命中 ${HIT} 条）"; else bad "派生列没回填（慢病人群会是空的）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

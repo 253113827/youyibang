@@ -63,7 +63,10 @@ function fu_layers(): array {
             'color' => '#8e24aa',
             'desc'  => '慢病类标签患者，或历史诊断命中慢病病种，且 ≥30 天未复诊——漏诊风险最高的一层',
             /* 双通道：标签是人工打的，会漏；诊断是病历里的真实记录，自动命中。
-               只靠标签会得到 0 人的空层（线上实测就是 0），所以必须加诊断关键词通道。 */
+               只靠标签会得到 0 人的空层（线上实测就是 0），所以必须加诊断关键词通道。
+               注意：诊断列已密文入库（lib/clinical.php），SQL 不能对它 REGEXP——密文里搜"高血压"
+               永远搜不到，人群会静默变空（不报错，只是没人）。所以改筛派生列 dx_chronic：
+               写入时按明文诊断算好 0/1，关键词清单在 clinical_chronic_kw() 里单一维护。 */
             'sql'   => "SELECT p.id pid, p.name, p.archive_no, p.phone, p.gender, p.age, p.tags, p.member_level,
                         COUNT(v.id) cnt, MAX(v.registered_at) last_at, MIN(v.registered_at) first_at,
                         COALESCE(SUM(v.total_fee),0) total_fee,
@@ -73,8 +76,7 @@ function fu_layers(): array {
                           EXISTS (SELECT 1 FROM patient_tag_links l JOIN patient_tags t ON t.id=l.tag_id
                                   WHERE l.patient_id=p.id AND t.category='慢病')
                           OR EXISTS (SELECT 1 FROM opd_records r JOIN visits vv ON vv.id=r.visit_id
-                                  WHERE vv.patient_id=p.id AND r.diagnosis REGEXP
-                                  '高血压|糖尿病|冠心病|慢性胃炎|慢性支气管炎|哮喘|失眠|痛风|高血脂|脂肪肝|慢性肾炎|甲亢|甲减|抑郁|焦虑|颈椎病|腰椎|关节炎|湿疹|荨麻疹|便秘|中风|偏瘫|心悸|眩晕|慢性咽炎|慢性鼻炎'))
+                                  WHERE vv.patient_id=p.id AND r.dx_chronic=1))
                         GROUP BY p.id HAVING days_gap>=30
                         ORDER BY days_gap DESC",
         ],
