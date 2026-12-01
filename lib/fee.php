@@ -132,3 +132,48 @@ function fee_selfcheck(PDO $pdo, int $limit = 20): array {
         'rx_mismatch' => $rxBad, 'rx_rows' => $rxRows,
         'ok' => $mismatch === 0 && $rxBad === 0];
 }
+
+/* 收费单快照自检：收费单是「钱到底收了多少」的唯一凭据，它自己的应收与明细必须自洽。
+ * 为什么单列一条：fee_selfcheck 查的是就诊表与处方表（业务侧金额），收费单是收款侧快照，
+ * 两者口径不同——收费单一旦被后续修改（补收、改价、明细被单独改一行）就会出现
+ * 「应收 574.20、明细加起来 309.20」这种账，打印件与明细各说一套，对账时才发现。
+ * 三类检查：
+ *   ① 应收 ≠ 明细合计（含完全没有明细却应收>0 的裸单：打印/核销无从解释这笔钱）
+ *   ② 明细金额 ≠ 单价×数量（明细行自己记的金额不能自成一套）
+ *   ③ 已收单 paid−找零 ≠ 应收（钱箱里的数与该收的数对不上）
+ * 未收（pending）单不查第③项：还没收钱，paid 本就可以是 0。 */
+function charge_check(PDO $pdo, int $limit = 20): array {
+    $limit = max(1, $limit);
+    /* ① 应收与明细合计：用 LEFT JOIN 才能把裸单（没有任何明细）也带出来 */
+    $bareSql = "SELECT COUNT(*) FROM charge_orders o
+        LEFT JOIN (SELECT order_id, ROUND(SUM(amount),2) s FROM charge_items GROUP BY order_id) i ON i.order_id=o.id
+        WHERE o.total > 0 AND (i.s IS NULL OR ABS(o.total-i.s) > 0.01)";
+    $bare = (int)$pdo->query($bareSql)->fetchColumn();
+    $st1 = $pdo->prepare("SELECT o.id, o.order_no, o.visit_id, o.total, COALESCE(i.s,0) items_sum,
+        ROUND(o.total-COALESCE(i.s,0),2) diff, (i.s IS NULL) no_items
+        FROM charge_orders o
+        LEFT JOIN (SELECT order_id, ROUND(SUM(amount),2) s FROM charge_items GROUP BY order_id) i ON i.order_id=o.id
+        WHERE o.total > 0 AND (i.s IS NULL OR ABS(o.total-i.s) > 0.01)
+        ORDER BY ABS(o.total-COALESCE(i.s,0)) DESC LIMIT " . $limit);
+    $st1->execute();
+    /* ② 明细行金额与单价×数量 */
+    $itemSql = "SELECT COUNT(*) FROM charge_items WHERE ABS(ROUND(qty*unit_price,2)-amount) > 0.01";
+    $itemBad = (int)$pdo->query($itemSql)->fetchColumn();
+    $st2 = $pdo->prepare("SELECT id, order_id, kind, name, qty, unit_price, amount,
+        ROUND(qty*unit_price,2) calc FROM charge_items
+        WHERE ABS(ROUND(qty*unit_price,2)-amount) > 0.01
+        ORDER BY ABS(ROUND(qty*unit_price,2)-amount) DESC LIMIT " . $limit);
+    $st2->execute();
+    /* ③ 已收单：实收减找零必须等于应收（找零是收多了退给患者的，不属于收入） */
+    $paySql = "SELECT COUNT(*) FROM charge_orders WHERE status='paid' AND ABS(paid-change_amt-total) > 0.01";
+    $payBad = (int)$pdo->query($paySql)->fetchColumn();
+    $st3 = $pdo->prepare("SELECT id, order_no, visit_id, total, paid, change_amt,
+        ROUND(paid-change_amt-total,2) diff FROM charge_orders
+        WHERE status='paid' AND ABS(paid-change_amt-total) > 0.01
+        ORDER BY ABS(paid-change_amt-total) DESC LIMIT " . $limit);
+    $st3->execute();
+    return ['order_mismatch' => $bare, 'order_rows' => $st1->fetchAll(),
+        'item_mismatch' => $itemBad, 'item_rows' => $st2->fetchAll(),
+        'paid_mismatch' => $payBad, 'paid_rows' => $st3->fetchAll(),
+        'ok' => $bare === 0 && $itemBad === 0 && $payBad === 0];
+}

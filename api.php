@@ -3156,6 +3156,12 @@ case 'clock_check': {
     require_perm('sec_view');
     ok(clock_check($pdo));
 }
+/* 收费单快照自检：收款侧应收/明细/实收三者必须自洽（业务侧金额另由 fee_selfcheck 查）。
+ * 收费单是收了多少的唯一凭据，这里对不上就意味着打印件与明细各说一套。 */
+case 'charge_check': {
+    require_perm('report_view');
+    ok(charge_check($pdo, 20));
+}
 /* CSV 防护自检：把「哪些首字符该加前缀、哪些必须原样保留」变成可复核的固定样本，
  * 同时扫一遍库里真实存在的危险开头值（说明暴露面到底有多大）。
  * 判定标准是策略本身——前缀规则被改动、或把数字误判成文本，都会让 ok 变 false。 */

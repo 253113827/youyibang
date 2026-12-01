@@ -163,6 +163,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         cg=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=csv_guard_check")
         if echo "$cg" | grep -q '"policy_ok":true'; then ok "CSV 公式注入防护自检（15 组样本全部命中策略）"; else bad "CSV 防护策略不符：$cg"; fi
+        # 收费单快照：应收/明细/实收三者自洽，否则打印件与明细各说一套（业务侧金额另由 fee_selfcheck 查）
+        cc=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=charge_check")
+        if echo "$cc" | grep -q '"ok":true'; then ok "收费单快照自检（应收=明细合计、明细=单价×数量、实收-找零=应收）"; else bad "收费单快照不自洽：$cc"; fi
     fi
 fi
 
