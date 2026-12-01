@@ -122,6 +122,11 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         hdrs=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -D - -o /dev/null \
                "https://youyibang.com/api.php?act=export_visits")
         if echo "$hdrs" | grep -qi 'content-length'; then bad "导出仍带 Content-Length（未流式）"; else ok "导出无 Content-Length（流式）"; fi
+        # 金额一致性：处方表金额与「单价×数量×剂数」重算、就诊合计与费用构成都必须对得上。
+        # 公式抽成一份只保证新写入；这条查的是库里的历史行有没有留下两套账。
+        fs=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=fee_selfcheck")
+        if echo "$fs" | grep -q '"ok":true'; then ok "金额一致性自检（处方/就诊合计无错账）"; else bad "金额一致性自检未通过：$fs"; fi
     fi
 fi
 

@@ -16,6 +16,7 @@
  * 本库不依赖 api.php：错误抛 InvalidArgumentException。 */
 
 require_once __DIR__ . '/dailyreport.php'; /* 人名解析复用日报那一份（users 无 name 列、内置管理员不在表里） */
+require_once __DIR__ . '/fee.php'; /* 冲减净额公式单一实现 */
 
 function comm_kinds(): array {
     return ['reg' => '挂号费', 'herb' => '中药费', 'drug' => '西药费', 'infusion' => '输液费',
@@ -168,7 +169,7 @@ function comm_calc(PDO $pdo, string $period, int $uid, string $uname, bool $forc
             $rule = $rules[$role][$k] ?? ($rules[$role]['all'] ?? null);
             if (!$rule) continue;
             $ref = (float)($refund[$key][$k] ?? 0);
-            $net = max(0.0, $v - $ref);
+            $net = fee_net($v, $ref, true); /* 冲减后不允许为负：退多了按 0 算，不把提成算成倒扣 */
             $rate = $rule['tier'] ? comm_tier_rate($rule['tier'], $v) : (float)$rule['rate'];
             $amt = round($net * $rate / 100, 2);
             $details[] = ['role' => $role, 'person_id' => $role === 'doctor' ? (int)$who : 0, 'person_name' => mb_substr($name, 0, 50),

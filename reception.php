@@ -1457,9 +1457,12 @@ function stepDose(t, i, key, d) {
 }
 function rxSheet(t) {
   const items = window['_rx_' + t] || (window['_rx_' + t] = []);
-  const sub = items.reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0), 0);
+  /* 小计与后端 lib/fee.php fee_line_amount 同式：中药乘剂数，其余单价×数量。
+     原先这里没乘剂数，7 剂方的页面合计只有实际金额的 1/7，收费员看到的应收比库里少一大截。 */
+  const DOSES = (window._rxDoses && window._rxDoses.chinese) || 7;
+  const sub = items.reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0) * (t === 'chinese' ? DOSES : 1), 0);
   const dosesHtml = t === 'chinese'
-    ? `<label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">剂数<input type="number" min="1" max="100" value="${(window._rxDoses && window._rxDoses.chinese) || 7}" onchange="window._rxDoses=window._rxDoses||{};window._rxDoses.chinese=Math.max(1,parseInt(this.value)||7)" style="width:46px;padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;text-align:center"></label>
+    ? `<label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">剂数<input type="number" min="1" max="100" value="${(window._rxDoses && window._rxDoses.chinese) || 7}" onchange="window._rxDoses=window._rxDoses||{};window._rxDoses.chinese=Math.max(1,parseInt(this.value)||7);renderRx();calcTotals()" style="width:46px;padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;text-align:center"></label>
       <label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">价格来源<select id="herbSrc" onchange="applyHerbPrices(this.value)" style="padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit"><option value="">0（不计价）</option>${(window._herbSuppliers || []).map(s => `<option value="${s}"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc')) === s ? ' selected' : ''}>${s} 价格</option>`).join('')}</select></label>`
     : '';
   return `<div class="rxsheet" id="sheet_${t}">
@@ -1480,7 +1483,7 @@ function rxTable(t, items) {
       <td><input value="${esc(it.prep ?? '')}" onchange="window._rx_chinese[${i}].prep=this.value" placeholder="清炒/蜜炙…"></td>
       <td><input value="${esc(it.decoct ?? '')}" onchange="window._rx_chinese[${i}].decoct=this.value" placeholder="先煎/后下…"></td>
       <td style="width:60px"><input value="${esc(it.price ?? '')}" onchange="window._rx_chinese[${i}].price=this.value;calcTotals()"></td>
-      <td>¥${((+it.price || 0) * (+it.qty || 0)).toFixed(2)}</td>
+      <td>¥${((+it.price || 0) * (+it.qty || 0) * ((window._rxDoses && window._rxDoses.chinese) || 7)).toFixed(2)}</td>
       <td><button class="btn gray sm" onclick="window._rx_chinese.splice(${i},1);renderRx()">删</button></td></tr>`).join('')}</table>`;
   }
   if (t === 'infusion') {
@@ -1506,7 +1509,7 @@ function rxTable(t, items) {
       <td>${selHtml(EXTERNAL_METHODS, it.method || '针', `window._rx_external[${i}].method=this.value`)}</td>
       <td style="width:56px"><input value="${esc(it.times ?? 1)}" onchange="window._rx_external[${i}].times=this.value;window._rx_external[${i}].qty=this.value;calcTotals()"></td>
       <td style="width:70px"><input value="${esc(it.price ?? '')}" onchange="window._rx_external[${i}].price=this.value;calcTotals()"></td>
-      <td>¥${((+it.price || 0) * (+it.qty || 1)).toFixed(2)}</td>
+      <td>¥${((+it.price || 0) * (+it.qty || +it.times || 1)).toFixed(2)}</td>
       <td><button class="btn gray sm" onclick="window._rx_external.splice(${i},1);renderRx()">删</button></td></tr>`).join('')}</table>`;
   }
   /* western */
@@ -1568,11 +1571,17 @@ function addRxRow(t) {
   renderRx();
 }
 function calcTotals() {
+  /* 合计金额与服务端同一式子（lib/fee.php）：中药乘剂数，其余单价×数量；外治按次数。
+     前端这份只做展示，落库以服务端 fee_compose 为准——但两边必须算出同一个数，
+     否则收费员按页面金额收钱、库里记另一个数，退费和对账都会打架。 */
+  const DOSES = (window._rxDoses && window._rxDoses.chinese) || 7;
   let g = 0;
   for (const t of ['western', 'infusion', 'chinese', 'external']) {
-    (window['_rx_' + t] || []).forEach(it => g += (+it.price || 0) * (+it.qty || 0));
+    const rows = window['_rx_' + t] || [];
+    const sub = rows.reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0) * (t === 'chinese' ? DOSES : 1), 0);
+    g += sub;
     const el = $('sheet_' + t);
-    if (el) el.querySelector('.rxsub').textContent = '小计 ¥' + (window['_rx_' + t] || []).reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0), 0).toFixed(2);
+    if (el) el.querySelector('.rxsub').textContent = '小计 ¥' + sub.toFixed(2);
   }
   (window._aux || []).forEach(a => g += (+a.price || 0) * (+a.times || 1));
   (window._trt || []).forEach(a => g += (+a.price || 0) * (+a.times || 1));

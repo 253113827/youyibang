@@ -5,6 +5,8 @@
  * 这里的口径是：收入按 visits.total_fee（只算业务事实，不按收费单求和），
  * 退款单列 refund_fee，净收入=收入-退款；新增患者按 patients.created_at 且未删除。 */
 
+require_once __DIR__ . '/fee.php'; /* 净额公式单一实现 */
+
 function report_agg_pdo(PDO $pdo, string $from, string $to, int $doctorId = 0): array {
     $dw = $doctorId > 0 ? ' AND doctor_id=?' : '';
     /* 费用构成只统计已完成就诊（status='done'）：未完成（waiting/in_visit）的挂号费还没结算，
@@ -38,7 +40,7 @@ function report_agg_pdo(PDO $pdo, string $from, string $to, int $doctorId = 0): 
     $doneVisits = (int)($r['done_visits'] ?? 0);
     return ['visits' => $visits, 'done_visits' => $doneVisits, 'unfinished_visits' => $visits - $doneVisits,
         'patients' => (int)($r['pts'] ?? 0), 'revenue' => $revenue,
-        'net_revenue' => round($revenue - $refund, 2), 'refund_cnt' => (int)($r['refund_cnt'] ?? 0),
+        'net_revenue' => fee_net($revenue, $refund), 'refund_cnt' => (int)($r['refund_cnt'] ?? 0),
         'refund_fee' => $refund, 'avg_fee' => $visits > 0 ? round($revenue / $visits, 2) : 0.0,
         'reg' => round((float)($r['reg'] ?? 0), 2), 'herb' => round((float)($r['herb'] ?? 0), 2),
         'treat' => round((float)($r['treat'] ?? 0), 2), 'drug' => round((float)($r['drug'] ?? 0), 2),

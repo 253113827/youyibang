@@ -8,6 +8,7 @@ require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
 require __DIR__ . '/lib/patient_view.php';
 require __DIR__ . '/lib/labels.php';
+require __DIR__ . '/lib/fee.php'; /* 金额公式单一实现：接诊费用构成/处方合计/收费单明细/日结净额共用 */
 require __DIR__ . '/lib/followup.php';
 require __DIR__ . '/lib/decoction.php';
 require __DIR__ . '/lib/pay.php';
@@ -297,8 +298,7 @@ function charge_build_items(int $vid): array {
     $st = $pdo->prepare('SELECT id, type, items, doses FROM prescriptions WHERE visit_id=? ORDER BY id');
     $st->execute([$vid]);
     /* 外治计入治疗费（treat）而不是药费：它没有实物药品，但必须计费，不能像发药单那样跳过 */
-    $cat = ['western' => ['drug', '西药'], 'chinese' => ['herb', '中药'], 'infusion' => ['infusion', '输液'],
-            'external' => ['treat', '外治']];
+    $cat = fee_kind_order(); /* 单据口径：输液单列一类（收费员要看出输液收了多少钱），报表汇总时并回西药费 */
     $num = fn($x) => rtrim(rtrim(number_format((float)$x, 2, '.', ''), '0'), '.');
     foreach ($st->fetchAll() as $rx) {
         $arr = json_decode((string)$rx['items'], true);
@@ -310,7 +310,7 @@ function charge_build_items(int $vid): array {
             if ($name === '') continue;
             $qty = (float)($it['qty'] ?? 0);
             $up  = round((float)($it['price'] ?? 0), 4);
-            $amt = round($up * $qty * ($rx['type'] === 'chinese' ? $doses : 1), 2);
+            $amt = fee_line_amount($it, (string)$rx['type'], $doses); /* 单一实现，含中药剂数 */
             $unit = (string)($it['qty_unit'] ?? ($rx['type'] === 'chinese' ? 'g' : ''));
             $spec = $rx['type'] === 'chinese'
                 ? $cn . ' · 每剂' . $num($qty) . $unit . ' × ' . $doses . '剂'
@@ -334,7 +334,7 @@ function charge_build_items(int $vid): array {
             $up = round((float)($it['price'] ?? 0), 2);
             $items[] = ['kind' => $kind, 'ref_id' => !empty($it['id']) ? (int)$it['id'] : null,
                         'name' => $name, 'spec' => $cn . ' × ' . $num($times) . '次',
-                        'qty' => $times, 'unit_price' => $up, 'amount' => round($up * $times, 2)];
+                        'qty' => $times, 'unit_price' => $up, 'amount' => fee_times_amount($it)];
         }
     }
 
@@ -588,7 +588,7 @@ function cashier_summary(string $day): array {
     return ['orders_cnt' => $cnt, 'amount' => round($amt, 2), 'by_method' => $by,
             'refund_cnt' => (int)$rf['c'], 'refund_amount' => round((float)$rf['amt'], 2),
             'pending_cnt' => (int)$pd['c'], 'pending_amount' => round((float)$pd['amt'], 2),
-            'net_amount' => round($amt - (float)$rf['amt'], 2)];
+            'net_amount' => fee_net($amt, (float)$rf['amt'])]; /* 净额=收款-退费，公式单一实现 */
 }
 
 
@@ -685,7 +685,7 @@ function print_rx_lines(int $vid): array {
         foreach ($items as $it) {
             $qty = (float)($it['qty'] ?? 0);
             $price = (float)($it['price'] ?? 0);
-            $line = $price * $qty * ($r['type'] === 'chinese' ? max(1, $doses) : 1);
+            $line = fee_line_amount($it, (string)$r['type'], $doses); /* 单一实现：中药乘剂数 */
             $out[] = ['type' => (string)$r['type'], 'name' => (string)($it['name'] ?? ''), 'spec' => (string)($it['spec'] ?? ''),
                 'usage' => (string)($it['usage'] ?? ''), 'freq' => (string)($it['freq'] ?? ''),
                 'qty' => $qty, 'unit' => (string)($it['qty_unit'] ?? ''), 'price' => $price,
@@ -3131,6 +3131,13 @@ case 'sec_login_export': {
     fclose($out);
     exit;
 }
+/* 金额一致性自检：报表按 total_fee 求和、提成按费用构成求和，两条口径必须能对上。
+ * 公式已抽到 lib/fee.php，但历史/半路失败的写入仍可能留不一致行，这里直接暴露出来。 */
+case 'fee_selfcheck': {
+    require_perm('report_view');
+    $r = fee_selfcheck($pdo, 20);
+    ok($r);
+}
 case 'sec_purge': {
     require_perm('sec_edit');
     $n = sec_purge($pdo);
@@ -3188,41 +3195,21 @@ case 'save_opd': {
             }
         }
     }
-    /* 费用分类累计：中药按「每克价×克数×剂数」、西药/输液按「单价×数量」、检查治疗按「单价×次数」
-       分类写回 visits.herb_fee/drug_fee/treat_fee，使收费明细与库内口径一致 */
-    $fee = ['herb' => 0.0, 'drug' => 0.0, 'treat' => 0.0];
-    $total = 0.0;
+    /* 费用构成：分类累计与合计一律走 lib/fee.php（单一实现），此处只做入参校验。
+       中药按「每克价×克数×剂数」、西药/输液按「单价×数量」、外治与检查治疗按「单价×次数」，
+       分类写回 visits.herb_fee/drug_fee/treat_fee，使收费明细与库内口径一致。
+       原先这里自己算一遍、处方落库再算一遍、收费单构造又算一遍，三份式子漏一处就会对不上账。 */
+    $rx = [];
     if (!empty($_POST['rx_items'])) {
         $rx = json_decode($_POST['rx_items'], true);
         if (!is_array($rx)) fail('处方 JSON 格式错误');
-        foreach ($rx as $it) {
-            if (!isset($it['name'])) fail('处方条目缺药名');
-            $line = (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
-            if (($it['type'] ?? 'western') === 'chinese') {
-                $line *= max(1, (int)($it['doses'] ?? 1));
-                $fee['herb'] += $line;
-            } elseif (($it['type'] ?? '') === 'external') {
-                /* 外治（针/灸/罐/痧/推/贴）是治疗项目，计入治疗费；按药费统计会把治疗收入算进药品收入 */
-                $fee['treat'] += $line;
-            } else {
-                $fee['drug'] += $line;
-            }
-            $total += $line;
-        }
+        foreach ($rx as $it) { if (!isset($it['name'])) fail('处方条目缺药名'); }
     }
-    /* 计费口径：总额 = 药品 + 辅助检查(单价×次数) + 治疗项目(单价×次数)；字段缺失/非法按 0 计 */
     $auxArr = json_decode($aux, true);
     $trtArr = json_decode($trt, true);
-    foreach (is_array($auxArr) ? $auxArr : [] as $a) {
-        $line = (float)($a['price'] ?? 0) * (float)($a['times'] ?? 1);
-        $total += $line;
-        $fee['treat'] += $line;
-    }
-    foreach (is_array($trtArr) ? $trtArr : [] as $t) {
-        $line = (float)($t['price'] ?? 0) * (float)($t['times'] ?? 1);
-        $total += $line;
-        $fee['treat'] += $line;
-    }
+    $feeC = fee_compose($rx, is_array($auxArr) ? $auxArr : [], is_array($trtArr) ? $trtArr : []);
+    $fee = ['herb' => $feeC['herb'], 'drug' => $feeC['drug'], 'treat' => $feeC['treat']];
+    $total = $feeC['total'];
     /* 中医四诊勾选（JSON，可选；非法 JSON 存 NULL 不阻断保存） */
     $tcmRaw = trim($_POST['tcm_checklist'] ?? '');
     $tcm = null;
@@ -3270,12 +3257,7 @@ case 'save_opd': {
                 foreach ($items as &$it) unset($it['doses']);
                 unset($it);
             }
-            $t_total = 0.0;
-            foreach ($items as $it) {
-                $line = (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
-                if ($t === 'chinese') $line *= max(1, (int)($doses ?: 1));
-                $t_total += $line;
-            }
+            $t_total = fee_rx_total($items, $t, (int)($doses ?: 1)); /* 与接诊合计同一式子 */
             $pdo->prepare('INSERT INTO prescriptions (visit_id, type, items, doses, total) VALUES (?,?,?,?,?)')
                 ->execute([$vid, $t, json_encode($items, JSON_UNESCAPED_UNICODE), $doses, $t_total]);
         }
@@ -3284,7 +3266,7 @@ case 'save_opd': {
        否则实时接诊的 visits.total_fee 恒为 0，工作汇总/数据分析的收入统计对实时接诊全部失效 */
     $regFee = (float)($pdo->query('SELECT reg_fee FROM visits WHERE id=' . (int)$vid)->fetchColumn() ?: 0);
     $pdo->prepare('UPDATE visits SET total_fee = ?, herb_fee = ?, drug_fee = ?, treat_fee = ? WHERE id = ?')
-        ->execute([round($regFee + $total, 2), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
+        ->execute([fee_visit_total($regFee, $total), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
     $pdo->commit();
     } catch (Throwable $e) {
@@ -5959,18 +5941,16 @@ case 'print_charge': {
         WHERE visit_id=? ORDER BY id DESC LIMIT 1");
     $st->execute([$vid]);
     $o = $st->fetch();
-    $lines = print_rx_lines($vid);
-    $sum = 0.0; $rows = '';
-    foreach ($lines as $i => $l) {
-        $sum += $l['line'];
-        $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . print_esc($l['name'] . ($l['spec'] !== '' ? '（' . $l['spec'] . '）' : '')) .
-            '</td><td>' . ($l['type'] === 'chinese' ? print_esc($l['qty'] . $l['unit'] . ' ×' . max(1, $l['doses']) . '剂') : print_esc($l['qty'] . ' ' . $l['unit'])) .
-            '</td><td style="text-align:right">' . number_format($l['line'], 2) . '</td></tr>';
+    /* 收据明细与应收合计一律取 charge_build_items（收费单同一份），不再自己按处方另算一遍：
+       原先这里只把处方行 + 挂号费加起来，检查费/治疗费没进收据，打印出来的应收合计比实际少一大截
+       （实测一例：实际应收 574.20，收据合计 309.20，收费员按收据收钱就少收 265）。 */
+    $bld = charge_build_items($vid);
+    $rows = '';
+    foreach ($bld['items'] as $i => $x) {
+        $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . print_esc($x['name']) . '</td><td>' . print_esc($x['spec']) .
+            '</td><td style="text-align:right">' . number_format($x['amount'], 2) . '</td></tr>';
     }
-    /* 挂号费单独成行：收费口径与 charge_build_items 一致 */
-    $reg = (float)$b['reg_fee'];
-    if ($reg > 0) $rows = '<tr><td>0</td><td>挂号费</td><td>—</td><td style="text-align:right">' . number_format($reg, 2) . '</td></tr>' . $rows;
-    $total = $reg + $sum;
+    $total = $bld['total'];
     $paid = $o ? (float)$o['paid'] : 0;
     $methodCn = pay_methods(); /* 同上：口径单点 */
     $body = '<h1>收 款 收 据</h1>
@@ -6089,15 +6069,17 @@ case 'print_opd': {
     $st = $pdo->prepare('SELECT type, items, doses, total FROM prescriptions WHERE visit_id=? ORDER BY id'); $st->execute([$vid]);
     $rx = $st->fetchAll();
     $e = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
-    $typeCn = ['western' => '西药处方', 'chinese' => '中药处方', 'infusion' => '输液处方'];
+    $typeCn = ['western' => '西药处方', 'chinese' => '中药处方', 'infusion' => '输液处方', 'external' => '外治处方'];
     $rxHtml = '';
     $grand = 0.0;
     foreach ($rx as $r) {
         $items = json_decode((string)$r['items'], true) ?: [];
         $rows = '';
         foreach ($items as $i => $it) {
-            $grand += (float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0);
             $isTcm = $r['type'] === 'chinese';
+            /* 合计必须含中药剂数：原先这一行只按「单价×克数」累计，7 剂方的合计只有实际的 1/7 */
+            $lineAmt = fee_line_amount($it, (string)$r['type'], (int)($r['doses'] ?? 0));
+            $grand += $lineAmt;
             if ($isTcm) {
                 /* 中药饮片：名称+炮制+克数+特殊煎法+剂数（整方统一）
                  * 存储格式：qty=克数(qty_unit=g)；剂数在 prescriptions.doses；兼容旧 qty_g 字段 */
@@ -6105,13 +6087,13 @@ case 'print_opd': {
                 $doses = (int)($r['doses'] ?? 0) > 0 ? (int)$r['doses'] : (int)($it['doses'] ?? 0);
                 $detail = $e($it['name'] ?? '') . (($it['prep'] ?? '') ? '（' . $e($it['prep']) . '）' : '')
                     . '</td><td>' . $e($grams . 'g' . (($it['decoct'] ?? '') ? '，' . $e($it['decoct']) : ''))
-                    . '</td><td>' . ($doses > 0 ? '×' . $doses . '剂' : '') . '</td><td>' . number_format((float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0) * max(1, $doses), 2);
+                    . '</td><td>' . ($doses > 0 ? '×' . $doses . '剂' : '') . '</td><td>' . number_format($lineAmt, 2);
                 $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . $detail . '</td></tr>';
             } else {
                 $spec = (string)($it['spec'] ?? '');
                 $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . $e($it['name'] ?? '') . ($spec !== '' ? '（' . $e($spec) . '）' : '')
                     . '</td><td>' . $e($it['usage'] ?? '') . '</td><td>' . $e($it['freq'] ?? '') . '</td><td>' . $e(($it['dose'] ?? '') . '×' . ($it['days'] ?? '') . '天')
-                    . '</td><td>' . $e($it['qty'] ?? '') . '</td><td>' . number_format((float)($it['price'] ?? 0) * (float)($it['qty'] ?? 0), 2) . '</td></tr>';
+                    . '</td><td>' . $e($it['qty'] ?? '') . '</td><td>' . number_format($lineAmt, 2) . '</td></tr>';
             }
         }
         if ($rows) $rxHtml .= '<h2>' . $e($typeCn[$r['type']] ?? $r['type']) . '</h2><table>' . ($isTcm ? '<tr><th>#</th><th>饮片（炮制）</th><th>克数/煎法</th><th>剂数</th><th>金额</th></tr>' : '<tr><th>#</th><th>药品/项目</th><th>用法</th><th>频次</th><th>剂量/天数</th><th>数量</th><th>金额</th></tr>') . $rows . '</table>';
@@ -6120,10 +6102,10 @@ case 'print_opd': {
     $trt = json_decode($rec['treatments'] ?? '[]', true) ?: [];
     $auxSum = 0.0; $trtSum = 0.0;
     $auxHtml = '';
-    foreach ($aux as $i => $a) { $amt = (float)($a['price'] ?? 0) * (float)($a['times'] ?? 1); $auxSum += $amt;
+    foreach ($aux as $i => $a) { $amt = fee_times_amount($a); $auxSum += $amt;
         $auxHtml .= ($i + 1) . '. ' . $e(($a['name'] ?? '') . ' ×' . ($a['times'] ?? 1) . '  ¥' . number_format($amt, 2)) . '　'; }
     $trtHtml = '';
-    foreach ($trt as $i => $a) { $amt = (float)($a['price'] ?? 0) * (float)($a['times'] ?? 1); $trtSum += $amt;
+    foreach ($trt as $i => $a) { $amt = fee_times_amount($a); $trtSum += $amt;
         $trtHtml .= ($i + 1) . '. ' . $e(($a['name'] ?? '') . ' ×' . ($a['times'] ?? 1) . '  ¥' . number_format($amt, 2)) . '　'; }
     $pst = $pdo->prepare('SELECT path, type, ai_result FROM visit_images WHERE visit_id=? ORDER BY id');
     $pst->execute([$vid]);
