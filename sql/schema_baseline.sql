@@ -709,6 +709,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `username` varchar(50) NOT NULL,
   `password` varchar(255) NOT NULL,
+  `password_changed_at` datetime DEFAULT NULL COMMENT '最近一次改密时间（口令有效期判定）',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `role` enum('admin','doctor','cashier','pharmacy','assistant') NOT NULL DEFAULT 'doctor',
   `real_name` varchar(50) DEFAULT NULL,
@@ -1339,3 +1340,36 @@ CREATE TABLE IF NOT EXISTS `wx_tokens` (
   KEY `idx_pid` (`patient_id`,`id`),
   KEY `idx_exp` (`revoked`,`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者微信端访问凭证（只存哈希）';
+
+/* ===== 等保（网络安全等级保护 2.0 二级，2026-12-01）===== */
+CREATE TABLE IF NOT EXISTS `login_logs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `username` varchar(50) NOT NULL DEFAULT '' COMMENT '登录名（失败时也记，含不存在的账号）',
+  `uid` int(11) NOT NULL DEFAULT '0' COMMENT '匹配到的用户 id，0=账号不存在',
+  `role` varchar(20) NOT NULL DEFAULT '' COMMENT '登录时角色快照',
+  `ok` tinyint(1) NOT NULL DEFAULT '0' COMMENT '1=成功 0=失败',
+  `reason` varchar(60) NOT NULL DEFAULT '' COMMENT '失败原因/成功留空',
+  `ip` varchar(45) NOT NULL DEFAULT '' COMMENT '来源 IP（含 IPv6）',
+  `ua` varchar(200) NOT NULL DEFAULT '' COMMENT '浏览器标识',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_user_time` (`username`,`created_at`),
+  KEY `idx_time` (`created_at`),
+  KEY `idx_ip` (`ip`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='登录审计（成功/失败/锁定）';
+
+CREATE TABLE IF NOT EXISTS `sec_config` (
+  `k` varchar(40) NOT NULL,
+  `v` varchar(255) NOT NULL DEFAULT '',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`k`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='安全基线配置';
+
+CREATE TABLE IF NOT EXISTS `pw_history` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `pw_hash` varchar(255) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_uid_time` (`uid`,`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='历史口令（只存 hash，用于"不得重复使用"校验）';

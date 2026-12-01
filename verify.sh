@@ -70,14 +70,15 @@ need=['appointments','appt_settings','visit_images','visit_recordings','followup
       'emr_access_logs','reg_reports','reg_report_logs','drug_kb','clinics',
       'webhook_subs','webhook_deliveries','api_keys','daily_reports','tongue_dx','lab_items','lab_results',
       'mkt_campaigns','mkt_targets','mkt_rules',
-      'comm_rules','comm_settlements','comm_details','wx_tokens']
-for cond,name in [(len(bt)>=72,'基线表数≥72（实际%d）'%len(bt)), (len(dt)>=72,'db.sql 表数≥72（实际%d）'%len(dt))]:
+      'comm_rules','comm_settlements','comm_details','wx_tokens',
+      'login_logs','sec_config','pw_history']
+for cond,name in [(len(bt)>=75,'基线表数≥75（实际%d）'%len(bt)), (len(dt)>=75,'db.sql 表数≥75（实际%d）'%len(dt))]:
     if cond: print('PASS  '+name)
     else: print('FAIL  '+name); bad+=1
 miss=[t for t in need if t not in dt]
 if miss: print('FAIL  db.sql 缺表: '+','.join(miss)); bad+=1
 else: print('PASS  db.sql 覆盖全部关键表')
-for col,where in [('tcm_checklist','db.sql'),('dental_chart','db.sql'),('requeue_cnt','db.sql'),('open_key','db.sql'),('session_ver','db.sql')]:
+for col,where in [('tcm_checklist','db.sql'),('dental_chart','db.sql'),('requeue_cnt','db.sql'),('open_key','db.sql'),('session_ver','db.sql'),('password_changed_at','db.sql')]:
     if col in db: print('PASS  db.sql 含列 %s'%col)
     else: print('FAIL  db.sql 缺列 %s'%col); bad+=1
 sys.exit(1 if bad else 0)
@@ -107,7 +108,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
         [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
-        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list kb_stats clinic_stats webhook_stats daily_list tongue_stats lab_stats mkt_stats comm_stats wx_stats; do
+        for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list kb_stats clinic_stats webhook_stats daily_list tongue_stats lab_stats mkt_stats comm_stats wx_stats sec_stats; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
             # 000 = 连接层失败（本机瞬时抖动/握手超时），与业务 5xx 不是一回事：重试一次再判

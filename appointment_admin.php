@@ -53,7 +53,7 @@ body { background:#f5f6f7; }
   .atab td::before { content:attr(data-l); color:#99a1ad; font-size:12px; flex:none; margin-right:10px; }
 }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='appointment_admin.php'; include __DIR__.'/nav.php'; ?>

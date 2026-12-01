@@ -74,7 +74,7 @@ body { font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica N
 .btnline { display:block; text-align:center; margin-top:12px; padding:11px; border-radius:9px; border:1px solid #dfe3e8; background:#fff; color:#44505c; text-decoration:none; font-size:14px; }
 .btnline.danger { color:var(--warn); border-color:#f3d6d6; }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 

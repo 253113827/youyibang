@@ -56,7 +56,7 @@ body { background:#f5f6f7; }
   .mgrid { grid-template-columns:1fr; }
 }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='patients.php'; include __DIR__.'/nav.php'; ?>

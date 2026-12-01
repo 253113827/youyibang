@@ -64,7 +64,7 @@ table.t tr.clickable:hover { background:#f7faff; }
 .modal .row { display:flex; gap:20px; font-size:12px; color:#666; margin-bottom:8px; }
 .modal .row b { color:#333; }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='reconcile.php'; include __DIR__.'/nav.php'; ?>

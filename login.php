@@ -1,5 +1,6 @@
 <?php
 require __DIR__ . '/config.php';
+require __DIR__ . '/lib/sec.php';
 $pdo = db();
 $err = '';
 /* 被踢下线的会话会带上 off=1/2：停用或删除、密码被改，两种原因分开说——
@@ -11,6 +12,7 @@ $off = (string)($_GET['off'] ?? ($_COOKIE['yyb_off'] ?? ''));
 if ($off !== '') @setcookie('yyb_off', '', ['expires' => time() - 3600, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
 if ($off === '1') $err = '账号已停用或已失效，请重新登录';
 if ($off === '2') $err = '账号密码已变更，请重新登录';
+if ($off === '3') $err = '长时间未操作，会话已退出，请重新登录';
 /* 登录后的落地页：只接受站内相对路径，避免开放重定向。
    带 next 的场景：脚本/截图工具直接登录到指定页面、外部链接把人送进具体工作台。 */
 $next = (string)($_GET['next'] ?? '');
@@ -25,37 +27,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 if ($cred !== null) {
     [$u, $p] = $cred;
-    /* 1) 内置管理员：保留常量账号，避免改库后把自己锁在外面 */
-    if ($u === ADMIN_USER && $p === ADMIN_PASS) {
+    /* 0) 失败锁定（等保：登录失败处理）。窗口内失败次数达阈值即拒绝，且锁定期间的尝试
+     * 不再计数——否则被锁的人每试一次都把窗口往后推，永远解不开。 */
+    $blk = sec_login_blocked($pdo, $u);
+    if ($blk['blocked']) {
+        $mins = (int)ceil($blk['left_sec'] / 60);
+        $err = "登录失败次数过多，请 {$mins} 分钟后再试";
+    } elseif ($u === ADMIN_USER && $p === ADMIN_PASS) {
+        /* 1) 内置管理员：保留常量账号，避免改库后把自己锁在外面 */
         $_SESSION['login'] = true;
         $_SESSION['uid'] = 1;
         $_SESSION['uname'] = ADMIN_USER;
         $_SESSION['role'] = 'admin';
         $_SESSION['sver'] = 0; /* 内置管理员不在 users 表，会话版本号恒 0，不受改密踢人影响 */
+        $_SESSION['last_touch'] = time();
+        sec_login_record($pdo, $u, true, '', 1, 'admin');
         header('Location: ' . $next); exit;
+    } else {
+        /* 2) users 表账号：支持多角色（医生/收费/药房/前台），密码兼容 hash 与明文 */
+        $st = $pdo->prepare('SELECT id, username, password, role, active, real_name, session_ver FROM users WHERE username=? LIMIT 1');
+        $st->execute([$u]);
+        $row = $st->fetch();
+        $okPass = false;
+        if ($row) {
+            $hash = (string)$row['password'];
+            if ($hash !== '' && (password_verify($p, $hash) || $hash === $p)) $okPass = true;
+        }
+        if ($row && $okPass && (int)$row['active'] === 1) {
+            $_SESSION['login'] = true;
+            $_SESSION['uid'] = (int)$row['id'];
+            $_SESSION['uname'] = (string)$row['username'];
+            $_SESSION['role'] = (string)$row['role'];
+            $_SESSION['real_name'] = (string)($row['real_name'] ?? '');
+            /* 会话版本号：与库同步。之后库里该值一旦递增（改密/重置/强制下线），
+             * 本次会话在复核时就会被判过期——见 config.php 的 session_revalidate()。 */
+            $_SESSION['sver'] = (int)($row['session_ver'] ?? 0);
+            $_SESSION['last_touch'] = time();
+            $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([(int)$row['id']]);
+            sec_login_record($pdo, $u, true, '', (int)$row['id'], (string)$row['role']);
+            /* 口令过期不阻断登录，但把状态带进去，让账号页提示"已用 N 天建议更换"——
+             * 等保要的是"定期更换"，不是"过期就登不进"（门诊突然登不进比弱口令更麻烦）。 */
+            $exp = sec_pw_expired($pdo, (int)$row['id']);
+            if ($exp['expired']) $_SESSION['pw_expired_days'] = $exp['days'];
+            header('Location: ' . $next); exit;
+        }
+        /* 失败分因记录：账号不存在也照记用户名，否则猜账号的扫描器在日志里留不下痕迹。
+         * 内置管理员不在 users 表，密码输错时不能记成"账号不存在"——那会让审计里的人以为
+         * 账号被删了，实际只是密码不对。 */
+        if (!$row && defined('ADMIN_USER') && $u === (string)ADMIN_USER) { $why = '密码错误'; $uid = 1; $role = 'admin'; }
+        elseif (!$row) { $why = '账号不存在'; $uid = 0; $role = ''; }
+        elseif (!$okPass) { $why = '密码错误'; $uid = (int)$row['id']; $role = (string)$row['role']; }
+        else { $why = '账号已停用'; $uid = (int)$row['id']; $role = (string)$row['role']; }
+        sec_login_record($pdo, $u, false, $why, $uid, $role);
+        $err = '账号或密码错误';
+        if ($why === '账号已停用') $err = '账号已停用，请联系管理员';
     }
-    /* 2) users 表账号：支持多角色（医生/收费/药房/前台），密码兼容 hash 与明文 */
-    $st = $pdo->prepare('SELECT id, username, password, role, active, real_name, session_ver FROM users WHERE username=? LIMIT 1');
-    $st->execute([$u]);
-    $row = $st->fetch();
-    $okPass = false;
-    if ($row) {
-        $hash = (string)$row['password'];
-        if ($hash !== '' && (password_verify($p, $hash) || $hash === $p)) $okPass = true;
-    }
-    if ($row && $okPass && (int)$row['active'] === 1) {
-        $_SESSION['login'] = true;
-        $_SESSION['uid'] = (int)$row['id'];
-        $_SESSION['uname'] = (string)$row['username'];
-        $_SESSION['role'] = (string)$row['role'];
-        $_SESSION['real_name'] = (string)($row['real_name'] ?? '');
-        /* 会话版本号：与库同步。之后库里该值一旦递增（改密/重置/强制下线），
-         * 本次会话在复核时就会被判过期——见 config.php 的 session_revalidate()。 */
-        $_SESSION['sver'] = (int)($row['session_ver'] ?? 0);
-        $pdo->prepare('UPDATE users SET last_login_at=NOW() WHERE id=?')->execute([(int)$row['id']]);
-        header('Location: ' . $next); exit;
-    }
-    $err = '账号或密码错误';
 }
 ?>
 <!DOCTYPE html>
@@ -65,7 +91,7 @@ if ($cred !== null) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>登录 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body class="login-body">
 <div class="login-card">

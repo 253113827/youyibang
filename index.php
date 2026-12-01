@@ -55,7 +55,7 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
 .case-item .ops{margin-left:auto;display:flex;gap:4px;align-items:center}
 .case-item .ops a{text-decoration:none;font-size:14px}
 .case-item .ops button{font-size:14px}</style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='index.php'; include __DIR__.'/nav.php'; ?>

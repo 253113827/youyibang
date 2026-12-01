@@ -100,6 +100,27 @@ function session_revalidate(): void {
     }
     $_SESSION['role'] = (string)$row['role'];
     $_SESSION['uname'] = (string)$row['username'];
+    /* 会话闲置超时（等保：会话超时退出）。超过配置分钟数没有请求即踢下线，
+     * 与"停用/改密"分开（off=3），登录页才能说清是被超时退出的。
+     * 内置管理员不受限（没有 users 行，配置读不到也无所谓）；配置读失败不打断业务。 */
+    try {
+        require_once __DIR__ . '/lib/sec.php';
+        $idle = sec_idle_check(db());
+    } catch (Throwable $e) {
+        $idle = ['idle' => false, 'mins' => 0];
+    }
+    if ($idle['idle']) {
+        kick_reason(3);
+        $_SESSION = [];
+        session_destroy();
+        if (is_api()) {
+            http_response_code(401);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => '长时间未操作，请重新登录'], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+        header('Location: login.php?off=3'); exit;
+    }
 }
 
 /* AI 结果缓存与命中率统计（实现在 lib/aicache.php，随版本库走）。

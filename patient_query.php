@@ -37,7 +37,7 @@ button:disabled { opacity:.6; }
 .visit .rx b { color:#8a6d1a; font-size:12px; }
 .hint { text-align:center; color:var(--sub); font-size:12px; margin-top:20px; }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <div class="wrap">

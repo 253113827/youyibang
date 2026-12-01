@@ -61,7 +61,7 @@ button.ghost { background:#fff; color:var(--sub); border:1px solid #e3e6e9; font
 .hint { text-align:center; color:var(--sub); font-size:12px; margin-top:18px; line-height:1.7; }
 .wxtip { display:none; background:#fff9e6; border:1px solid #ffe58f; color:#8a6d1a; font-size:12px; padding:8px 10px; border-radius:8px; margin-bottom:12px; }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <div class="wrap">

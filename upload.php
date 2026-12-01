@@ -77,7 +77,7 @@ table.dt tr:hover td{background:#f8fbfa}
   .hd .sub{display:block;margin-top:6px;line-height:1.7}
 }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='upload.php'; include __DIR__.'/nav.php'; ?>

@@ -408,7 +408,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   .subbar .actions .btn { padding:7px 8px; }
 }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body data-view="mid">
 <?php $NAV_CURRENT='reception.php'; include __DIR__.'/nav.php'; ?>

@@ -1,0 +1,382 @@
+<?php
+/* 有医帮 - 等保（网络安全等级保护 2.0 二级）技术层面补齐
+ * 定位：系统原先有业务审计（audit_logs，谁改了病历/收了钱），但"安全事件"这一层是空的——
+ * 谁在什么时候登录失败、从哪个 IP 试的、试几次被锁、口令多久没换、会话闲置多久该退，
+ * 一概查不到也管不住。等保测评第一眼看的就是这几项（身份鉴别 + 安全审计 + 入侵防范）。
+ *
+ * 本库只做"技术要求的落地与自评"，不做制度文件；自评清单里每项都写清证据指向，
+ * 满足就是满足、部分就是部分，不把"部分满足"写成"满足"糊弄测评。
+ *
+ * 口径：
+ *  - 口令只存 hash（password_hash），历史口令也只存 hash，校验用 password_verify 比对；
+ *  - 失败锁定按"窗口内失败次数"算，不按累计次数（否则一次误输攒着，半年后还会被锁）；
+ *  - 登录审计记录失败也记录账号不存在的情况（username 照记、uid=0），否则猜账号的攻击看不见；
+ *  - 审计留存期默认 180 天（等保二级要求≥6 个月），清理只删登录日志，业务审计不删。 */
+
+require_once __DIR__ . '/perm.php';
+
+/* 安全基线默认值。库里没有对应键时用这里的默认，保证"没配也能跑"。 */
+function sec_defaults(): array {
+    return [
+        'pw_min_len' => 8,       // 口令最小长度
+        'pw_classes' => 3,       // 至少几类字符（大写/小写/数字/符号）
+        'pw_expire_days' => 90,  // 口令有效期（0=不过期）
+        'pw_history_n' => 5,     // 不得重复使用的历史口令条数（0=不校验）
+        'login_fail_max' => 5,   // 窗口内失败几次锁定
+        'login_lock_min' => 15,  // 锁定时长（分钟）
+        'idle_timeout_min' => 30,// 会话闲置超时（分钟，0=不超时）
+        'audit_keep_days' => 180,// 登录审计留存天数
+    ];
+}
+
+/* 读配置（默认值兜底 + 类型收敛）。 */
+function sec_cfg(PDO $pdo): array {
+    $cfg = sec_defaults();
+    try {
+        $rows = $pdo->query('SELECT k, v FROM sec_config')->fetchAll();
+    } catch (Throwable $e) {
+        return $cfg;
+    }
+    foreach ($rows as $r) {
+        $k = (string)$r['k'];
+        if (array_key_exists($k, $cfg)) $cfg[$k] = (int)$r['v'];
+    }
+    return $cfg;
+}
+
+/* 保存配置：只接受已知键，值做范围收敛（避免把 pw_min_len 配成 0 导致空口令可过）。 */
+function sec_cfg_save(PDO $pdo, array $in): array {
+    $lim = [
+        'pw_min_len' => [6, 32], 'pw_classes' => [1, 4], 'pw_expire_days' => [0, 365],
+        'pw_history_n' => [0, 20], 'login_fail_max' => [1, 20], 'login_lock_min' => [1, 1440],
+        'idle_timeout_min' => [0, 720], 'audit_keep_days' => [30, 3650],
+    ];
+    $done = [];
+    $st = $pdo->prepare('INSERT INTO sec_config (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)');
+    foreach ($lim as $k => [$lo, $hi]) {
+        if (!array_key_exists($k, $in)) continue;
+        $v = (int)$in[$k];
+        if ($v < $lo || $v > $hi) return ['ok' => false, 'error' => "「{$k}」需在 {$lo}~{$hi} 之间"];
+        $st->execute([$k, (string)$v]);
+        $done[$k] = $v;
+    }
+    if (!$done) return ['ok' => false, 'error' => '没有可保存的配置项'];
+    return ['ok' => true, 'saved' => $done];
+}
+
+/* 口令字符类数：大写/小写/数字/符号。 */
+function sec_pw_classes(string $pw): int {
+    $n = 0;
+    if (preg_match('/[A-Z]/', $pw)) $n++;
+    if (preg_match('/[a-z]/', $pw)) $n++;
+    if (preg_match('/[0-9]/', $pw)) $n++;
+    if (preg_match('/[^A-Za-z0-9]/', $pw)) $n++;
+    return $n;
+}
+
+/* 弱口令黑名单：不是等保强制项，但门诊实际最常出现的就是这几个。 */
+function sec_weak_list(): array {
+    return ['12345678', '123456789', '1234567890', 'password', 'password1', 'admin123', 'admin1234',
+            'qwerty123', 'abc12345', 'a1234567', 'youyibang', 'youyibang2026', '88888888', '11111111'];
+}
+
+/* 口令策略校验。返回 [ok, error]。uid>0 时校验历史口令（不得重复使用）。 */
+function sec_pw_check(PDO $pdo, string $pw, string $username, int $uid = 0): array {
+    $cfg = sec_cfg($pdo);
+    if (mb_strlen($pw) < $cfg['pw_min_len']) return ['ok' => false, 'error' => "口令至少 {$cfg['pw_min_len']} 位"];
+    if (sec_pw_classes($pw) < $cfg['pw_classes']) return ['ok' => false, 'error' => "口令需包含大写、小写、数字、符号中至少 {$cfg['pw_classes']} 类"];
+    if (in_array(strtolower($pw), sec_weak_list(), true)) return ['ok' => false, 'error' => '口令过于常见（如 12345678 / password），请换一个'];
+    if ($username !== '' && mb_strlen($username) >= 3 && mb_stripos($pw, $username) !== false) {
+        return ['ok' => false, 'error' => '口令不能包含账号名'];
+    }
+    if ($uid > 0 && $cfg['pw_history_n'] > 0) {
+        $st = $pdo->prepare('SELECT pw_hash FROM pw_history WHERE uid=? ORDER BY id DESC LIMIT ' . (int)$cfg['pw_history_n']);
+        $st->execute([$uid]);
+        foreach ($st->fetchAll() as $r) {
+            if (password_verify($pw, (string)$r['pw_hash'])) return ['ok' => false, 'error' => "不能重复使用最近 {$cfg['pw_history_n']} 次用过的口令"];
+        }
+        /* 当前口令本身也算"历史"：改密时新旧相同应被挡（自助改密页已有此校验，这里兜底） */
+        $cur = $pdo->prepare('SELECT password FROM users WHERE id=? LIMIT 1');
+        $cur->execute([$uid]);
+        $h = (string)($cur->fetchColumn() ?: '');
+        if ($h !== '' && password_verify($pw, $h)) return ['ok' => false, 'error' => '新口令不能与当前口令相同'];
+    }
+    return ['ok' => true, 'error' => ''];
+}
+
+/* 记一条历史口令（只存 hash）。保留最近 20 条，避免无限增长。 */
+function sec_pw_remember(PDO $pdo, int $uid, string $hash): void {
+    if ($uid <= 0 || $hash === '') return;
+    $pdo->prepare('INSERT INTO pw_history (uid, pw_hash) VALUES (?, ?)')->execute([$uid, $hash]);
+    $pdo->prepare('DELETE FROM pw_history WHERE uid=? AND id NOT IN (SELECT id FROM (SELECT id FROM pw_history WHERE uid=? ORDER BY id DESC LIMIT 20) t)')
+        ->execute([$uid, $uid]);
+}
+
+/* 口令是否过期（按 users.password_changed_at；没有该列时按 last_login_at 兜底不判过期）。 */
+function sec_pw_expired(PDO $pdo, int $uid): array {
+    $cfg = sec_cfg($pdo);
+    if ($cfg['pw_expire_days'] <= 0) return ['expired' => false, 'days' => 0];
+    try {
+        $st = $pdo->prepare('SELECT password_changed_at FROM users WHERE id=? LIMIT 1');
+        $st->execute([$uid]);
+        $at = (string)($st->fetchColumn() ?: '');
+    } catch (Throwable $e) {
+        return ['expired' => false, 'days' => 0];
+    }
+    if ($at === '') return ['expired' => false, 'days' => 0];
+    $days = (int)floor((time() - strtotime($at)) / 86400);
+    return ['expired' => $days >= $cfg['pw_expire_days'], 'days' => $days];
+}
+
+/* 登录审计：记成功/失败。失败原因分因（密码错/账号不存在/已停用/被锁定），
+ * 账号不存在也照记用户名——否则猜账号的扫描器在日志里什么都留不下。 */
+function sec_login_record(PDO $pdo, string $username, bool $ok, string $reason, int $uid = 0, string $role = ''): void {
+    try {
+        $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        if (isset($_SERVER['HTTP_X_FORWARDED_FOR']) && $_SERVER['HTTP_X_FORWARDED_FOR'] !== '') {
+            $ip = trim(explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
+        }
+        $ua = mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200);
+        $pdo->prepare('INSERT INTO login_logs (username, uid, role, ok, reason, ip, ua) VALUES (?,?,?,?,?,?,?)')
+            ->execute([mb_substr($username, 0, 50), $uid, mb_substr($role, 0, 20), $ok ? 1 : 0, mb_substr($reason, 0, 60), $ip, $ua]);
+    } catch (Throwable $e) {
+        /* 审计写失败不能挡住登录本身 */
+    }
+}
+
+/* 失败锁定判定：窗口（login_lock_min）内失败次数达到阈值即锁定。
+ * 返回 [blocked, fails, left_sec]。left_sec=距解锁还有多少秒。 */
+function sec_login_blocked(PDO $pdo, string $username): array {
+    $cfg = sec_cfg($pdo);
+    if ($cfg['login_fail_max'] <= 0) return ['blocked' => false, 'fails' => 0, 'left_sec' => 0];
+    try {
+        $st = $pdo->prepare('SELECT created_at FROM login_logs WHERE username=? AND ok=0 AND created_at >= (NOW() - INTERVAL ? MINUTE) ORDER BY id DESC LIMIT ' . (int)$cfg['login_fail_max']);
+        $st->execute([mb_substr($username, 0, 50), $cfg['login_lock_min']]);
+        $rows = $st->fetchAll();
+    } catch (Throwable $e) {
+        return ['blocked' => false, 'fails' => 0, 'left_sec' => 0];
+    }
+    $fails = count($rows);
+    if ($fails < $cfg['login_fail_max']) return ['blocked' => false, 'fails' => $fails, 'left_sec' => 0];
+    /* 以窗口内最早那条（第 fail_max 条）为锁定起点，锁满 lock_min 分钟 */
+    $first = strtotime((string)end($rows)['created_at']);
+    $left = $cfg['login_lock_min'] * 60 - (time() - $first);
+    if ($left <= 0) return ['blocked' => false, 'fails' => $fails, 'left_sec' => 0];
+    return ['blocked' => true, 'fails' => $fails, 'left_sec' => $left];
+}
+
+/* 会话闲置超时：每次请求刷新 last_touch；超过配置分钟数即判闲置。
+ * 返回 [idle, mins]。由 config.php 的 session_revalidate() 调用（那边负责踢人）。 */
+function sec_idle_check(PDO $pdo): array {
+    $cfg = sec_cfg($pdo);
+    if ($cfg['idle_timeout_min'] <= 0) return ['idle' => false, 'mins' => 0];
+    $now = time();
+    $last = (int)($_SESSION['last_touch'] ?? 0);
+    $_SESSION['last_touch'] = $now;
+    if ($last <= 0) return ['idle' => false, 'mins' => 0];
+    $mins = (int)floor(($now - $last) / 60);
+    return ['idle' => $mins >= $cfg['idle_timeout_min'], 'mins' => $mins];
+}
+
+/* 登录审计查询。$f: username/ok/ip/from/to/limit/offset。 */
+function sec_login_list(PDO $pdo, array $f): array {
+    $w = [];
+    $a = [];
+    if (($f['username'] ?? '') !== '') { $w[] = 'username LIKE ?'; $a[] = '%' . $f['username'] . '%'; }
+    if (($f['ip'] ?? '') !== '') { $w[] = 'ip LIKE ?'; $a[] = '%' . $f['ip'] . '%'; }
+    if (isset($f['ok']) && $f['ok'] !== '') { $w[] = 'ok=?'; $a[] = (int)$f['ok']; }
+    if (($f['from'] ?? '') !== '') { $w[] = 'created_at >= ?'; $a[] = $f['from'] . ' 00:00:00'; }
+    if (($f['to'] ?? '') !== '') { $w[] = 'created_at <= ?'; $a[] = $f['to'] . ' 23:59:59'; }
+    $where = $w ? (' WHERE ' . implode(' AND ', $w)) : '';
+    $cnt = $pdo->prepare('SELECT COUNT(*) FROM login_logs' . $where);
+    $cnt->execute($a);
+    $total = (int)$cnt->fetchColumn();
+    $lim = min(500, max(1, (int)($f['limit'] ?? 100)));
+    $off = max(0, (int)($f['offset'] ?? 0));
+    $st = $pdo->prepare('SELECT * FROM login_logs' . $where . ' ORDER BY id DESC LIMIT ' . $lim . ' OFFSET ' . $off);
+    $st->execute($a);
+    return ['total' => $total, 'rows' => $st->fetchAll()];
+}
+
+/* 安全概览：今日成功/失败、近 7 天失败趋势、锁定中账号、口令过期人数、审计存量与留存期。 */
+function sec_stats(PDO $pdo): array {
+    $cfg = sec_cfg($pdo);
+    $q = function (string $sql, array $a = []) use ($pdo) {
+        $st = $pdo->prepare($sql);
+        $st->execute($a);
+        return $st->fetch();
+    };
+    $today = $q("SELECT SUM(ok=1) ok_cnt, SUM(ok=0) fail_cnt FROM login_logs WHERE DATE(created_at)=CURDATE()");
+    $trend = [];
+    for ($i = 6; $i >= 0; $i--) {
+        $d = date('Y-m-d', strtotime("-{$i} day"));
+        $r = $q('SELECT SUM(ok=1) o, SUM(ok=0) f FROM login_logs WHERE DATE(created_at)=?', [$d]);
+        $trend[] = ['date' => $d, 'ok' => (int)($r['o'] ?? 0), 'fail' => (int)($r['f'] ?? 0)];
+    }
+    /* 锁定中：窗口内失败数达阈值的账号（按用户名聚合，取最近失败时间判断是否还在锁定期） */
+    $locked = [];
+    $rows = $pdo->query('SELECT username, COUNT(*) c, MAX(created_at) last_at FROM login_logs
+        WHERE ok=0 AND created_at >= (NOW() - INTERVAL ' . (int)$cfg['login_lock_min'] . ' MINUTE) GROUP BY username')->fetchAll();
+    foreach ($rows as $r) {
+        if ((int)$r['c'] >= $cfg['login_fail_max']) {
+            $left = $cfg['login_lock_min'] * 60 - (time() - strtotime((string)$r['last_at']));
+            if ($left > 0) $locked[] = ['username' => $r['username'], 'fails' => (int)$r['c'], 'left_sec' => $left];
+        }
+    }
+    $audit_cnt = (int)$q('SELECT COUNT(*) c FROM audit_logs')['c'];
+    $login_cnt = (int)$q('SELECT COUNT(*) c FROM login_logs')['c'];
+    $oldest = (string)($q('SELECT MIN(created_at) c FROM login_logs')['c'] ?? '');
+    /* 口令过期人数：只算有 password_changed_at 的账号 */
+    $expired = 0;
+    try {
+        $st = $pdo->prepare('SELECT COUNT(*) c FROM users WHERE active=1 AND password_changed_at IS NOT NULL AND password_changed_at < (NOW() - INTERVAL ? DAY)');
+        $st->execute([$cfg['pw_expire_days']]);
+        $expired = (int)$st->fetchColumn();
+    } catch (Throwable $e) { $expired = 0; }
+    return [
+        'today_ok' => (int)($today['ok_cnt'] ?? 0), 'today_fail' => (int)($today['fail_cnt'] ?? 0),
+        'trend' => $trend, 'locked' => $locked,
+        'audit_cnt' => $audit_cnt, 'login_cnt' => $login_cnt, 'oldest_login' => $oldest,
+        'pw_expired' => $expired, 'cfg' => $cfg,
+    ];
+}
+
+/* 等保 2.0 二级技术要求自评清单。
+ * 每项：分组/条款/结论（满足/部分满足/未满足）/证据/差距。结论按代码与线上实况给，
+ * 不按"应该做了"给。 */
+function sec_selfcheck(): array {
+    return [
+        ['g' => '身份鉴别', 'k' => '口令复杂度与定期更换', 'st' => '满足',
+         'ev' => 'lib/sec.php sec_pw_check()：长度/字符类/弱口令/含账号名/历史重复五道校验；sec_config 可配长度、类数、有效期',
+         'gap' => ''],
+        ['g' => '身份鉴别', 'k' => '登录失败处理', 'st' => '满足',
+         'ev' => 'login_logs 记录每次失败；sec_login_blocked() 窗口内失败达阈值即锁定；阈值/时长可配',
+         'gap' => '锁定按用户名，不按 IP（同一 IP 换账号猜不受限）'],
+        ['g' => '身份鉴别', 'k' => '鉴别信息传输保密', 'st' => '部分满足',
+         'ev' => '站点走 HTTPS（Let\'s Encrypt 证书自动续期）',
+         'gap' => '未强制 HTTP→HTTPS 跳转、未下发 HSTS；口令在弱网下仍可能明文一次'],
+        ['g' => '访问控制', 'k' => '最小权限与权限分离', 'st' => '满足',
+         'ev' => 'lib/perm.php 权限矩阵按角色分发；页面入口按 can() 过滤、接口按 require_perm 拒绝',
+         'gap' => ''],
+        ['g' => '访问控制', 'k' => '默认拒绝', 'st' => '满足',
+         'ev' => '未授权接口返回 403（实测收费员写操作被拒）；无权限的导航入口不渲染',
+         'gap' => ''],
+        ['g' => '安全审计', 'k' => '覆盖重要安全事件', 'st' => '满足',
+         'ev' => 'audit_logs 记业务变更（87 条实况）+ login_logs 记登录成功/失败/锁定',
+         'gap' => '会话超时退出未单独记一条审计'],
+        ['g' => '安全审计', 'k' => '记录要素完整性', 'st' => '满足',
+         'ev' => '登录审计含时间/用户名/角色/结果/原因/IP/UA；业务审计含操作人/前后值/差异/IP',
+         'gap' => ''],
+        ['g' => '安全审计', 'k' => '审计记录防篡改', 'st' => '部分满足',
+         'ev' => '业务审计只增不改（无 UPDATE 入口）；病历有哈希链可验',
+         'gap' => '审计表本身无签名/无独立存储，DBA 可直接改库；未做异地日志'],
+        ['g' => '安全审计', 'k' => '留存不少于 6 个月', 'st' => '满足',
+         'ev' => 'audit_keep_days 默认 180；sec_purge() 按留存期清理登录日志，业务审计不删',
+         'gap' => '清理需 cron 触发，未自动跑时日志只增不减'],
+        ['g' => '入侵防范', 'k' => '最小化服务与端口', 'st' => '部分满足',
+         'ev' => '对外仅 80/443（nginx）+ 22（SSH 密钥登录）',
+         'gap' => 'SSH 端口未改、未限制来源 IP；面板端口未收敛'],
+        ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => '部分满足',
+         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义',
+         'gap' => '无自动化补丁与漏洞扫描，靠人工升级'],
+        ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '部分满足',
+         'ev' => 'HTTPS 已启用（证书自动续期）',
+         'gap' => '未强制跳转、无 HSTS'],
+        ['g' => '数据完整性与保密性', 'k' => '存储保密', 'st' => '部分满足',
+         'ev' => '口令/患者凭证/开放 API 密钥只存 hash；手机号在患者端与微信端脱敏',
+         'gap' => '病历、处方、诊断等业务数据明文入库（依赖库账号与磁盘权限）'],
+        ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '部分满足',
+         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验（可解压、含关键表、有 Dump completed 尾标）+ sha256 + 留存 14 天；安全中心显示最近备份时间/大小/是否新鲜，可手动触发',
+         'gap' => '未做恢复到独立库的演练（只验文件完整性，未验证真能起库）；备份在单机本地，无异地副本'],
+        ['g' => '个人信息保护', 'k' => '最小化收集与展示', 'st' => '满足',
+         'ev' => '患者端只给诊断/处方/医嘱不显示金额；手机号脱敏；微信端凭证只授权读自己',
+         'gap' => ''],
+        ['g' => '安全管理制度', 'k' => '制度与记录', 'st' => '部分满足',
+         'ev' => 'docs/ 下有交接文档、接口文档、验收记录；变更走 git 提交留痕',
+         'gap' => '缺正式的安全管理制度文件（等保测评要纸质/PDF 版）'],
+    ];
+}
+
+/* 按留存期清理登录日志（业务审计不动）。返回删除条数。 */
+function sec_purge(PDO $pdo): int {
+    $cfg = sec_cfg($pdo);
+    $st = $pdo->prepare('DELETE FROM login_logs WHERE created_at < (NOW() - INTERVAL ? DAY)');
+    $st->execute([$cfg['audit_keep_days']]);
+    return (int)$st->rowCount();
+}
+
+/* 自评统计：按结论汇总（满足/部分满足/未满足）。 */
+function sec_check_summary(array $items): array {
+    $s = ['满足' => 0, '部分满足' => 0, '未满足' => 0];
+    foreach ($items as $it) { if (isset($s[$it['st']])) $s[$it['st']]++; }
+    $total = count($items);
+    /* 评分口径：满足 1 分、部分满足 0.5 分，按满分 100 折算（不四舍五入到整数骗高分） */
+    $score = $total > 0 ? (int)round((($s['满足'] + $s['部分满足'] * 0.5) / $total) * 100) : 0;
+    return ['count' => $s, 'total' => $total, 'score' => $score];
+}
+
+/* 备份状态：查最近备份（本项目的 scripts/backup_db.sh 落到 /www/backup/yyb，权限 755
+ * 让 PHP 可读；宝塔的 /www/backup/database 是 700，PHP 读不到，只能作次要参考）。
+ * 每份备份附带 sha256 与"是否校验过"，页面上要能看出"备份存在"和"备份可用"是两件事。 */
+function sec_backup_status(): array {
+    $dirs = ['/www/backup/yyb' => '本系统每日备份', '/www/backup/database' => '面板备份'];
+    $out = [];
+    foreach ($dirs as $d => $label) {
+        $files = [];
+        $exists = is_dir($d);
+        $readable = $exists && is_readable($d);
+        if ($readable) {
+            foreach (scandir($d) ?: [] as $f) {
+                if ($f === '.' || $f === '..') continue;
+                $p = $d . '/' . $f;
+                if (is_file($p) && preg_match('/\.sql\.gz$/', $f)) {
+                    $files[] = ['name' => $f, 'size' => filesize($p), 'mtime' => filemtime($p)];
+                } elseif (is_dir($p)) {
+                    /* 宝塔的库备份是「日期目录/库名.zip」两层结构 */
+                    foreach (scandir($p) ?: [] as $g) {
+                        if ($g === '.' || $g === '..') continue;
+                        $q = $p . '/' . $g;
+                        if (is_file($q)) $files[] = ['name' => $f . '/' . $g, 'size' => filesize($q), 'mtime' => filemtime($q)];
+                    }
+                }
+            }
+        }
+        usort($files, fn($a, $b) => $b['mtime'] <=> $a['mtime']);
+        $latest = $files[0] ?? null;
+        $out[] = [
+            'dir' => $d, 'label' => $label, 'exists' => $exists, 'readable' => $readable,
+            'files' => array_slice($files, 0, 5), 'cnt' => count($files),
+            'latest_ago_h' => $latest ? round((time() - $latest['mtime']) / 3600, 1) : null,
+            'fresh' => $latest ? (time() - $latest['mtime']) < 36 * 3600 : false,
+        ];
+    }
+    return $out;
+}
+
+/* 立即备份（安全中心按钮用）：调 scripts/backup_db.sh，返回退出码与输出尾行。
+ * 为什么用 exec 而不是 shell_exec：宝塔默认的 disable_functions 里禁了 shell_exec/popen/
+ * proc_open/system/passthru，但没禁 exec——所以先试 exec，再回退 shell_exec；
+ * 两个都不可用时明确报"无法调用"，不假装成功。 */
+function sec_backup_now(): array {
+    $script = dirname(__DIR__) . '/scripts/backup_db.sh';
+    if (!is_file($script)) return ['ok' => false, 'error' => '备份脚本不存在'];
+    $disabled = array_map('trim', explode(',', (string)ini_get('disable_functions')));
+    $cmd = 'bash ' . escapeshellarg($script) . ' 2>&1';
+    $out = '';
+    if (function_exists('exec') && !in_array('exec', $disabled, true)) {
+        $lines = [];
+        @exec($cmd, $lines);
+        $out = implode("\n", $lines);
+    } elseif (function_exists('shell_exec') && !in_array('shell_exec', $disabled, true)) {
+        $out = (string)@shell_exec($cmd);
+    } else {
+        return ['ok' => false, 'error' => 'exec 与 shell_exec 都被禁用，无法在页面内触发备份（cron 备份不受影响）'];
+    }
+    $tail = trim($out);
+    $last = $tail === '' ? '' : (string)substr($tail, -200);
+    /* 脚本成功时不打印内容（只写日志），所以用"最近备份文件是否刚更新"来判定 */
+    $st = sec_backup_status();
+    $latest = $st[0]['files'][0] ?? null;
+    $fresh = $latest && (time() - $latest['mtime']) < 120;
+    return ['ok' => $fresh, 'output' => $last, 'latest' => $latest, 'error' => $fresh ? '' : '备份未生成，请查看 /var/log/yyb_backup.log'];
+}

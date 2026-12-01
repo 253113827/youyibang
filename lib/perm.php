@@ -9,7 +9,7 @@ function perm_matrix(): array {
         'admin'     => ['*'],
         'doctor'    => ['opd_edit', 'tpl_manage', 'audit_view', 'queue_manage', 'report_view', 'export_data',
                         'followup_view', 'followup_edit', 'patient_edit', 'decoction_view', 'member_view',
-                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit', 'kb_view', 'clinic_view', 'daily_view', 'daily_push', 'tongue_view', 'tongue_edit', 'lab_view', 'lab_edit', 'mkt_view', 'mkt_edit', 'comm_view', 'comm_edit', 'wx_token'],
+                        'therapy_view', 'trace_view', 'ins_view', 'emr_sign', 'reg_view', 'reg_edit', 'kb_view', 'clinic_view', 'daily_view', 'daily_push', 'tongue_view', 'tongue_edit', 'lab_view', 'lab_edit', 'mkt_view', 'mkt_edit', 'comm_view', 'comm_edit', 'wx_token', 'sec_view'],
         'cashier'   => ['charge_pay', 'charge_refund', 'charge_void', 'cashier_close', 'audit_view', 'report_view', 'export_data',
                         'followup_view', 'queue_manage', 'decoction_view', 'decoction_edit',
                         'member_view', 'member_edit', 'therapy_view', 'therapy_edit', 'trace_view', 'trace_edit', 'ins_view', 'ins_edit',
@@ -42,7 +42,8 @@ function perm_labels(): array {
         'lab_view' => '检验结果查看', 'lab_edit' => '检验结果录入与写入病历',
         'mkt_view' => '营销触达查看（人群/活动/效果）', 'mkt_edit' => '营销活动创建/执行/导出推送',
         'comm_view' => '业绩提成查看与导出', 'comm_edit' => '提成规则维护与月度核算/审核发放',
-        'wx_token' => '患者微信端链接发放与撤销'];
+        'wx_token' => '患者微信端链接发放与撤销',
+        'sec_view' => '安全中心查看（登录审计/自评/基线）', 'sec_edit' => '安全基线调整与日志清理'];
 }
 /* 当前登录身份。会话里的 role 由 need_login() 的会话复核按库刷新过，取到的即最新值 */
 function current_user(): array {

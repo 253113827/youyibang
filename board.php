@@ -56,7 +56,7 @@ body { background:#0d1b2a; color:#e8eef5; font-family:-apple-system,BlinkMacSyst
 .tip { font-size:12px; color:#8fa6bd; padding:2px 0 0; }
 @media (max-width:1100px) { .wrap { grid-template-columns:1fr; } .now .num { font-size:96px; } }
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <div class="top">

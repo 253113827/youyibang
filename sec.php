@@ -1,0 +1,290 @@
+<?php
+/* 有医帮 - 安全中心（等保 2.0 二级技术要求：自评 + 登录审计 + 安全基线）
+ * 定位：业务审计（audit.php）回答"谁改了什么"；这里回答"谁进来了、谁没进来、口令还合规吗、
+ * 会话多久该退、备份有没有"。等保测评第一眼看的就是这几项。
+ * 权限：sec_view（管理员/医生）；基线调整与日志清理要 sec_edit（仅管理员）。 */
+require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/sec.php';
+need_login();
+if (!can('sec_view')) { header('Location: index.php'); exit; }
+$me = current_user();
+$cfg = sec_cfg(db());
+$exp = sec_pw_expired(db(), (int)$me['uid']);
+?>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>有医帮 - 安全中心</title>
+<style>
+:root { --nav-blue:#33538f; --primary:#2b7de1; --green:#00b578; --warn:#d48806; --danger:#c0392b; --line:#e8e8e8; }
+* { box-sizing:border-box; }
+body { margin:0; font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#eef1f6; color:#333; }
+button { font-family:inherit; }
+.subbar { display:flex; align-items:center; gap:8px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:var(--navh,46px); z-index:40; flex-wrap:wrap; }
+.subbar input, .subbar select { padding:5px 8px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; }
+.btn { border:1px solid transparent; border-radius:4px; padding:6px 14px; cursor:pointer; font-size:13px; background:#fff; color:#333; }
+.btn.primary { background:var(--primary); color:#fff; }
+.btn.gray { background:#f5f5f5; color:#666; border-color:#d9d9d9; }
+.btn.danger { background:#fff; color:var(--danger); border-color:#e8c4c4; }
+.btn[disabled] { opacity:.5; cursor:not-allowed; }
+.wrap { padding:14px; }
+.card { background:#fff; border:1px solid var(--line); border-radius:6px; margin-bottom:12px; }
+.card h3 { margin:0; padding:10px 14px; font-size:13px; font-weight:600; border-bottom:1px solid var(--line); background:#fafbfc; border-radius:6px 6px 0 0; display:flex; align-items:center; gap:8px; }
+.card h3 .n { margin-left:auto; font-weight:400; font-size:12px; color:#888; }
+.card .body { padding:12px 14px; }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:12px; }
+.kpi { background:#fff; border:1px solid var(--line); border-radius:6px; padding:12px 14px; }
+.kpi .l { font-size:12px; color:#888; }
+.kpi .v { font-size:22px; font-weight:700; margin-top:4px; }
+.kpi .s { font-size:11px; color:#aaa; margin-top:2px; }
+.kpi.warn .v { color:var(--warn); }
+.kpi.danger .v { color:var(--danger); }
+.kpi.good .v { color:var(--green); }
+table.t { width:100%; border-collapse:collapse; font-size:12px; }
+table.t th { text-align:left; padding:7px 8px; background:#f7f8fa; border-bottom:1px solid var(--line); font-weight:600; color:#555; white-space:nowrap; }
+table.t td { padding:7px 8px; border-bottom:1px solid #f4f4f4; vertical-align:top; }
+table.t tr:hover td { background:#fafcff; }
+.tag { font-size:10px; border-radius:3px; padding:1px 5px; white-space:nowrap; }
+.tag.g { background:#e8f8ef; color:#00875a; }
+.tag.y { background:#fff4e0; color:#ad6800; }
+.tag.r { background:#fde8e8; color:#c0392b; }
+.tag.d { background:#f0f0f0; color:#777; }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#666; }
+.ev { color:#666; font-size:11.5px; }
+.gap { color:#a06000; font-size:11.5px; }
+.empty { padding:26px; text-align:center; color:#aaa; }
+.pgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; }
+.pitem { border:1px solid var(--line); border-radius:6px; padding:10px 12px; }
+.pitem label { display:block; font-size:12px; color:#555; margin-bottom:4px; }
+.pitem .hint { font-size:11px; color:#999; margin-top:3px; }
+.pitem input { width:100%; padding:6px 8px; border:1px solid #d9d9d9; border-radius:4px; font:inherit; }
+.grp { font-size:12px; font-weight:600; color:#33538f; background:#f4f7fc; padding:6px 8px; }
+.warnbar { background:#fff8e6; border:1px solid #ffe1a8; color:#8a5a12; padding:8px 12px; border-radius:6px; font-size:12.5px; margin-bottom:12px; }
+</style>
+<link rel="stylesheet" href="assets/mobile.css?v=2">
+</head>
+<body>
+<?php $NAV_CURRENT='sec.php'; include __DIR__.'/nav.php'; ?>
+
+<div class="subbar">
+  <input type="date" id="f_from" title="起始日期">
+  <span style="font-size:12px;color:#999">至</span>
+  <input type="date" id="f_to" title="截止日期">
+  <input id="f_user" placeholder="账号（支持模糊）" style="width:150px">
+  <select id="f_ok"><option value="">全部结果</option><option value="1">仅成功</option><option value="0">仅失败</option></select>
+  <button class="btn primary" onclick="loadLogins()">查询</button>
+  <button class="btn gray" onclick="resetFilter()">重置</button>
+  <button class="btn gray" onclick="exportLogs()">导出 CSV</button>
+  <?php if (can('sec_edit')): ?><button class="btn danger" onclick="purge()">按留存期清理</button><?php endif; ?>
+  <span style="margin-left:auto;font-size:12px;color:#888" id="roleChip"></span>
+</div>
+
+<div class="wrap">
+  <?php if ($exp['expired']): ?>
+    <div class="warnbar">你的口令已使用 <b><?= $exp['days'] ?></b> 天（策略要求 <?= $cfg['pw_expire_days'] ?> 天更换）。请到 <a href="account.php">我的账号</a> 改密。</div>
+  <?php endif; ?>
+
+  <div class="kpis" id="kpis"><div class="empty">加载中…</div></div>
+
+  <div class="card">
+    <h3>等保 2.0 二级技术要求自评 <span class="n" id="scSum"></span></h3>
+    <div class="body" style="padding:0" id="selfcheck"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="card">
+    <h3>登录审计 <span class="n" id="lgCnt">—</span></h3>
+    <div class="body" style="padding:0" id="logins"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="card">
+    <h3>安全基线 <?php if (!can('sec_edit')): ?><span class="n">仅管理员可改</span><?php endif; ?></h3>
+    <div class="body">
+      <div class="pgrid" id="policy"></div>
+      <?php if (can('sec_edit')): ?>
+        <div style="margin-top:12px"><button class="btn primary" onclick="savePolicy()">保存基线</button>
+          <span style="font-size:11.5px;color:#999;margin-left:8px">保存后立即对下一次登录/请求生效</span></div>
+      <?php endif; ?>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>数据备份状态 <span class="n"><?php if (can('sec_edit')): ?><button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="backupNow()">立即备份</button><?php endif; ?></span></h3>
+    <div class="body" style="padding:0" id="backup"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
+<script>
+var A = 'api.php?act=';
+var S = { cfg: null, canEdit: <?= can('sec_edit') ? 'true' : 'false' ?> };
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];}); }
+function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function money0(n){ return Number(n||0).toLocaleString('zh-CN'); }
+var ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费员', pharmacy:'药房', assistant:'前台' };
+
+function loadAll(){
+  fetch(A+'sec_stats').then(function(r){return r.json();}).then(function(j){
+    if (j.error) { $('kpis').innerHTML = '<div class="empty">'+esc(j.error)+'</div>'; return; }
+    renderKpis(j);
+    S.cfg = j.cfg;
+    renderPolicy(j.cfg);
+    renderBackup(j.backup || []);
+    $('roleChip').textContent = '当前：' + (ROLE_CN[j.me && j.me.role] || '');
+  });
+  fetch(A+'sec_selfcheck').then(function(r){return r.json();}).then(function(j){ renderSelfcheck(j); });
+  loadLogins();
+}
+
+function renderKpis(j){
+  var sc = j.selfcheck || {count:{},score:0,total:0};
+  var items = [
+    ['今日登录成功', j.today_ok, 'ok', ''],
+    ['今日登录失败', j.today_fail, j.today_fail > 0 ? 'warn' : 'good', '含账号不存在'],
+    ['锁定中账号', (j.locked||[]).length, (j.locked||[]).length ? 'danger' : 'good', '窗口内失败达阈值'],
+    ['口令过期账号', j.pw_expired, j.pw_expired > 0 ? 'warn' : 'good', '按 ' + (j.cfg?j.cfg.pw_expire_days:0) + ' 天策略'],
+    ['登录审计存量', money0(j.login_cnt), 'ok', j.oldest_login ? ('最早 ' + j.oldest_login) : '暂无记录'],
+    ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
+  ];
+  var h = '';
+  items.forEach(function(it){
+    h += '<div class="kpi '+it[2]+'"><div class="l">'+esc(it[0])+'</div><div class="v">'+esc(it[1])+'</div><div class="s">'+esc(it[3])+'</div></div>';
+  });
+  $('kpis').innerHTML = h;
+}
+
+function stTag(st){
+  var m = { '满足':'g', '部分满足':'y', '未满足':'r' };
+  return '<span class="tag '+(m[st]||'d')+'">'+esc(st)+'</span>';
+}
+
+function renderSelfcheck(j){
+  if (!j || j.error) { $('selfcheck').innerHTML = '<div class="empty">'+esc(j&&j.error||'加载失败')+'</div>'; return; }
+  var s = j.summary;
+  $('scSum').textContent = '得分 ' + s.score + '（满足 ' + s.count['满足'] + ' · 部分 ' + s.count['部分满足'] + ' · 未满足 ' + s.count['未满足'] + '）';
+  /* 分组并入条款列（"身份鉴别 · 口令复杂度与定期更换"）：单列分组在窄屏卡片化时
+   * 同组后续项会出现一行空白标签，桌面也白占一列。 */
+  var h = '<table class="t mtcard"><thead><tr><th style="width:220px">条款</th><th style="width:74px">结论</th><th>证据</th><th style="width:230px">差距</th></tr></thead><tbody>';
+  (j.items||[]).forEach(function(it){
+    h += '<tr><td data-l="条款"><span class="grp" style="display:inline-block;margin-right:6px">'+esc(it.g)+'</span>'+esc(it.k)+'</td>'
+      + '<td data-l="结论">'+stTag(it.st)+'</td>'
+      + '<td data-l="证据" class="ev">'+esc(it.ev)+'</td><td data-l="差距" class="gap">'+esc(it.gap||'—')+'</td></tr>';
+  });
+  h += '</tbody></table>';
+  $('selfcheck').innerHTML = h;
+}
+
+function loadLogins(){
+  var q = 'sec_login_list&limit=100'
+    + '&from=' + encodeURIComponent($('f_from').value || '')
+    + '&to=' + encodeURIComponent($('f_to').value || '')
+    + '&username=' + encodeURIComponent($('f_user').value || '')
+    + '&ok=' + encodeURIComponent($('f_ok').value || '');
+  fetch(A+q).then(function(r){return r.json();}).then(function(j){
+    if (j.error) { $('logins').innerHTML = '<div class="empty">'+esc(j.error)+'</div>'; return; }
+    $('lgCnt').textContent = '共 ' + j.total + ' 条（显示最近 ' + j.rows.length + ' 条）';
+    if (!j.rows.length) { $('logins').innerHTML = '<div class="empty">没有符合条件的记录</div>'; return; }
+    var h = '<table class="t mtcard"><thead><tr><th style="width:140px">时间</th><th>账号</th><th>角色</th><th>结果</th><th>原因</th><th>来源 IP</th><th>浏览器</th></tr></thead><tbody>';
+    j.rows.forEach(function(r){
+      var okTag = r.ok == 1 ? '<span class="tag g">成功</span>' : '<span class="tag r">失败</span>';
+      h += '<tr><td data-l="时间" class="mono">'+esc(r.created_at)+'</td>'
+        + '<td data-l="账号">'+esc(r.username)+(r.uid > 0 ? '' : ' <span class="tag d">未匹配</span>')+'</td>'
+        + '<td data-l="角色">'+esc(ROLE_CN[r.role] || r.role || '—')+'</td><td data-l="结果">'+okTag+'</td>'
+        + '<td data-l="原因">'+esc(r.reason || '—')+'</td>'
+        + '<td data-l="来源IP" class="mono">'+esc(r.ip)+'</td>'
+        + '<td data-l="浏览器" class="ev" title="'+esc(r.ua)+'">'+esc((r.ua||'').slice(0,46))+'</td></tr>';
+    });
+    h += '</tbody></table>';
+    $('logins').innerHTML = h;
+  });
+}
+
+function resetFilter(){
+  $('f_from').value = ''; $('f_to').value = ''; $('f_user').value = ''; $('f_ok').value = '';
+  loadLogins();
+}
+
+function exportLogs(){
+  var q = 'sec_login_export'
+    + '&from=' + encodeURIComponent($('f_from').value || '')
+    + '&to=' + encodeURIComponent($('f_to').value || '')
+    + '&username=' + encodeURIComponent($('f_user').value || '')
+    + '&ok=' + encodeURIComponent($('f_ok').value || '');
+  window.location = A + q;
+}
+
+function purge(){
+  if (!confirm('按留存期清理登录日志？业务审计（audit_logs）不受影响。')) return;
+  var fd = new FormData(); fd.append('act','sec_purge');
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    if (j.error) return alert(j.error);
+    alert('已清理 ' + j.deleted + ' 条过期登录日志');
+    loadAll();
+  });
+}
+
+var PITEMS = [
+  ['pw_min_len','口令最小长度','位','6~32'],
+  ['pw_classes','至少字符类数','类（大写/小写/数字/符号）','1~4'],
+  ['pw_expire_days','口令有效期','天（0=不过期）','0~365'],
+  ['pw_history_n','禁止重复历史口令','条（0=不校验）','0~20'],
+  ['login_fail_max','登录失败锁定阈值','次','1~20'],
+  ['login_lock_min','锁定时长','分钟','1~1440'],
+  ['idle_timeout_min','会话闲置超时','分钟（0=不超时）','0~720'],
+  ['audit_keep_days','登录审计留存','天（等保要求≥180）','30~3650']
+];
+
+function renderPolicy(cfg){
+  var h = '';
+  PITEMS.forEach(function(it){
+    var v = cfg && cfg[it[0]] != null ? cfg[it[0]] : '';
+    h += '<div class="pitem"><label>'+esc(it[1])+'</label><input type="number" id="p_'+it[0]+'" value="'+esc(v)+'"'
+      + (S.canEdit ? '' : ' disabled') + '><div class="hint">'+esc(it[2])+' · '+esc(it[3])+'</div></div>';
+  });
+  $('policy').innerHTML = h;
+}
+
+function savePolicy(){
+  var fd = new FormData(); fd.append('act','sec_policy_save');
+  PITEMS.forEach(function(it){ fd.append(it[0], $('p_'+it[0]).value); });
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    if (j.error) return alert(j.error);
+    S.cfg = j.cfg; renderPolicy(j.cfg);
+    alert('安全基线已保存');
+    loadAll();
+  });
+}
+
+function renderBackup(list){
+  if (!list.length) { $('backup').innerHTML = '<div class="empty">未配置备份目录</div>'; return; }
+  var h = '<table class="t"><thead><tr><th>目录</th><th>用途</th><th>状态</th><th>最近备份</th><th>大小</th><th>时间</th><th>新鲜度</th></tr></thead><tbody>';
+  list.forEach(function(d){
+    var f = (d.files||[])[0];
+    var stTag = d.exists && d.readable ? '<span class="tag g">可读</span>' : (d.exists ? '<span class="tag y">存在但不可读</span>' : '<span class="tag r">未找到</span>');
+    var fresh = f ? (d.fresh ? '<span class="tag g">36 小时内</span>' : '<span class="tag r">'+d.latest_ago_h+' 小时前</span>') : '<span class="tag d">无</span>';
+    h += '<tr><td class="mono">'+esc(d.dir)+'</td><td>'+esc(d.label||'')+'</td><td>'+stTag+'</td>'
+      + '<td class="mono">'+esc(f ? f.name : '—')+'</td>'
+      + '<td>'+(f ? (f.size/1048576).toFixed(2)+' MB' : '—')+'</td>'
+      + '<td class="mono">'+(f ? new Date(f.mtime*1000).toLocaleString('zh-CN') : '—')+'</td>'
+      + '<td>'+fresh+'</td></tr>';
+  });
+  h += '</tbody></table>';
+  $('backup').innerHTML = h;
+}
+
+function backupNow(){
+  if (!confirm('立即执行一次数据库备份？约需数秒。')) return;
+  var fd = new FormData(); fd.append('act','sec_backup_now');
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    if (j.error) return alert('备份失败：' + j.error);
+    alert('备份完成：' + (j.latest ? j.latest.name : ''));
+    loadAll();
+  });
+}
+
+loadAll();
+</script>
+</body>
+</html>

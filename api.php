@@ -27,6 +27,7 @@ require __DIR__ . '/lib/lab.php';
 require __DIR__ . '/lib/mkt.php';
 require __DIR__ . '/lib/comm.php';
 require __DIR__ . '/lib/wx.php';
+require __DIR__ . '/lib/sec.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -2963,11 +2964,17 @@ case 'user_save': {
             $n = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")->fetchColumn();
             if ($n <= 1) fail('至少要保留一个启用中的管理员');
         }
-        if ($pwd !== '' && mb_strlen($pwd) < 8) fail('密码至少 8 位');
+        if ($pwd !== '') {
+            $ck = sec_pw_check($pdo, $pwd, $uname, $id);
+            if (!$ck['ok']) fail($ck['error']);
+        }
         $pdo->prepare('UPDATE users SET username=?, real_name=?, role=?, active=? WHERE id=?')
             ->execute([$uname, $real, $role, $active, $id]);
-        if ($pwd !== '') $pdo->prepare('UPDATE users SET password=? WHERE id=?')
-            ->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
+        if ($pwd !== '') {
+            $h = password_hash($pwd, PASSWORD_BCRYPT);
+            $pdo->prepare('UPDATE users SET password=?, password_changed_at=NOW() WHERE id=?')->execute([$h, $id]);
+            sec_pw_remember($pdo, $id, $h);
+        }
         audit_write('user_update', 'user', (string)$id, [
             'summary' => '修改账号 ' . $uname . '（角色 ' . $old['role'] . '→' . $role . '，'
                 . ($active ? '启用' : '停用') . ($pwd !== '' ? '，重置密码' : '') . '）',
@@ -2977,10 +2984,13 @@ case 'user_save': {
         ok(['id' => $id, 'created' => false]);
     }
     if ($pwd === '') fail('新建账号必须设置初始密码');
-    if (mb_strlen($pwd) < 8) fail('密码至少 8 位');
-    $pdo->prepare('INSERT INTO users (username, password, role, real_name, active, created_at) VALUES (?,?,?,?,?,NOW())')
-        ->execute([$uname, password_hash($pwd, PASSWORD_BCRYPT), $role, $real, $active]);
+    $ck = sec_pw_check($pdo, $pwd, $uname, 0);
+    if (!$ck['ok']) fail($ck['error']);
+    $h0 = password_hash($pwd, PASSWORD_BCRYPT);
+    $pdo->prepare('INSERT INTO users (username, password, password_changed_at, role, real_name, active, created_at) VALUES (?,?,NOW(),?,?,?,NOW())')
+        ->execute([$uname, $h0, $role, $real, $active]);
     $nid = (int)$pdo->lastInsertId();
+    sec_pw_remember($pdo, $nid, $h0);
     audit_write('user_create', 'user', (string)$nid, [
         'summary' => '新建账号 ' . $uname . '（角色 ' . $role . '）',
         'after' => ['username' => $uname, 'role' => $role, 'active' => $active, 'real_name' => $real],
@@ -2992,12 +3002,16 @@ case 'user_reset_pw': {
     $id = (int)($_POST['id'] ?? 0);
     $pwd = (string)($_POST['password'] ?? '');
     if ($id <= 0) fail('缺少账号 ID');
-    if (mb_strlen($pwd) < 8) fail('密码至少 8 位');
     $st = $pdo->prepare('SELECT username FROM users WHERE id=?'); $st->execute([$id]);
     $uname = (string)$st->fetchColumn();
     if ($uname === '') fail('账号不存在', 404);
-    $pdo->prepare('UPDATE users SET password=?, session_ver=session_ver+1 WHERE id=?')
-        ->execute([password_hash($pwd, PASSWORD_BCRYPT), $id]);
+    /* 管理员重置也走同一套口令策略（等保：口令复杂度对所有入口一致，不能只有自助改密管） */
+    $ck = sec_pw_check($pdo, $pwd, $uname, $id);
+    if (!$ck['ok']) fail($ck['error']);
+    $h = password_hash($pwd, PASSWORD_BCRYPT);
+    $pdo->prepare('UPDATE users SET password=?, password_changed_at=NOW(), session_ver=session_ver+1 WHERE id=?')
+        ->execute([$h, $id]);
+    sec_pw_remember($pdo, $id, $h);
     /* 重置到自己头上时别把自己也踢了：同步本会话的版本号 */
     if ($id === (int)current_user()['uid']) {
         $sv = $pdo->prepare('SELECT session_ver FROM users WHERE id=?');
@@ -3037,8 +3051,9 @@ case 'user_change_pw': {
         fail('内置管理员的密码由配置文件控制，请修改 config.php 的 ADMIN_PASS');
     $cur = (string)($_POST['current_password'] ?? '');
     $new = (string)($_POST['new_password'] ?? '');
-    if (mb_strlen($new) < 8) fail('新密码至少 8 位');
     if ($new === $cur) fail('新密码不能与当前密码相同');
+    $ck = sec_pw_check($pdo, $new, (string)$me['username'], (int)$me['uid']);
+    if (!$ck['ok']) fail($ck['error']);
     $st = $pdo->prepare('SELECT password FROM users WHERE id=?');
     $st->execute([(int)$me['uid']]);
     $hash = (string)$st->fetchColumn();
@@ -3046,13 +3061,87 @@ case 'user_change_pw': {
     if (!password_verify($cur, $hash) && $hash !== $cur) fail('当前密码不正确');
     /* 改密同时递增会话版本号：其他设备上的旧会话随即失效（否则旧 cookie 能一直用到
      * 自己过期，改密等于没改）。当前会话要保住，所以把新版本号写回自己的 session。 */
-    $pdo->prepare('UPDATE users SET password=?, session_ver=session_ver+1 WHERE id=?')
-        ->execute([password_hash($new, PASSWORD_BCRYPT), (int)$me['uid']]);
+    $h = password_hash($new, PASSWORD_BCRYPT);
+    $pdo->prepare('UPDATE users SET password=?, password_changed_at=NOW(), session_ver=session_ver+1 WHERE id=?')
+        ->execute([$h, (int)$me['uid']]);
+    sec_pw_remember($pdo, (int)$me['uid'], $h);
+    unset($_SESSION['pw_expired_days']);
     $sv = $pdo->prepare('SELECT session_ver FROM users WHERE id=?');
     $sv->execute([(int)$me['uid']]);
     $_SESSION['sver'] = (int)$sv->fetchColumn();
     audit_write('user_chpwd', 'user', (string)$me['uid'], ['summary' => '账号 ' . $me['username'] . ' 自助修改密码（其他设备会话已失效）']);
     ok(['username' => $me['username'], 'other_sessions_killed' => true]);
+}
+
+/* ===== 等保（安全中心）：登录审计 / 安全基线 / 自评清单 =====
+ * 定位：业务审计（audit_logs）管"谁改了什么"，这里管"谁进来了、谁没进来、口令还合规吗"。
+ * 自评清单按等保 2.0 二级技术要求逐项给结论与证据，不把"部分满足"写成"满足"。 */
+case 'sec_stats': {
+    require_perm('sec_view');
+    $s = sec_stats($pdo);
+    $s['selfcheck'] = sec_check_summary(sec_selfcheck());
+    $s['backup'] = sec_backup_status();
+    $s['me_expired'] = sec_pw_expired($pdo, (int)current_user()['uid']);
+    $s['me'] = current_user();
+    ok($s);
+}
+case 'sec_selfcheck': {
+    require_perm('sec_view');
+    $items = sec_selfcheck();
+    ok(['items' => $items, 'summary' => sec_check_summary($items)]);
+}
+case 'sec_policy': {
+    require_perm('sec_view');
+    ok(['cfg' => sec_cfg($pdo)]);
+}
+case 'sec_policy_save': {
+    require_perm('sec_edit');
+    $r = sec_cfg_save($pdo, $_POST);
+    if (!$r['ok']) fail($r['error']);
+    audit_write('sec_policy', 'sec', 'cfg', ['summary' => '调整安全基线（' . count($r['saved']) . ' 项）', 'after' => $r['saved']]);
+    ok(['cfg' => sec_cfg($pdo)]);
+}
+case 'sec_login_list': {
+    require_perm('sec_view');
+    $r = sec_login_list($pdo, $_GET);
+    ok($r);
+}
+case 'sec_login_export': {
+    require_perm('sec_view');
+    /* 流式导出（与其它导出同口径）：不 fetchAll 全量进内存 */
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="login_logs_' . date('Ymd_His') . '.csv"');
+    echo "\xEF\xBB\xBF";
+    $out = fopen('php://output', 'w');
+    fputcsv($out, ['时间', '账号', '角色', '结果', '原因', '来源IP', '浏览器']);
+    $w = []; $a = [];
+    if (($_GET['username'] ?? '') !== '') { $w[] = 'username LIKE ?'; $a[] = '%' . $_GET['username'] . '%'; }
+    if (($_GET['ok'] ?? '') !== '') { $w[] = 'ok=?'; $a[] = (int)$_GET['ok']; }
+    if (($_GET['from'] ?? '') !== '') { $w[] = 'created_at >= ?'; $a[] = $_GET['from'] . ' 00:00:00'; }
+    if (($_GET['to'] ?? '') !== '') { $w[] = 'created_at <= ?'; $a[] = $_GET['to'] . ' 23:59:59'; }
+    $sql = 'SELECT * FROM login_logs' . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY id DESC';
+    $st = $pdo->prepare($sql);
+    $st->execute($a);
+    $roleCn = ['admin' => '管理员', 'doctor' => '医生', 'cashier' => '收费员', 'pharmacy' => '药房', 'assistant' => '前台'];
+    while ($r = $st->fetch()) {
+        fputcsv($out, [$r['created_at'], $r['username'], $roleCn[$r['role']] ?? $r['role'],
+            $r['ok'] ? '成功' : '失败', $r['reason'], $r['ip'], $r['ua']]);
+    }
+    fclose($out);
+    exit;
+}
+case 'sec_purge': {
+    require_perm('sec_edit');
+    $n = sec_purge($pdo);
+    audit_write('sec_purge', 'sec', 'login_logs', ['summary' => "按留存期清理登录日志 {$n} 条"]);
+    ok(['deleted' => $n]);
+}
+case 'sec_backup_now': {
+    require_perm('sec_edit');
+    $r = sec_backup_now();
+    if (!$r['ok']) fail($r['error'] ?: '备份失败');
+    audit_write('sec_backup', 'sec', 'backup', ['summary' => '手动触发数据库备份', 'after' => ['file' => $r['latest']['name'] ?? '']]);
+    ok($r);
 }
 
 case 'save_opd': {

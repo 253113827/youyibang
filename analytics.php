@@ -45,7 +45,7 @@ table.dt a{color:#1f6f43;text-decoration:none}
 .tag{font-size:11px;padding:1px 7px;border-radius:8px;background:#f0f2f5;color:#66707a}
 @media (max-width:860px){.kpis{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}}
 </style>
-<link rel="stylesheet" href="assets/mobile.css?v=1">
+<link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
 <?php $NAV_CURRENT='analytics.php'; include __DIR__.'/nav.php'; ?>

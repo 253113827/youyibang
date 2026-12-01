@@ -55,7 +55,8 @@
   table.mtcard { overflow-x: visible; }
   table.mtcard > thead { display: none; }
   table.mtcard > tbody { display: block; width: auto; min-width: 0; table-layout: auto; }
-  table.mtcard > tbody > tr { display: block; background: #fff; border-radius: 10px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0, 0, 0, .05); }
-  table.mtcard > tbody > tr > td { display: flex; justify-content: space-between; align-items: baseline; white-space: normal; border: 0; }
+  table.mtcard > tbody > tr { display: block; background: #fff; border-radius: 10px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0, 0, 0, .05); padding: 8px 10px; }
+  table.mtcard > tbody > tr > td { display: flex; justify-content: space-between; align-items: baseline; white-space: normal; border: 0; padding: 4px 0; border-bottom: 1px dashed #f2f2f2; }
+  table.mtcard > tbody > tr > td:last-child { border-bottom: 0; }
   table.mtcard > tbody > tr > td::before { content: attr(data-l); color: #99a1ad; font-size: 12px; flex: none; margin-right: 10px; }
 }
