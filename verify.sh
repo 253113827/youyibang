@@ -374,6 +374,28 @@ if [ -f "$SP" ]; then
     if grep -q '^### 4.4' "$SP" && grep -q '^### 4.5' "$SP" && grep -q '^### 4.6' "$SP"; then ok "运维章含备份恢复/事件处置/应急预案（测评必查三项）"; else bad "运维章缺备份恢复/事件处置/应急预案"; fi
     if grep -qF '制度与系统机制的对应表' "$SP"; then ok "制度附「制度—机制—举证位置」对照表（测评可举证）"; else bad "制度缺举证对照表（只有口号无法举证）"; fi
     if grep -qF '异地链锚' "$SP" && grep -qF 'backup_pull.sh' "$SP"; then ok "制度写明异地副本与链锚（不写等于没做）"; else bad "制度未提异地副本/链锚"; fi
+    # 制度要能交出去盖章：md 打印出来没有章节编号/页脚/盖章位，得有一页排好版的纸面件。
+    if [ -f policy_print.php ]; then
+        ok "制度可打印排版页在位（policy_print.php）"
+        # 原文唯一来源：排版页必须读 md，不能在页面里另存一份制度文本（两份必然漂移）
+        if grep -qF "docs/security-policy.md" policy_print.php && grep -qF 'file_get_contents($MD)' policy_print.php; then
+            ok "排版页以 md 为唯一来源（不另存制度副本）"
+        else bad "排版页未从 md 取文（会出现第二份制度文本）"; fi
+        # 零依赖：服务器上没有 wkhtmltopdf/pandoc/libreoffice/chromium，不能偷偷调外部命令
+        if ! grep -qE 'shell_exec|exec\(|passthru|proc_open|system\(' policy_print.php; then
+            ok "排版页零外部依赖（不调 PDF 工具，PDF 由浏览器打印产生）"
+        else bad "排版页调了外部命令（服务器上很可能没有该工具）"; fi
+        if grep -qF 'need_login()' policy_print.php; then ok "排版页需登录才能看"; else bad "排版页没挂登录（制度裸奔）"; fi
+        if grep -qF '机构盖章' policy_print.php && grep -qF '审定' policy_print.php && grep -qF '签发' policy_print.php; then
+            ok "排版页有签发盖章栏（编制/审定/签发/机构盖章）"
+        else bad "排版页缺签发盖章栏（测评要盖章件）"; fi
+        # 目录页码不许写死：改了 md 页码就会变，写死的必然对不上
+        if grep -qF 'foreach ($toc as $t)' policy_print.php && grep -qF 'data-for' policy_print.php && grep -qF 'PAGE_H' policy_print.php; then
+            ok "目录由章标题自动生成、页码按打印页高量算（非写死）"
+        else bad "目录/页码写死（md 一改就对不上）"; fi
+        if grep -qF '@page' policy_print.php && grep -qF 'counter(pages)' policy_print.php; then ok "有 A4 页边与页脚页码计数器"; else bad "缺 A4 页边/页脚页码"; fi
+        if [ -f docs/security-policy.pdf ]; then ok "留了一份打印快照 docs/security-policy.pdf（md 改了须重打）"; else printf 'INFO  缺打印快照 docs/security-policy.pdf（不影响页面使用）\n'; fi
+    else bad "缺 policy_print.php（制度只有 md，打印出来没法盖章）"; fi
 else bad "缺 $SP"; fi
 
 echo "== 19. 库存勾稽（库存只能由流水驱动，得有东西证明它没被绕过）=="

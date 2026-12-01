@@ -91,7 +91,7 @@ table.t tr:hover td { background:#fafcff; }
   <div class="kpis" id="kpis"><div class="empty">加载中…</div></div>
 
   <div class="card">
-    <h3>等保 2.0 二级技术要求自评 <span class="n" id="scSum"></span></h3>
+    <h3>等保 2.0 二级技术要求自评 <span class="n" id="scSum"></span> <span class="n"><a href="policy_print.php" target="_blank">制度打印件（可盖章）</a></span></h3>
     <div class="body" style="padding:0" id="selfcheck"><div class="empty">加载中…</div></div>
   </div>
 
