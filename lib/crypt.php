@@ -118,6 +118,15 @@ function crypt_status(PDO $pdo): array {
             $clPlain += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
         }
     } catch (Throwable $e) {}
+    /* 手机号（主档）：库里最明摆着的患者标识。单列出来是因为它和临床文本是两种风险——
+     * 病历泄露病情，号码泄露"这个人是谁、怎么联系"，后者对患者更直观。 */
+    $phEnc = 0; $phPlain = 0; $phIdx = 0;
+    try {
+        $phEnc = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE phone LIKE 'enc:v1:%'")->fetchColumn();
+        $phPlain = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone NOT LIKE 'enc:v1:%'")->fetchColumn();
+        $phIdx = (int)$pdo->query("SELECT COUNT(*) FROM phone_idx")->fetchColumn();
+    } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
-        'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain];
+        'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
+        'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx];
 }

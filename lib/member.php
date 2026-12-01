@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/webhook.php'; /* member.changed 事件需要 emit 单点 */
+require_once __DIR__ . '/phone.php'; /* 手机号盲索引：加密后模糊检索不能再用 LIKE */
 /* 有医帮 - 会员储值/积分/卡项：口径唯一来源
  *
  * 为什么必须单点：储值余额是「钱」，任何一处算错、漏锁、漏记流水，账就对不上，
@@ -320,9 +321,13 @@ function member_search(PDO $pdo, string $kw, int $limit = 30): array {
     $args = [];
     $w = 'p.is_deleted=0';
     if ($kw !== '') {
-        $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR c.card_no LIKE ?)';
+        $w .= ' AND (p.name LIKE ? OR c.card_no LIKE ?';
         $like = '%' . $kw . '%';
-        $args = [$like, $like, $like];
+        $args = [$like, $like];
+        /* 手机号走盲索引：输入 138 仍出所有 138 开头的号码，口径见 lib/phone.php */
+        $kwi = phone_search_ids($pdo, $kw);
+        if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
+        $w .= ')';
     }
     $sql = "SELECT p.id AS patient_id, p.name, p.phone, p.gender, p.age,
                    c.id AS card_id, c.card_no, c.level, c.balance, c.points, c.status AS card_status,

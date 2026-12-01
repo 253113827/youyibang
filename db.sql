@@ -593,7 +593,8 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `gender` enum('男','女','未知') DEFAULT '未知',
   `age` varchar(10) DEFAULT '',
   `birthdate` date DEFAULT NULL,
-  `phone` varchar(20) DEFAULT '',
+  `phone` varchar(255) DEFAULT '' COMMENT '手机号（AES-256-GCM 密文，见 lib/phone.php）',
+  `phone_h` char(32) NOT NULL DEFAULT '' COMMENT '手机号盲索引（整号 HMAC，等值/查重）',
   `id_card` varchar(20) DEFAULT NULL,
   `address` varchar(200) DEFAULT NULL,
   `archive_no` varchar(30) DEFAULT '',
@@ -604,7 +605,7 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `occupation` varchar(50) DEFAULT NULL COMMENT '职业',
   `marital` enum('未婚','已婚','离异','丧偶','未知') DEFAULT '未知' COMMENT '婚育状况',
   `contact_name` varchar(50) DEFAULT NULL COMMENT '紧急联系人',
-  `contact_phone` varchar(20) DEFAULT NULL COMMENT '联系人电话',
+  `contact_phone` varchar(255) DEFAULT NULL COMMENT '联系人电话（AES-256-GCM 密文）',
   `height` decimal(5,1) DEFAULT NULL COMMENT '身高cm',
   `weight` decimal(5,1) DEFAULT NULL COMMENT '体重kg',
   `blood_pressure` varchar(20) DEFAULT NULL COMMENT '血压',
@@ -621,7 +622,8 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `py_abbr` varchar(32) DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `name` (`name`),
-  KEY `idx_py_abbr` (`py_abbr`)
+  KEY `idx_py_abbr` (`py_abbr`),
+  KEY `idx_phone_h` (`phone_h`)
 ) ENGINE=InnoDB AUTO_INCREMENT=428 DEFAULT CHARSET=utf8mb4;
 
 -- ---------- prescriptions ----------
@@ -1578,3 +1580,30 @@ SET @ddl := IF(@col_exists = 0,
   'ALTER TABLE opd_records ADD COLUMN dx_chronic tinyint(1) NOT NULL DEFAULT 0 COMMENT ''派生：诊断是否命中慢病关键词（明文算出，供人群筛选用；密文没法 REGEXP）'' AFTER dental_chart',
   'SELECT 1');
 PREPARE _st FROM @ddl; EXECUTE _st; DEALLOCATE PREPARE _st;
+
+-- ========== v5: 手机号库内加密与盲索引（2026-12-03） ==========
+-- 手机号是库里除病历之外最明摆着的患者标识，且有 6 处 LIKE 模糊检索依赖它。
+-- 口径见 lib/phone.php：号码本体密文入库 + 整号盲索引列（等值/查重）+ 子串盲索引表（模糊检索）。
+CREATE TABLE IF NOT EXISTS `phone_idx` (
+  `idx_hash` char(32) NOT NULL COMMENT '子串 HMAC（数据密钥派生，域分离 phone-bidx-v1）',
+  `patient_id` int(11) NOT NULL,
+  `len` tinyint(4) NOT NULL DEFAULT '0' COMMENT '子串位数（3~11）',
+  PRIMARY KEY (`idx_hash`,`patient_id`),
+  KEY `pid` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='手机号子串盲索引：加密后仍可"输入任意 3 位以上片段"检索';
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND COLUMN_NAME = 'phone_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE patients ADD COLUMN phone_h char(32) NOT NULL DEFAULT '''' COMMENT ''手机号盲索引（整号 HMAC，等值/查重）'' AFTER phone',
+  'SELECT 1');
+PREPARE _st2 FROM @ddl; EXECUTE _st2; DEALLOCATE PREPARE _st2;
+
+-- 密文约 60 字符，varchar(20) 装不下：不加宽会在写入时报 "Data too long for column 'phone'"
+ALTER TABLE patients MODIFY COLUMN phone varchar(255) DEFAULT '' COMMENT '手机号（AES-256-GCM 密文，见 lib/phone.php）';
+ALTER TABLE patients MODIFY COLUMN contact_phone varchar(255) DEFAULT NULL COMMENT '联系人电话（AES-256-GCM 密文）';
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND INDEX_NAME = 'idx_phone_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE patients ADD KEY idx_phone_h (phone_h)', 'SELECT 1');
+PREPARE _st3 FROM @ddl; EXECUTE _st3; DEALLOCATE PREPARE _st3;

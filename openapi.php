@@ -11,6 +11,7 @@
  */
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/webhook.php';
+require_once __DIR__ . '/lib/phone.php'; /* 手机号盲索引：加密后模糊检索不能再用 LIKE */
 header('Content-Type: application/json; charset=utf-8');
 
 function oa_out(array $d, int $code = 200): void {
@@ -48,7 +49,13 @@ switch ($r) {
     case 'patients.list': {
         $kw = trim((string)($_GET['kw'] ?? ''));
         $w = 'is_deleted=0'; $args = [];
-        if ($kw !== '') { $w .= ' AND (name LIKE ? OR phone LIKE ? OR archive_no LIKE ?)'; $args = ['%' . $kw . '%', '%' . $kw . '%', '%' . $kw . '%']; }
+        if ($kw !== '') {
+            $w .= ' AND (name LIKE ? OR archive_no LIKE ?'; $args = ['%' . $kw . '%', '%' . $kw . '%'];
+            /* 手机号走盲索引（密文没法 LIKE）：输入 138 仍出所有 138 开头的号码 */
+            $kwi = phone_search_ids($pdo, $kw);
+            if ($kwi) { $w .= ' OR id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
+            $w .= ')';
+        }
         $st = $pdo->prepare("SELECT id, name, gender, age, phone, archive_no, member_level, created_at FROM patients WHERE $w ORDER BY id DESC LIMIT $limit");
         $st->execute($args);
         oa_out(['ok' => true, 'data' => $st->fetchAll()]);

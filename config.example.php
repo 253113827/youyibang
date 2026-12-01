@@ -6,6 +6,7 @@ session_start();
 date_default_timezone_set('Asia/Shanghai');
 require_once __DIR__ . '/lib/clock.php'; /* 时钟源单一口径（见 lib/clock.php） */
 require_once __DIR__ . '/lib/sec_headers.php'; /* 应用层安全响应头（见 lib/sec_headers.php） */
+require_once __DIR__ . '/lib/fetch_decrypt.php'; /* 取数层手机号解密（见 lib/fetch_decrypt.php） */
 sec_headers(); /* 每个响应都下发：防点击劫持/MIME 嗅探/Referer 泄漏 */
 mb_internal_encoding('UTF-8');
 
@@ -36,7 +37,10 @@ function db(): PDO {
         $pdo = new PDO(
             'mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=utf8mb4',
             DB_USER, DB_PASS,
-            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+             /* 取数层解密单点：手机号在库里是密文，读出来必须是明文。放在这里而不是逐个读点加解密，
+                是因为手机号有 35 处读点——漏一处就把 enc:v1:... 流给用户，而且不报错。 */
+             PDO::ATTR_STATEMENT_CLASS => ['YybDecryptStatement']]
         );
         /* 时钟源单一口径：把会话时区钉成 +08:00，让 SQL 的 NOW()/CURRENT_TIMESTAMP 与 PHP 的
            Asia/Shanghai 同源。不钉的话 MySQL 取的是服务器 OS 时区，换机器/装系统选了 UTC 就会出现

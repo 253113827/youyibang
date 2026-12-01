@@ -35,6 +35,7 @@ require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自�
 require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
 require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
 require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 + 人工签收 */
+require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：号码密文入库，模糊检索走子串索引 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -1598,8 +1599,8 @@ case 'wx_login': {
     $phone = trim($_POST['phone'] ?? '');
     $idc = preg_replace('/\s+/', '', trim($_POST['id_card'] ?? ''));
     if ($name === '' || $phone === '' || $idc === '') fail('请填写姓名、电话和身份证号');
-    $st = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone=? AND id_card=? AND is_deleted=0 ORDER BY id DESC');
-    $st->execute([$name, $phone, $idc]);
+    $st = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone_h=? AND id_card=? AND is_deleted=0 ORDER BY id DESC');
+    $st->execute([$name, phone_h($phone), $idc]);
     $pids = $st->fetchAll(PDO::FETCH_COLUMN);
     if (!$pids) fail('未查询到匹配的就诊记录，请核对姓名/电话/身份证号');
     /* 同人可能有多条档案（历史重复建档）：凭证挂最新那条，wx_my 只按这一条取，
@@ -1810,11 +1811,13 @@ case 'create_patient': {
     $pdo->beginTransaction();
     /* 建档门店=当前门店：患者是门店的资产，跨店就诊时才知道是谁的客户 */
     $cid = chain_current_id($pdo);
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, allergy, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?)');
+    $pf = phone_fields(trim($_POST['phone'] ?? '')); /* 号码本体与盲索引同一次写入（见 lib/phone.php） */
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, phone_h, id_card, allergy, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?,?)');
     $st->execute([$name, $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
-                  trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''),
+                  $pf['phone'], $pf['phone_h'], trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''),
                   py_abbr($name), $cid]);
     $pid = (int)$pdo->lastInsertId();
+    phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
     $arc = archive_assign($pdo, $pid); /* 建档号生成单点（三处导入共用同一规则） */
     $regFee = (float)($_POST['reg_fee'] ?? 10);
     /* 姓名快照：此刻谁接诊就冻在记录上，医生日后改名不改写已出单据（见 lib/labels.php） */
@@ -1868,8 +1871,10 @@ case 'update_patient': {
     $name = trim($_POST['name'] ?? '');
     if ($name === '') fail('患者姓名为空');
     $gender = in_array($_POST['gender'] ?? '', ['男', '女', '未知']) ? $_POST['gender'] : '未知';
-    $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, phone=?, id_card=?, allergy=? WHERE id=?')
-        ->execute([$name, $gender, trim($_POST['age'] ?? ''), trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''), $pid]);
+    $pf = phone_fields(trim($_POST['phone'] ?? ''));
+    $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, phone=?, phone_h=?, id_card=?, allergy=? WHERE id=?')
+        ->execute([$name, $gender, trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'], trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''), $pid]);
+    phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
     ok(['patient_id' => $pid]);
 }
 
@@ -1879,8 +1884,8 @@ case 'patient_self_query': {
     $phone = trim($_POST['phone'] ?? '');
     $idc = trim($_POST['id_card'] ?? '');
     if ($name === '' || $phone === '' || $idc === '') fail('请填写姓名、电话和身份证号');
-    $st = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone=? AND id_card=? AND is_deleted=0');
-    $st->execute([$name, $phone, $idc]);
+    $st = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone_h=? AND id_card=? AND is_deleted=0');
+    $st->execute([$name, phone_h($phone), $idc]);
     $pids = $st->fetchAll(PDO::FETCH_COLUMN);
     if (!$pids) fail('未查询到匹配的就诊记录，请核对姓名/电话/身份证号');
     /* 组装统一走 lib/patient_view.php（微信端 wx.php 用同一份实现，只是回看天数更长） */
@@ -2174,13 +2179,13 @@ case 'appt_walkin': {
     $ap = $st->fetch();
     if (!$ap) fail('预约不存在或已接诊');
     $pdo->beginTransaction();
-    $stP = $pdo->prepare('SELECT id FROM patients WHERE name=? AND phone=? AND is_deleted=0 ORDER BY id LIMIT 1');
-    $stP->execute([$ap['name'], $ap['phone']]);
-    $pid = (int)$stP->fetchColumn();
+    $pid = phone_lookup_id($pdo, (string)$ap['phone'], (string)$ap['name']); /* 等值对档走盲索引，加密后 WHERE phone=? 一条都命中不了 */
     if (!$pid) {
-        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone, py_abbr, clinic_id) VALUES (?,?,?,?,?,?)');
-        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $ap['phone'], py_abbr((string)$ap['name']), chain_current_id($pdo)]);
+        $pf = phone_fields((string)$ap['phone']);
+        $ins = $pdo->prepare('INSERT INTO patients (name, gender, age, phone, phone_h, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?)');
+        $ins->execute([$ap['name'], '未知', (string)($ap['age'] ?? ''), $pf['phone'], $pf['phone_h'], py_abbr((string)$ap['name']), chain_current_id($pdo)]);
         $pid = (int)$pdo->lastInsertId();
+        phone_index_sync($pdo, $pid, (string)$ap['phone']);
         $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $pid]);
     }
     $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?)')
@@ -2538,9 +2543,16 @@ case 'patient_list': {
     if (!$allStore) { $sql .= ' AND p.clinic_id = ?'; $params[] = chain_current_id($pdo); }
     if (!$showDel) { $sql .= ' AND p.is_deleted = 0'; }
     if ($q !== '') {
-        $sql .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?';
+        $sql .= ' AND (p.name LIKE ? OR p.id_card LIKE ? OR p.archive_no LIKE ? OR p.member_card LIKE ?';
         $like = '%' . $q . '%';
-        array_push($params, $like, $like, $like, $like, $like);
+        array_push($params, $like, $like, $like, $like);
+        /* 手机号加密后不能 LIKE，改走盲索引取患者 id 清单（口径见 lib/phone.php）。
+         * null=查询串里没有数字（电话这一路不参与）；空数组=有数字但谁都不命中。 */
+        $pids = phone_search_ids($pdo, $q);
+        if ($pids) {
+            $sql .= ' OR p.id IN (' . implode(',', array_fill(0, count($pids), '?')) . ')';
+            array_push($params, ...$pids);
+        }
         /* 简拼：查询串含拉丁字母时按 py_abbr 匹配（lcx → 李晨曦），中文查询不加此条件 */
         if (preg_match('/[A-Za-z]/', $q)) {
             $sql .= ' OR p.py_abbr LIKE ?';
@@ -2595,23 +2607,26 @@ case 'patient_admin_save': {
     $name = trim($_POST['name'] ?? '');
     if ($name === '') fail('姓名必填');
     $gender = in_array($_POST['gender'] ?? '', ['男', '女', '未知']) ? $_POST['gender'] : '未知';
+    $pf = phone_fields(trim($_POST['phone'] ?? ''));
     $fields = [$name, $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
-               trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['address'] ?? ''),
+               $pf['phone'], $pf['phone_h'], trim($_POST['id_card'] ?? ''), trim($_POST['address'] ?? ''),
                trim($_POST['allergy'] ?? ''), trim($_POST['note'] ?? '')];
     if ($pid > 0) {
         $st = $pdo->prepare('SELECT id FROM patients WHERE id=?'); $st->execute([$pid]);
         if (!$st->fetch()) fail('患者不存在', 404);
-        $st = $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, id_card=?, address=?, allergy=?, note=?, py_abbr=? WHERE id=?');
+        $st = $pdo->prepare('UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, phone_h=?, id_card=?, address=?, allergy=?, note=?, py_abbr=? WHERE id=?');
         $fields[] = py_abbr($name); /* 改名后简拼必须同步，否则搜旧简拼仍命中 */
         $fields[] = $pid;
         $st->execute($fields);
+        phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
         ok(['patient_id' => $pid]);
     }
-    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, id_card, address, allergy, note, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    $st = $pdo->prepare('INSERT INTO patients (name, gender, age, birthdate, phone, phone_h, id_card, address, allergy, note, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     $fields[] = py_abbr($name);
     $fields[] = chain_current_id($pdo);
     $st->execute($fields);
     $newId = (int)$pdo->lastInsertId();
+    phone_index_sync($pdo, $newId, trim($_POST['phone'] ?? ''));
     $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$newId, 6, '0', STR_PAD_LEFT), $newId]);
     ok(['patient_id' => $newId]);
 }
@@ -3933,20 +3948,22 @@ case 'patient_ext_save': {
     $marital = in_array($_POST['marital'] ?? '', ['未婚','已婚','离异','丧偶','未知'], true) ? $_POST['marital'] : '未知';
     $gender = in_array($_POST['gender'] ?? '', ['男','女','未知'], true) ? $_POST['gender'] : '未知';
     $num = function ($v) { $v = trim((string)$v); return ($v === '' || !is_numeric($v)) ? null : (float)$v; };
-    $sql = "UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, id_card=?, address=?,
+    $pf = phone_fields(trim($_POST['phone'] ?? '')); /* 联系人电话同理加密：也是患者家属的真实号码 */
+    $sql = "UPDATE patients SET name=?, gender=?, age=?, birthdate=?, phone=?, phone_h=?, id_card=?, address=?,
         allergy=?, note=?, occupation=?, marital=?, contact_name=?, contact_phone=?, height=?, weight=?,
         blood_pressure=?, past_history=?, family_history=?, source=?, tags=?, member_level=?, member_card=?
         WHERE id=?";
     $pdo->prepare($sql)->execute([
         trim($_POST['name'] ?? ''), $gender, trim($_POST['age'] ?? ''),
-        ($_POST['birthdate'] ?? '') ?: null, trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''),
+        ($_POST['birthdate'] ?? '') ?: null, $pf['phone'], $pf['phone_h'], trim($_POST['id_card'] ?? ''),
         trim($_POST['address'] ?? ''), trim($_POST['allergy'] ?? ''), trim($_POST['note'] ?? ''),
         trim($_POST['occupation'] ?? ''), $marital, trim($_POST['contact_name'] ?? ''),
-        trim($_POST['contact_phone'] ?? ''), $num($_POST['height'] ?? ''), $num($_POST['weight'] ?? ''),
+        crypt_enc(trim($_POST['contact_phone'] ?? '')), $num($_POST['height'] ?? ''), $num($_POST['weight'] ?? ''),
         trim($_POST['blood_pressure'] ?? ''), trim($_POST['past_history'] ?? ''), trim($_POST['family_history'] ?? ''),
         trim($_POST['source'] ?? ''), trim($_POST['tags'] ?? ''), trim($_POST['member_level'] ?? '') ?: '普通',
         trim($_POST['member_card'] ?? ''), $pid,
     ]);
+    phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
     ok(['patient_id' => $pid]);
 }
 case 'patient_visit_detail': {
@@ -4093,8 +4110,11 @@ case 'followup_list': {
     elseif ($status === 'overdue') { $w .= " AND t.open_key IS NOT NULL AND t.due_date<CURDATE()"; }
     elseif ($status !== '' && $status !== 'all') { $w .= ' AND t.status=?'; $p[] = $status; }
     if ($kind !== '' && isset(fu_layers()[$kind])) { $w .= ' AND t.kind=?'; $p[] = $kind; }
-    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR p.archive_no LIKE ?)';
-        $p[] = "%$kw%"; $p[] = "%$kw%"; $p[] = "%$kw%"; }
+    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR p.archive_no LIKE ?';
+        $p[] = "%$kw%"; $p[] = "%$kw%";
+        $kwi = phone_search_ids($pdo, $kw);
+        if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($p, ...$kwi); }
+        $w .= ')'; }
     $st = $pdo->prepare("SELECT t.id, t.patient_id, t.kind, t.reason, t.due_date, t.status, t.assignee_uid,
         t.batch, t.created_at, t.closed_at, p.name, p.phone, p.archive_no, p.gender, p.age,
         DATEDIFF(CURDATE(), t.due_date) overdue_days,
@@ -5076,7 +5096,11 @@ case 'charge_list': {
     $w = 'DATE(o.created_at)=?';
     $args = [$date];
     if ($status !== '' && in_array($status, ['pending', 'paid', 'refunded', 'void'], true)) { $w .= ' AND o.status=?'; $args[] = $status; }
-    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR o.order_no LIKE ?)'; $like = '%' . $kw . '%'; array_push($args, $like, $like, $like); }
+    if ($kw !== '') { $w .= ' AND (p.name LIKE ? OR o.order_no LIKE ?';
+        $like = '%' . $kw . '%'; array_push($args, $like, $like);
+        $kwi = phone_search_ids($pdo, $kw);
+        if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
+        $w .= ')'; }
     $sql = "SELECT o.id, o.order_no, o.visit_id, o.patient_id, o.total, o.status, o.pay_method, o.paid_at, o.created_at,
                    p.name, p.gender, p.age, p.phone
             FROM charge_orders o JOIN patients p ON p.id=o.patient_id WHERE $w ORDER BY o.id DESC LIMIT $limit";
@@ -5546,9 +5570,12 @@ case 'decoction_list': {
     if ($status !== '' && isset(deco_status_map()[$status])) { $w .= ' AND d.status=?'; $args[] = $status; }
     if ($express === '1' || $express === '0') { $w .= ' AND d.express_required=?'; $args[] = (int)$express; }
     if ($kw !== '') {
-        $w .= ' AND (p.name LIKE ? OR p.phone LIKE ? OR d.express_no LIKE ? OR d.receiver LIKE ?)';
+        $w .= ' AND (p.name LIKE ? OR d.express_no LIKE ? OR d.receiver LIKE ?';
         $like = '%' . $kw . '%';
-        array_push($args, $like, $like, $like, $like);
+        array_push($args, $like, $like, $like);
+        $kwi = phone_search_ids($pdo, $kw);
+        if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
+        $w .= ')';
     }
     $sql = "SELECT d.id, d.visit_id, d.patient_id, d.packs, d.method, d.urgency, d.status, d.fee,
                    d.express_required, d.receiver, d.receiver_phone, d.express_co, d.express_no,

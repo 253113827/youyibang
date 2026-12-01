@@ -794,5 +794,32 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if crontab -l 2>/dev/null | grep -q 'sec_patrol'; then ok "cron 已挂每日/每周巡检"; else bad "cron 没挂巡检（台账会断档）"; fi
 fi
 
+echo "== 33. 手机号库内加密与盲索引（加密了还得能「输入 138 出所有 138 开头」）=="
+# 缺口：病历自由文本加密之后，库里最明摆着的是手机号。但手机号被 6 处 SQL 拿去做 LIKE 模糊检索，
+# 直接加密会让"输入 138 出所有 138 开头的号码"失效——加密不能拿体验换。
+# 口径：号码密文入库 + 子串盲索引表支撑模糊检索 + 整号盲索引列支撑等值查重 + 取数层单点解密。
+if [ -f lib/phone.php ] && grep -qF 'function phone_sub_hashes' lib/phone.php && grep -qF 'function phone_search_ids' lib/phone.php && grep -qF 'function phone_lookup_id' lib/phone.php; then ok "盲索引单点在位（子串/整号/检索/等值一处实现）"; else bad "缺盲索引实现（各处自己写 HMAC 必然漂移）"; fi
+if ! grep -qE 'p\.phone LIKE|phone LIKE \?' lib/member.php api.php openapi.php; then ok "6 处模糊检索点全部改走盲索引（无一处还在 LIKE 密文）"; else bad "还有检索点在 LIKE 密文（输入 138 会静默搜不到）"; fi
+if grep -qF 'phone_search_ids($pdo, $kw)' api.php && grep -qF 'phone_search_ids($pdo, $q)' api.php && grep -qF 'phone_search_ids($pdo, $kw)' lib/member.php && grep -qF 'phone_search_ids($pdo, $kw)' openapi.php; then ok "检索点逐个接入盲索引"; else bad "有检索点没接入盲索引"; fi
+# 等值场景逐个点：导入查重、HIS 导入、微信/自助三要素、预约对档——加密后拿密文比等值一条都命中不了
+if grep -qF 'AND phone_h=?' lib/importer.php && grep -qF 'AND phone_h=?' scripts/import_his.php \
+   && grep -qF 'AND phone_h=?' api.php && grep -qF 'p.phone_h = ?' lib/appt.php \
+   && ! grep -qF "COALESCE(phone,'')=?" lib/importer.php; then ok "等值查重/三要素/预约对档全改按整号盲索引"; else bad "有等值点还在拿密文比（会静默查不到）"; fi
+if grep -qF 'phone_fields(' api.php && grep -qF 'phone_fields(' lib/importer.php && grep -qF 'phone_fields(' scripts/import_his.php && grep -qF 'phone_index_sync(' lib/merge.php; then ok "写入点统一走 phone_fields + 索引同步（号码与索引同次写入）"; else bad "写入点有遗漏（号码加密了索引还是旧号）"; fi
+if [ -f lib/fetch_decrypt.php ] && grep -qF 'class YybDecryptStatement extends PDOStatement' lib/fetch_decrypt.php && grep -qF 'ATTR_STATEMENT_CLASS' config.example.php; then ok "取数层解密单点（35 处读点按构造覆盖，漏不掉）"; else bad "读点逐个解密（漏一处就把密文流给用户）"; fi
+if grep -qF 'MODIFY COLUMN' sql/migrate_phone_bidx.sql && grep -qF 'phone_h' sql/migrate_phone_bidx.sql && grep -qF 'phone_idx' db.sql; then ok "迁移脚本含列宽变更（varchar(20) 装不下密文）与建表"; else bad "迁移脚本缺列宽或建表（写入会报 Data too long）"; fi
+if [ -f scripts/phone_backfill.php ] && grep -qF "'--dry-run'" scripts/phone_backfill.php && grep -qF 'phone AS phone_raw' scripts/phone_backfill.php; then ok "存量迁移脚本幂等且能预演（别名取原始值，分得清密文与明文）"; else bad "存量迁移脚本不能预演或分不清密文"; fi
+if grep -qF '手机号加密' sec.php && grep -qF 'phone_encrypted' lib/crypt.php; then ok "安全中心有手机号加密覆盖面"; else bad "安全中心看不到手机号加密进度"; fi
+if grep -qF '手机号主档' lib/sec.php; then ok "自评「存储保密」写明手机号加密与盲索引"; else bad "自评没提手机号"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone NOT LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${PLAIN:-1}" = "0" ]; then ok "线上主档号码无明文残留"; else bad "线上还有 ${PLAIN} 个明文号码"; fi
+    IDX=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM phone_idx" 2>/dev/null)
+    if [ "${IDX:-0}" -gt 1000 ]; then ok "线上子串索引已建（${IDX} 行）"; else bad "线上索引没建（检索会退化）"; fi
+    NOIDX=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone_h=''" 2>/dev/null)
+    if [ "${NOIDX:-1}" = "0" ]; then ok "线上整号盲索引无缺失"; else bad "线上有 ${NOIDX} 份档案缺整号盲索引"; fi
+    if grep -qF 'ATTR_STATEMENT_CLASS' config.php; then ok "线上已启用取数层解密"; else bad "线上配置没启用取数层解密（页面会显示密文）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

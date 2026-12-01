@@ -2449,3 +2449,33 @@ php scripts/repair_fee.php --apply    # 写库
 写入侧：`act=save_opd`、HIS 导入、CSV 导入都走 `clinical_enc_fields()`，同时写派生列 `dx_chronic`；**派生列必须与诊断同一次写入**，改诊断而派生列不跟，人群口径会悄悄偏。导入查重指纹按明文计算（拿密文算会对不上，同一行会被重复入库）。存量迁移 `scripts/clinical_backfill.php`（`--dry-run` 预演，幂等，只迁明文）。
 
 边界：JSON 列（望诊/检查/治疗/四诊勾选/牙位图）仍是明文——它们要被 `json_decode` 消费；处方明细与患者标识（姓名/手机号/身份证）也仍明文。
+
+## 手机号存储加密与盲索引（2026-12-03）
+
+`patients.phone` 与 `patients.contact_phone` 在库里是密文（同一套 AES-256-GCM）。接口口径不变——**对外一律返回明文**：解密在取数层单点完成（`lib/fetch_decrypt.php` 按列名白名单在 `fetch()`/`fetchAll()` 时解密），所以 `patient_list`、`patient_get`、`patient_profile`、`patient_visits`、`followup_list`、`charge_list`、`decoction_list`、`member_search`、`queue`、`wx_my`、开放 API `patients.list`/`patients.get` 等所有读点拿到的都是原文，调用方不需要知道存储形态。
+
+### 检索口径（关键）
+
+手机号不能再用 `LIKE` 比密文，所以检索走盲索引，**对外语义不变**：
+
+- `act=patient_list&q=138`、`act=member_search&kw=138`、`act=followup_list&kw=138`、`act=charge_list&kw=138`、`act=decoction_list&kw=138`、`r=patients.list&kw=138`：仍然返回"号码里含 138 的人"，前缀/尾号/中间段都能搜；实现上是 `phone_idx` 子串盲索引（HMAC）查出的患者 id 清单，再与姓名/建档号/身份证等条件做 OR
+- 查询串里**没有数字**时，电话这一路不参与匹配（不影响其他字段的匹配结果）
+- 1~2 位数字（如 `13`）走全表解密过滤——索引里不存这么短的串（存了几乎人人命中，白占空间）
+- 超过 11 位（带国家码 `8613800138000`）同样走全表解密过滤
+
+### 等值口径
+
+三要素匹配不再比明文：`act=wx_login`、`act=patient_self_query` 的 `name+phone+id_card` 改按整号盲索引列 `phone_h` 比对；导入查重（`lib/importer.php`、`scripts/import_his.php`）与预约对档（`lib/appt.php`）同理。
+
+### 写入侧
+
+`act=create_patient`、`act=patient_admin_save`、`act=patient_ext_save`、`act=patient_update`、HIS/CSV 导入、合并补录都走 `phone_fields()`（号码密文 + `phone_h` 同一次写入）并 `phone_index_sync()` 重建子串索引。**号码与索引必须同次写入**：只写号码不写索引，检索按新号搜不到（不报错，表现为"改完号还搜旧号"）。
+
+存量迁移 `scripts/phone_backfill.php`（`--dry-run` 预演、幂等、只迁明文）。迁移脚本用 `phone AS phone_raw` 别名取原始存储值——取数层会顺手解密，不起别名就分不清"已是密文"和"还是明文"。
+
+### 边界
+
+- 姓名与身份证仍明文（拼音简拼检索、三要素比对依赖明文）
+- 预约表 `appointments.phone`、营销名单 `mkt_targets.phone`、快递收件 `decoction_orders.receiver_phone` 仍是明文副本（业务过程表，不是主档）
+- 盲索引只泄露"哪些患者共用同一段数字"，不泄露号码本身
+- 密钥丢失 = 手机号列全部变成占位 `［密文无法解密］`（与病历同一风险）

@@ -8,6 +8,7 @@ require_once __DIR__ . '/xlsx.php';
 require_once __DIR__ . '/archive.php'; /* 建档号生成单点（与实时建档/His导入同一规则） */
 require_once __DIR__ . '/labels.php'; /* 姓名快照依赖 labels_doctor_now；本库也可能被脚本单独引入 */
 require_once __DIR__ . '/clinical.php'; /* 诊断密文入库：查重指纹必须按明文算，写入才加密 */
+require_once __DIR__ . '/phone.php'; /* 手机号密文入库：查重按整号盲索引比，写入时加密并建索引 */
 
 /* ---------------- 字段别名表 ---------------- */
 function import_alias_map(): array
@@ -156,8 +157,8 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
     $seen = [];
     $seenL = [];
 
-    $stP = $pdo->prepare("SELECT id FROM patients WHERE name=? AND COALESCE(phone,'')=? LIMIT 1");
-    $stInsP = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, source, member_level, created_at) VALUES (?,?,?,?,?,?,?)");
+    $stP = $pdo->prepare("SELECT id FROM patients WHERE name=? AND phone_h=? LIMIT 1");
+    $stInsP = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?)");
     /* 建档号的 UPDATE 已收到 lib/archive.php 的 archive_assign()，这里不再自己 prepare 一份 */
     /* doctor_name_snap：导入的历史就诊也存一份当时的名字。导入时能拿到的只有"导入那一刻"的名字
      * （原始纸质件上的名字不在文件里），所以这份快照是"导入时的名字"，不是"当年接诊时的名字"——
@@ -258,7 +259,7 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
             /* 患者匹配/新建 */
             $key = $name . '|' . $phone;
             if (!isset($pCache[$key])) {
-                $stP->execute([$name, $phone]);
+                $stP->execute([$name, phone_h($phone)]);
                 $pid = (int)($stP->fetchColumn() ?: 0);
                 if (!$pid && $phone !== '') {
                     /* 兜底：同名且库内手机号为空，且这样的记录只有一条时才认作同一人；
@@ -268,14 +269,18 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
                     $cand = $stL->fetchAll(PDO::FETCH_COLUMN);
                     if (count($cand) === 1) {
                         $pid = (int)$cand[0];
-                        $pdo->prepare("UPDATE patients SET phone=? WHERE id=?")->execute([$phone, $pid]);
+                        $pf = phone_fields($phone);
+                        $pdo->prepare("UPDATE patients SET phone=?, phone_h=? WHERE id=?")->execute([$pf['phone'], $pf['phone_h'], $pid]);
+                        phone_index_sync($pdo, $pid, $phone);
                     }
                 }
                 if (!$pid) {
                     $estYear = (int)substr($date, 0, 4) - $age;
                     $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
-                    $stInsP->execute([$name, $gender, (string)$age, $phone, 'HIS导入', '普通', $date . ' 09:00:00']);
+                    $pf = phone_fields($phone);
+                    $stInsP->execute([$name, $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $date . ' 09:00:00']);
                     $pid = (int)$pdo->lastInsertId();
+                    phone_index_sync($pdo, $pid, $phone);
                     archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
                     $res['new_patients']++;
                 } else {

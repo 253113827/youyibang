@@ -26,6 +26,8 @@ declare(strict_types=1);
 
 /* 引用 patient_id 的业务表（改挂范围）。audit_logs 不在其中，理由见文件头。
  * 这张清单要和 db.sql 对得上——verify.sh 里有比对项。 */
+
+require_once __DIR__ . '/phone.php'; /* 手机号密文：分组按整号盲索引、补录写回要重新加密 */
 function patient_ref_tables(): array {
     return [
         'visits', 'charge_orders', 'decoction_orders', 'dispense_orders',
@@ -69,7 +71,7 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
     /* 硬重复 A：姓名+手机 完全相同 */
     $sqlA = "SELECT name, phone, COUNT(*) c, GROUP_CONCAT(id ORDER BY id) ids
              FROM patients WHERE is_deleted=0 AND name<>'' AND phone<>''
-             GROUP BY name, phone HAVING c>1 ORDER BY c DESC, name LIMIT {$limit}";
+             GROUP BY name, phone_h HAVING c>1 ORDER BY c DESC, name LIMIT {$limit}";
     foreach ($pdo->query($sqlA)->fetchAll() as $r) {
         $ids = array_map('intval', explode(',', (string)$r['ids']));
         $key = 'np:' . $r['name'] . '|' . $r['phone'];
@@ -91,15 +93,13 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
     }
 
     /* 弱候选 C：同名但手机号不止一个。手机号全同的已在 A 里，这里排除掉，免得同一组报两遍。 */
-    $sqlC = "SELECT name, COUNT(*) c, COUNT(DISTINCT phone) pc, GROUP_CONCAT(id ORDER BY id) ids,
-                    GROUP_CONCAT(DISTINCT phone ORDER BY phone) phones
+    $sqlC = "SELECT name, COUNT(*) c, COUNT(DISTINCT phone_h) pc, GROUP_CONCAT(id ORDER BY id) ids
              FROM patients WHERE is_deleted=0 AND name<>''
              GROUP BY name HAVING pc>1 ORDER BY pc DESC, c DESC LIMIT {$limit}";
     foreach ($pdo->query($sqlC)->fetchAll() as $r) {
         $ids = array_map('intval', explode(',', (string)$r['ids']));
-        $phones = array_filter(array_map('trim', explode(',', (string)$r['phones'])), fn($x) => $x !== '');
-        /* 全部手机号都一样的组已经在 A 里报过，跳过 */
-        if (count($phones) <= 1) continue;
+        /* 号码本身在 patients.phone 里是密文，拼不成 GROUP_CONCAT；pc>1 已足够说明"不止一个号"，
+           具体号码由下面的逐档案取数（取数层已解密）给出来 */
         $groups[] = ['key_type' => 'name_only', 'key' => (string)$r['name'],
                      'confidence' => 'mid', 'ids' => $ids,
                      'note' => '同名但手机号不同（换号，或撞名；也可能是同一个人早年没留号）'];
@@ -129,8 +129,9 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
     /* 统计：把"为什么手机号不能单独当判据"量化出来，页面上直接看得见 */
     $stats = [
         'total'       => (int)$pdo->query('SELECT COUNT(*) FROM patients WHERE is_deleted=0')->fetchColumn(),
-        'phones'      => (int)$pdo->query("SELECT COUNT(DISTINCT phone) FROM patients WHERE is_deleted=0 AND phone<>''")->fetchColumn(),
-        'shared_phone'=> (int)$pdo->query("SELECT COUNT(*) FROM (SELECT phone FROM patients WHERE is_deleted=0 AND phone<>'' GROUP BY phone HAVING COUNT(DISTINCT name)>1) t")->fetchColumn(),
+        /* 号码与"共用号"的统计口径见 lib/phone.php（按整号盲索引算，按密文算会算错） */
+        'phones'      => phone_stats($pdo)['phones'],
+        'shared_phone'=> phone_stats($pdo)['shared_phone'],
         'groups'      => count($groups),
         'hard'        => count(array_filter($groups, fn($x) => $x['confidence'] === 'high')),
         'soft'        => count(array_filter($groups, fn($x) => $x['confidence'] === 'mid')),
@@ -208,7 +209,19 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
             $kv = (string)($keep[$f] ?? '');
             $sv = (string)($src[$f] ?? '');
             if ($sv === '') continue;
-            if ($kv === '') { $set[] = "`{$f}`=?"; $args[] = $sv; $out['filled'][] = $f; }
+            if ($kv === '') {
+                if ($f === 'phone' || $f === 'contact_phone') {
+                    /* 取数层把号码解密后交出来（见 lib/fetch_decrypt.php），写回必须再加密，
+                       否则库里会留一条明文——解密层与写入层的对称代价，这里显式补齐。 */
+                    if (str_starts_with($sv, '［密文无法解密］')) continue;
+                    $set[] = "`{$f}`=?";
+                    $args[] = phone_enc($sv);
+                    if ($f === 'phone') { $set[] = '`phone_h`=?'; $args[] = phone_h($sv); }
+                } else {
+                    $set[] = "`{$f}`=?"; $args[] = $sv;
+                }
+                $out['filled'][] = $f;
+            }
         }
         /* 过敏史是安全字段：两边都有且不同时追加，宁多留不漏掉 */
         $ka = trim((string)($keep['allergy'] ?? ''));
@@ -245,6 +258,11 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
             $args[] = $keepId;
             $pdo->prepare('UPDATE patients SET ' . implode(', ', $set) . ' WHERE id=?')->execute($args);
         }
+        /* 号码可能刚从源档案补录过来，盲索引必须跟着换（索引还是旧号 → 检索按新号搜不到） */
+        $phoneNow = (string)($keep['phone'] ?? '');
+        if (in_array('phone', $out['filled'], true)) $phoneNow = (string)($src['phone'] ?? '');
+        phone_index_sync($pdo, $keepId, $phoneNow);
+        phone_index_sync($pdo, $srcId, (string)($src['phone'] ?? ''));
 
         /* ---- 4. 源档案软删除，note 写明并入哪儿 ---- */
         $sn = trim((string)($src['note'] ?? ''));

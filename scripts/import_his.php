@@ -10,6 +10,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/../lib/archive.php'; /* 建档号生成单点 */
 require_once __DIR__ . '/../lib/labels.php'; /* 姓名快照依赖 labels_doctor_now */
 require_once __DIR__ . '/../lib/clinical.php'; /* 诊断密文入库（与接诊保存同一套口径） */
+require_once __DIR__ . '/../lib/phone.php'; /* 手机号密文入库 + 盲索引（查重按整号盲索引比） */
 $pdo = db();
 
 $CSV = '/tmp/yyb_import/visits.csv';
@@ -38,8 +39,8 @@ $clinicName = ''; $clinicId = null;
 
 /* 患者缓存：name|phone → id */
 $pCache = [];
-$stP = $pdo->prepare("SELECT id, birthdate FROM patients WHERE name=? AND phone=? LIMIT 1");
-$stIns = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, source, member_level, created_at) VALUES (?,?,?,?,?,?,?)");
+$stP = $pdo->prepare("SELECT id, birthdate FROM patients WHERE name=? AND phone_h=? LIMIT 1");
+$stIns = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?)");
 $stArc = $pdo->prepare("UPDATE patients SET archive_no=? WHERE id=?");
 $stV = $pdo->prepare("INSERT INTO visits (patient_id, doctor_id, status, reg_fee, herb_fee, treat_fee, drug_fee, total_fee, visit_type, clinic_name, clinic_id, source, registered_at, finished_at, doctor_name_snap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
 $stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis, dx_chronic) VALUES (?,?,?)");
@@ -66,14 +67,16 @@ while (($row = fgetcsv($fh)) !== false) {
 
     $key = $name . '|' . $phone;
     if (!isset($pCache[$key])) {
-        $stP->execute([$name, $phone]);
+        $stP->execute([$name, phone_h($phone)]);
         $pid = (int)($stP->fetchColumn() ?: 0);
         if (!$pid) {
             /* 出生日期按「就诊年份-年龄」推算，标记 birthdate_est=1 */
             $estYear = (int)substr($dateStr, 0, 4) - $age;
             $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
-            $stIns->execute([$name, $gender, (string)$age, $phone, 'HIS导入', '普通', $dateStr . ' 09:00:00']);
+            $pf = phone_fields($phone);
+            $stIns->execute([$name, $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $dateStr . ' 09:00:00']);
             $pid = (int)$pdo->lastInsertId();
+            phone_index_sync($pdo, $pid, $phone);
             archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
             $nPat++;
         }

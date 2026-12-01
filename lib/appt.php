@@ -15,6 +15,8 @@
  * 会把完成率算高，那是另一种失真。
  */
 
+require_once __DIR__ . '/phone.php'; /* 按手机号对档改走整号盲索引（密文没法比等值） */
+
 /* 自检：返回三类不一致的清单与计数，不写库。
  * limit 控制明细条数（页面上不需要几百行）。 */
 function appt_check(PDO $pdo, int $limit = 20): array {
@@ -88,13 +90,13 @@ function appt_fix(PDO $pdo): int {
         WHERE a.visit_id IS NULL AND a.status IN ('called','in_visit') AND a.visit_date < CURDATE()
         ORDER BY a.id")->fetchAll();
     $find = $pdo->prepare("SELECT v.id, v.finished_at FROM visits v JOIN patients p ON p.id = v.patient_id
-        WHERE p.phone = ? AND DATE(v.registered_at) = ? AND v.status = 'done' ORDER BY v.id DESC LIMIT 1");
+        WHERE p.phone_h = ? AND DATE(v.registered_at) = ? AND v.status = 'done' ORDER BY v.id DESC LIMIT 1");
     $up = $pdo->prepare("UPDATE appointments SET status='done', finished_at=?, visit_id=? WHERE id=?");
     $seen = [];
     foreach ($rows as $r) {
         $key = (string)$r['phone'] . '|' . (string)$r['visit_date'];
         if (isset($seen[$key])) continue;
-        $find->execute([(string)$r['phone'], (string)$r['visit_date']]);
+        $find->execute([phone_h((string)$r['phone']), (string)$r['visit_date']]);
         $v = $find->fetch();
         if (!$v) continue;
         $up->execute([(string)($v['finished_at'] ?? date('Y-m-d H:i:s')), (int)$v['id'], (int)$r['id']]);
