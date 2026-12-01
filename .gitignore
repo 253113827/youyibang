@@ -6,3 +6,5 @@ uploads/
 /diag_dict.sql
 .workbuddy/
 .evidence/
+*cookie*.txt
+*.pages.json.tmp
