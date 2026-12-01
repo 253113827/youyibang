@@ -18,6 +18,8 @@
 require_once __DIR__ . '/dailyreport.php'; /* 人名解析复用日报那一份（users 无 name 列、内置管理员不在表里） */
 require_once __DIR__ . '/fee.php'; /* 冲减净额公式单一实现 */
 
+/* 医生名解析依赖 lib/labels.php 的唯一实现；本库也被脚本/页面单独引入，故在此自带依赖 */
+require_once __DIR__ . '/labels.php';
 function comm_kinds(): array {
     return ['reg' => '挂号费', 'herb' => '中药费', 'drug' => '西药费', 'infusion' => '输液费',
         'treat' => '治疗费', 'exam' => '检查费', 'other' => '其他', 'all' => '整单'];
@@ -129,7 +131,7 @@ function comm_calc(PDO $pdo, string $period, int $uid, string $uname, bool $forc
     $gross = []; $refund = []; $cnt = [];
     foreach ($st->fetchAll() as $v) {
         $pid = (int)$v['doctor_id'];
-        $name = $names[$pid] ?? ('医生#' . $pid);
+        $name = labels_doctor($pid, $names);
         $key = 'doctor|' . $pid;
         $isRefund = (string)$v['pay_status'] === 'refunded';
         foreach (['reg' => 'reg_fee', 'herb' => 'herb_fee', 'drug' => 'drug_fee', 'treat' => 'treat_fee'] as $k => $col) {

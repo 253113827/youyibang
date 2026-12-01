@@ -15,6 +15,8 @@
 require_once __DIR__ . '/report.php';
 require_once __DIR__ . '/webhook.php';
 
+/* 医生名解析依赖 lib/labels.php 的唯一实现；本库也被脚本/页面单独引入，故在此自带依赖 */
+require_once __DIR__ . '/labels.php';
 function dr_settings(PDO $pdo): array {
     $st = $pdo->query("SELECT k, v FROM appt_settings WHERE k IN ('daily_push_on','daily_push_time','daily_push_note')");
     $kv = [];
@@ -61,7 +63,7 @@ function dr_build(PDO $pdo, string $date): array {
     $byDoc = [];
     foreach ($st->fetchAll() as $r) {
         $byDoc[] = ['doctor_id' => (int)$r['doctor_id'],
-            'doctor' => $names[(int)$r['doctor_id']] ?? ('医生#' . $r['doctor_id']),
+            'doctor' => labels_doctor((int)$r['doctor_id'], $names),
             'visits' => (int)$r['visits'], 'fee' => round((float)$r['fee'], 2)];
     }
 
@@ -88,21 +90,11 @@ function dr_build(PDO $pdo, string $date): array {
         'todo' => ['pend_charge' => $pendCharge, 'pend_followup' => $pendFollow, 'fail_hook' => $failHooks]];
 }
 
-/* 医生名解析：只在本库内用，避免与 api.php 的 doctor_names 口径打架（那边带角色前缀，日报要短名）。
- * 注意 users 表没有 name 列，姓名在 real_name；也不按 role 过滤——管理员本人也会接诊，
- * 只查 role='doctor' 会把他显示成"医生#1"。没填真名时退回账号名。 */
+/* 医生名解析：改调 lib/labels.php 的唯一实现（真名→账号名→医生#id，内置管理员兜底）。
+ * 原先这里与 api.php 的 doctor_names 各写一份，口径还不同（这边取真名、那边取账号名），
+ * 同一个医生在日报里叫一个名、在报表里叫另一个名。 */
 function dr_doctor_names(PDO $pdo): array {
-    $st = $pdo->query("SELECT id, username, real_name FROM users");
-    $m = [];
-    foreach ($st->fetchAll() as $r) {
-        $n = trim((string)($r['real_name'] ?? ''));
-        if ($n === '') $n = trim((string)($r['username'] ?? ''));
-        $m[(int)$r['id']] = $n;
-    }
-    /* 内置管理员（ADMIN_USER）不在 users 表，uid=1 是历史默认接诊人：用常量兜底，
-       否则日报里会出现「医生#1」，管理层看不出那是谁。 */
-    if (!isset($m[1]) && defined('ADMIN_USER') && (string)ADMIN_USER !== '') $m[1] = (string)ADMIN_USER;
-    return $m;
+    return labels_doctor_map($pdo);
 }
 
 /* 纯文本摘要：微信/短信/群机器人直接可读，不用客户端解析 JSON */

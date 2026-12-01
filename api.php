@@ -705,19 +705,12 @@ function print_rx_lines(int $vid): array {
  */
 function doctor_names(): array {
     global $pdo;
-    $out = [];
-    foreach ($pdo->query("SELECT id, username FROM users ORDER BY id") as $u) {
-        $n = trim((string)$u['username']);
-        if ($n !== '') $out[(int)$u['id']] = $n;
-    }
-    /* users 表无 id=1 时，doctor_id=1 是历史默认值（主账号），用 ADMIN_USER 兜底，不显示「医生#1」 */
-    if (!isset($out[1]) && defined('ADMIN_USER') && (string)ADMIN_USER !== '') $out[1] = (string)ADMIN_USER;
-    return $out;
+    /* 唯一实现移到 lib/labels.php（真名→账号名→医生#id），报表/日报/提成/打印共用一份，
+     * 否则同一医生在打印件上写「医生#3」、在日报里写真名、在报表里写账号名。 */
+    return labels_doctor_map($pdo);
 }
 function report_doctor_label(int $uid, array $names): string {
-    if (isset($names[$uid])) return $names[$uid];
-    if ($uid <= 0) return '未指定';
-    return '医生#' . $uid;
+    return labels_doctor($uid, $names);
 }
 /* 区间参数：非法输入回退「近 30 天」，并强制 from<=to */
 function report_range(): array {
@@ -1724,7 +1717,7 @@ case 'export_ofd': {
     /* 签名区与归档信息 */
     $hashSrc = json_encode([$rec, $p['id'] ?? 0, $vid], JSON_UNESCAPED_UNICODE);
     $contentHash = hash('sha256', (string)$hashSrc);
-    $lines[] = ['text' => '接诊医生：' . ((string)($v['doctor_id'] ?? '') ? '医生#' . $v['doctor_id'] : '—')
+    $lines[] = ['text' => '接诊医生：' . labels_doctor((int)($v['doctor_id'] ?? 0), labels_doctor_map($pdo))
         . '　　归档时间：' . date('Y-m-d H:i:s'), 'size' => 4];
     $lines[] = ['text' => '内容哈希（SHA-256 前 16 位）：' . substr($contentHash, 0, 16), 'size' => 3.2];
     $lines[] = ['text' => '国密签名：待接入（SM2/SM3 预留位）', 'size' => 3.2];
@@ -2436,7 +2429,8 @@ case 'work_summary': {
     $byDoctor = [];
     foreach ($st->fetchAll() as $r) {
         $uid = (int)$r['doctor_id'];
-        $nm = $names[$uid] ?? (count($apptDocs) === 1 ? (string)$apptDocs[0] : '医生#' . $uid);
+        $nm = isset($names[$uid]) && (string)$names[$uid] !== '' ? (string)$names[$uid]
+            : (count($apptDocs) === 1 ? (string)$apptDocs[0] : labels_doctor($uid, []));
         $byDoctor[] = ['doctor' => $nm, 'visits' => (int)$r['c'], 'revenue' => round((float)$r['f'], 2)];
     }
 
@@ -2639,10 +2633,18 @@ case 'queue': {
         WHERE v.doctor_id = ? AND v.status = 'done' AND DATE(v.registered_at) < CURDATE() AND p.is_deleted = 0 AND v.clinic_id = ?
         ORDER BY v.finished_at DESC LIMIT 30");
     $hist->execute([$uid, $cid]);
+    /* 历史就诊的接诊医生显示真名：前端原先直接拼「医生#uid」，患者/医生看到的是一串编号。
+     * 解析走 lib/labels.php 唯一实现（真名→账号名→医生#id），不在这里再写一份。 */
+    $histRows = $hist->fetchAll();
+    $dn = labels_doctor_map($pdo);
+    foreach ($histRows as &$h) {
+        $h['doctor_name'] = labels_doctor((int)$h['uid'], $dn);
+    }
+    unset($h);
     $apt = $pdo->query("SELECT id, name, phone, time_period, time_slot, queue_no, status
         FROM appointments WHERE visit_date = CURDATE() AND status IN ('pending','called')
         ORDER BY FIELD(time_period,'上午','下午'), time_slot");
-    ok(['today' => $today->fetchAll(), 'history' => $hist->fetchAll(), 'appt_today' => $apt->fetchAll()]);
+    ok(['today' => $today->fetchAll(), 'history' => $histRows, 'appt_today' => $apt->fetchAll()]);
 }
 
 /* ==================== 患者标签与家庭档案（阶段二第 4 项） ====================
@@ -6148,7 +6150,7 @@ case 'print_batch_list': {
 case 'print_opd': {
     $vid = (int)($_GET['visit_id'] ?? 0);
     check_visit($vid);
-    $st = $pdo->prepare('SELECT p.*, v.reg_fee, v.registered_at, v.id AS vid FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id=?');
+    $st = $pdo->prepare('SELECT p.*, v.reg_fee, v.registered_at, v.doctor_id, v.id AS vid FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id=?');
     $st->execute([$vid]);
     $p = $st->fetch();
     $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
@@ -6288,7 +6290,7 @@ pre { white-space: pre-wrap; font: inherit; }
 ' . $rxHtml . '
 <p class="total">分项小计：药品 ¥' . number_format($grand - $auxSum - $trtSum, 2) . '｜辅助检查 ¥' . number_format($auxSum, 2) . '｜治疗项目 ¥' . number_format($trtSum, 2) . '</p>
 <p class="total">合计金额：¥' . number_format($grand, 2) . '</p>
-<p style="margin-top:30px">医师签名：____________　　日期：' . $e(date('Y-m-d')) . '</p>
+<p style="margin-top:30px">接诊医生：' . $e(labels_doctor((int)($p['doctor_id'] ?? 0), labels_doctor_map($pdo))) . '　医师签名：____________　　日期：' . $e(date('Y-m-d')) . '</p>
 <div style="border-top:1px solid #999;margin-top:14px;padding-top:6px;font-size:8.5pt;color:#666">免责声明：本单据由有医帮系统辅助生成，仅供参考，不构成诊疗指令。youyibang.com</div>
 ' . $attachPage . '
 </body></html>';

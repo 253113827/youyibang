@@ -126,3 +126,42 @@ function labels_comm(string $st): string {
 function labels_js(array $map): string {
     return json_encode($map, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP);
 }
+
+/* 医生名解析（唯一实现）。
+ *
+ * 为什么单列：同一件事此前有六份写法，口径还不同——
+ *   · api.php 报表用 users.username（显示登录账号，如 test_doctor）；
+ *   · dailyreport 用 real_name → username（显示真名，较正确）；
+ *   · comm.php 借日报那份；
+ *   · 病历打印直接拼「医生#3」；
+ *   · 接诊页前端拼「医生#uid」；
+ *   · 经营分析还有一份带"单医生诊所猜名"的特例。
+ * 结果是同一个医生在打印件上写「医生#3」、在日报里写真名、在报表里写账号名——
+ * 患者拿到病历看不出接诊的是谁，管理层对账时又要猜「医生#3」是哪位。
+ *
+ * 口径（按"给人看"的目标定）：真名优先，没填真名用账号名，都没有才回退「医生#id」；
+ * 内置管理员（ADMIN_USER）不在 users 表，uid=1 是历史默认接诊人，用常量兜底。
+ * 不编造姓名：两者都空时保留「医生#id」，让人知道要回后台补真名。
+ */
+function labels_doctor_map(PDO $pdo): array {
+    $m = [];
+    try {
+        $st = $pdo->query("SELECT id, username, real_name FROM users");
+        foreach ($st->fetchAll() as $r) {
+            $n = trim((string)($r['real_name'] ?? ''));
+            if ($n === '') $n = trim((string)($r['username'] ?? ''));
+            if ($n !== '') $m[(int)$r['id']] = $n;
+        }
+    } catch (Throwable $e) {
+        /* users 表缺列等异常不能让页面挂掉：回退成空表，标签侧继续用「医生#id」 */
+        $m = [];
+    }
+    if (!isset($m[1]) && defined('ADMIN_USER') && (string)ADMIN_USER !== '') $m[1] = (string)ADMIN_USER;
+    return $m;
+}
+
+function labels_doctor(int $uid, array $map): string {
+    if ($uid <= 0) return '未指定';
+    if (isset($map[$uid]) && (string)$map[$uid] !== '') return (string)$map[$uid];
+    return '医生#' . $uid;
+}

@@ -954,7 +954,7 @@ function renderQueue() {
       <span class="qmain"><b>${esc(v.name)}</b><span class="qdoc">预约 ${esc(v.time_period)} ${esc(v.time_slot)} · ${v.queue_no}号</span></span>
       <span class="qright"><span class="st waiting">接诊 ›</span></span></div>`).join('');
   $('histList').innerHTML = Q.history.filter(v => !kw || v.name.includes(kw)).map(v =>
-    `<div class="histitem" style="cursor:pointer" onclick="openVisit(${v.id})"><b>${esc(v.name)}</b> · ${esc(v.diagnosis || '未记录诊断')}<br><span class="hint">${esc(v.finished_at)} · 医生#${v.uid} · 点击重新打开本次就诊</span></div>`).join('')
+    `<div class="histitem" style="cursor:pointer" onclick="openVisit(${v.id})"><b>${esc(v.name)}</b> · ${esc(v.diagnosis || '未记录诊断')}<br><span class="hint">${esc(v.finished_at)} · ${esc(v.doctor_name || ('医生#' + v.uid))} · 点击重新打开本次就诊</span></div>`).join('')
     || '<p class="hint">无历史就诊。</p>';
 }
 

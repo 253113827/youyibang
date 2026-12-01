@@ -136,8 +136,28 @@ fi
 if grep -q "default-src 'self'" lib/sec_headers.php && ! grep -q "default-src \*" lib/sec_headers.php; then ok "CSP 默认源限定 self（无通配）"; else bad "CSP 口径被放宽"; fi
 if grep -q "X-Frame-Options: SAMEORIGIN" lib/sec_headers.php; then ok "X-Frame-Options 限定同源"; else bad "X-Frame-Options 缺失或被放宽"; fi
 
+echo "== 10. 医生名解析单点 =="
+# 历史缺陷：同一件事六份写法且口径不同——报表取账号名、日报取真名、病历打印拼「医生#3」、
+# 接诊页前端拼「医生#uid」，同一个医生在打印件上是个编号、在日报里是真名。
+if grep -q "function labels_doctor_map" lib/labels.php && grep -q "function labels_doctor" lib/labels.php; then
+    ok "lib/labels.php 存在唯一实现"
+else
+    bad "缺医生名解析唯一实现"
+fi
+# 字面量只许出现在单点里（含前端回退一处，那处是 JS 侧兜底，接口已下发 doctor_name）
+LIT=$(grep -rn "'医生#'" --include=*.php . | grep -v "^./lib/labels.php" | grep -v "^./reception.php" | wc -l | tr -d ' ')
+if [ "$LIT" = "0" ]; then ok "无其它文件手写「医生#」字面量"; else bad "$LIT 处仍在手写「医生#」"; fi
+# 打印件必须带姓名（患者拿到病历要知道谁接诊），不许只留签名空行
+if grep -q "接诊医生：" api.php; then ok "打印件带接诊医生姓名"; else bad "打印件缺接诊医生"; fi
+# 接诊页历史必须由接口下发 doctor_name，而不是前端拼编号
+if grep -q "\$h\['doctor_name'\]" api.php && grep -q "v.doctor_name" reception.php; then
+    ok "接诊页历史显示姓名（接口下发 doctor_name）"
+else
+    bad "接诊页历史仍拼编号"
+fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 10. 线上冒烟 =="
+    echo "== 11. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
