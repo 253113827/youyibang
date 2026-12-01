@@ -429,6 +429,31 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         ac=$(echo "$al" | grep -o '"meridian"' | wc -l | tr -d ' ')
         if [ "$ac" -ge 10 ]; then ok "穴位字典已落库（$ac 条，选穴提示可用）"; else bad "穴位字典为空或过少（$ac 条）"; fi
     fi
+
+    echo "== 20. 子域落地与证书覆盖 =="
+    # 历史缺陷：m./api. 两个子域解析到本机，但 vhost 的 server_name 里没有它们——请求落到宝塔默认页
+    # （回 200 却写着 404 Not Found，看着像活着其实是死的），证书 SAN 也只有 apex/www/a，
+    # 于是这两个子域连 HTTPS 都建不起来。这类"解析了但没配"比没解析更难发现：DNS 正常、ping 通、
+    # 浏览器给个默认页，谁也不会去查 server_name。
+    for h in m.youyibang.com api.youyibang.com a.youyibang.com www.youyibang.com; do
+        # 不带 -k：证书不覆盖该域名时 curl 直接失败（000），这比看响应内容更直接
+        c=$(curl -s -o /dev/null -w '%{http_code}' --resolve "$h:443:127.0.0.1" "https://$h/" 2>/dev/null)
+        if [ "$c" != "000" ] && [ -n "$c" ]; then ok "$h HTTPS 可用（证书覆盖，$c）"; else bad "$h HTTPS 建不起来（证书未覆盖或握手失败）"; fi
+    done
+    # m. 要真的进移动端工作台：落到默认页时也回 200，所以看跳转目标而不是状态码
+    mr=$(curl -s -o /dev/null -w '%{redirect_url}' --resolve "m.youyibang.com:443:127.0.0.1" "https://m.youyibang.com/")
+    case "$mr" in *login.php*|*m.php*) ok "m. 进移动端工作台（跳 $mr）";; *) bad "m. 未进移动端工作台（跳转 $mr）";; esac
+    # api. 要真的进开放接口：未带密钥时返回 JSON 报错，而不是 HTML 默认页
+    ab=$(curl -s --resolve "api.youyibang.com:443:127.0.0.1" "https://api.youyibang.com/" | head -c 200)
+    if echo "$ab" | grep -q '缺少密钥'; then ok "api. 进开放接口（未带密钥返回 JSON 报错）"; else bad "api. 未进开放接口：$ab"; fi
+    # HSTS 带 includeSubDomains 的前提是子域都有证书——两者必须一起验，只验一条会给出假安心
+    for h in youyibang.com m.youyibang.com; do
+        hs=$(curl -s -D - -o /dev/null --resolve "$h:443:127.0.0.1" "https://$h/" | grep -i '^strict-transport-security' | head -1)
+        if echo "$hs" | grep -qi 'includeSubDomains'; then ok "$h 下发 HSTS includeSubDomains"; else bad "$h HSTS 缺 includeSubDomains：$hs"; fi
+    done
+    # 明文入口必须跳 HTTPS（子域也一样，否则患者端第一次访问是明文的）
+    mh=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --resolve "m.youyibang.com:80:127.0.0.1" "http://m.youyibang.com/")
+    case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（$mh）";; esac
 fi
 
 echo

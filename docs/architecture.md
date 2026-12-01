@@ -892,3 +892,51 @@ OK youyibang_20261201_184451.sql.gz 独立库恢复演练通过（备份声明 7
 - 制度是文本，**签发、签收、培训、季度自查记录**都在机构侧，系统只能提供依据与自评页。
 - 未出 PDF 版（markdown 可直接打印，但测评有时要盖章件）。
 - 制度与系统机制的对应表会随功能变化而过期，需要跟代码同一提交更新（已写进制度修订条款）。
+
+## 二十九、子域落地与证书覆盖（2026-12-01 晚）
+
+### 缺口在哪
+
+`m.youyibang.com`、`api.youyibang.com` 都解析到本机（`getent hosts` 五个域名全是 43.160.196.55），但 vhost 的 `server_name` 只有 `youyibang.com www.youyibang.com a.youyibang.com`。于是这两个子域落到宝塔默认站点：**回 200，页面里写着 404 Not Found**。这种"解析了但没配"比没解析更难发现——DNS 正常、ping 通、浏览器给个默认页，没人会去查 `server_name`。
+
+证书 SAN 也只有三个域名。结果 `https://m.youyibang.com` 握手就失败（证书域名不匹配），`https://api.youyibang.com` 同样。也就是说移动端与开放接口只有明文入口，而明文入口又被全站 301 跳 HTTPS——跳到没有证书的子域上，浏览器直接红警告。
+
+HSTS 一直是 `max-age=31536000`，没带 `includeSubDomains`，原因就在这：子域没证书，加了等于给子域挖坑。**HSTS 的 includeSubDomains 与证书覆盖面是绑在一起的，不能分开做。**
+
+### 改法
+
+1. **子域进 vhost**：`server_name` 加上 `m.` 与 `api.`，并各加一条根路径改写（`m.` → `/m.php` 移动端工作台、`api.` → `/openapi.php` 开放接口）。
+2. **证书补齐**：`acme.sh --issue` 一次性签 `youyibang.com / www / a / m / api` 五个域名的同一张证书（HTTP-01 走站点 webroot，`/www/wwwroot/youyibang.com/.well-known/acme-challenge/`），`--install-cert` 写进面板的 cert 目录并带 `reloadcmd` 重载 nginx。到期前 acme.sh 的 cron（`30 3,9,15,21 * * *`）自动续期。
+3. **HSTS 才加 includeSubDomains**：五个域名证书都在位之后才改，同时把 `always` 补上（否则 3xx/4xx 响应不带这个头，跳转那一下仍是明文可降级）。
+
+### 顺序坑：改写必须放在 HTTPS 跳转之后
+
+第一版把子域改写放在 `server_name` 后面（也就是 HTTP_TO_HTTPS 块之前）。结果 `http://m.youyibang.com/` 回的是 **302 跳到 `http://m.youyibang.com/login.php`**——明文又跑了一次。
+
+原因是 `rewrite ... last` 会终止当前这轮 rewrite 处理，后面的 HTTPS 强制跳转根本没执行到。把它挪到 `#HTTP_TO_HTTPS_END` 之后，明文请求先被改成 https（301），再在 https 上做子域落地（302 到 `/m.php`）。nginx 的 rewrite 是顺序执行、`last` 就跳出的，配置块的顺序在这里不是排版问题而是语义问题。
+
+### 验收（线上实测）
+
+```
+m.youyibang.com    HTTPS 可用（证书覆盖，302）
+api.youyibang.com  HTTPS 可用（证书覆盖，401）  ← 未带密钥时接口回 401
+a.youyibang.com    HTTPS 可用（证书覆盖，302）
+www.youyibang.com  HTTPS 可用（证书覆盖，302）
+m. 进移动端工作台（跳 https://m.youyibang.com/login.php）
+api. 进开放接口（未带密钥返回 JSON 报错）
+youyibang.com 下发 HSTS includeSubDomains
+m.youyibang.com 下发 HSTS includeSubDomains
+m. 明文 301 跳 HTTPS
+```
+
+证书链逐域名验过：五个 SNI 的 `openssl s_client` 都是 `Verify return code: 0`；证书有效期 2026-12-01 至 2027-03-01。`verify.sh` 新增第 20 组九项（在线组，`YYB_REMOTE=1` 才跑），本地与线上均 `RESULT: PASS（0 项失败）`。
+
+改配置前备份了 `youyibang.com.conf.bak_20261201` 与 `cert/youyibang.com.bak_20261201`，每次改动先 `nginx -t` 再 reload。
+
+### 已知边界
+
+- **没加 preload**。preload 一旦提交进浏览器内置表，撤销要等数月，先观察一段时间再加。当前是 `includeSubDomains` 而非 `preload`。
+- 证书续期有两条路可能打架：acme.sh 的 cron 与宝塔面板自己的续签任务。面板若用旧的 SAN 集合续签，会把 `m./api.` 从证书里去掉——**续期后要复核 SAN**，这条写进巡检。
+- `m.` 只做根路径改写，子域下的其它路径仍按站点原路由走（`m.youyibang.com/m.php` 之类也能用，只是入口统一到根）。
+- `api.` 只改写根路径，接口路径本来就是 `openapi.php?...`，不改写也能用。
+- 五个域名共用同一张证书，等于把风险集中：私钥泄露一次五个域名一起受影响。换来的是运维简单（一份证书、一次续期）。

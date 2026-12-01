@@ -550,3 +550,13 @@
 补 `docs/security-policy.md`：六章（总纲/人员/建设/运维/个人信息保护/检查考核），运维章含日常巡检、账号权限、日志审计、备份恢复、事件处置分级、应急预案、介质与供应商。关键不是条数，而是**每条都能指出在系统哪个位置生效**，文件末尾附「制度—机制—举证位置」对照表，测评逐项举证时对着表翻页面。制度里也写明做不到的部分（病历/处方/诊断明文入库，靠访问控制与传输加密兜），不藏着。
 
 `verify.sh` 新增第 18 组四项（六章齐全/测评必查三项/举证对照表/写明异地副本与链锚），本地与线上 PASS，冒烟 renumber 到 19。自评证据改为指向该文件，差距改成"需机构盖章签发并留存签收/培训/检查记录，未出 PDF 版"——组织动作在机构侧，不把"文件写好"当成"制度落地"。
+
+## 子域落地与证书覆盖（2026-12-01，HSTS includeSubDomains 的前置条件）
+
+`m.` 与 `api.` 两个子域一直解析到本机，但 vhost 的 `server_name` 里没有它们——请求落到宝塔默认站点，**回 200 却写着 404 Not Found**，看着像活着其实是死的。证书 SAN 也只有 apex/www/a 三个域名，于是这两个子域 `https://` 握手就失败；而明文入口又被全站 301 跳 HTTPS，等于把用户往一张没有它们的证书上送。
+
+改了三步：`server_name` 加上 `m.`/`api.` 并各加一条根路径改写（`m.` → `/m.php` 移动端工作台、`api.` → `/openapi.php` 开放接口）；`acme.sh` 一次性签五个域名的同一张证书（HTTP-01 走站点 webroot，`--install-cert` 带 `reloadcmd`，续期走 acme.sh 自带 cron）；证书都在位之后才给 HSTS 加 `includeSubDomains` 并补 `always`——**HSTS 的 includeSubDomains 与证书覆盖面绑在一起，顺序不能倒**。
+
+踩了一个顺序坑：第一版把子域改写放在 HTTPS 强制跳转之前，`http://m.youyibang.com/` 回的是 302 跳到 `http://m.youyibang.com/login.php`（明文又跑一次）。`rewrite ... last` 会终止当前 rewrite 处理，后面的 HTTPS 跳转根本没执行。挪到 `#HTTP_TO_HTTPS_END` 之后就对了：明文先 301 到 https，再在 https 上落地子域。
+
+实测：四个子域 HTTPS 均可用（`api.` 未带密钥回 401 JSON）、`m.` 跳 `/login.php`、五个 SNI 证书链 `Verify return code: 0`、有效期至 2027-03-01、HSTS 两个域名都带 includeSubDomains、`m.` 明文 301 跳 HTTPS。`verify.sh` 新增第 20 组九项（在线组）。未加 `preload`——提交进浏览器内置表后撤销要等数月，先观察；续期后要复核 SAN，防面板用旧 SAN 集合续签把 `m./api.` 去掉。
