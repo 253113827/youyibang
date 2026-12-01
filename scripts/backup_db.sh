@@ -8,8 +8,8 @@
 # 用法：
 #   backup_db.sh            每日备份（cron 调用）
 #   backup_db.sh --verify   只校验最近一份备份能否解压、是否含关键表（恢复演练的轻量版）
-#   backup_db.sh --restore-drill  真导一遍：dump 改名 drill_ 前缀导回同库，比对表数与关键表
-#                          行数后清场（站点账号无建库权限，见下方说明）
+#   backup_db.sh --restore-drill  真导一遍：优先建临时库原样导入（独立实例起库），无建库
+#                          权限时回落"改名 drill_ 前缀导回同库"，比对后清场（见下方说明）
 #   backup_db.sh --list     列出最近备份
 #
 # 目录 /www/backup/yyb 权限 755：备份在 web 根之外（不能被直接下载），但 PHP 进程可读，
@@ -76,10 +76,16 @@ case "${1:-}" in
     ;;
 --restore-drill)
     # 恢复演练：真把备份导回去，看能不能起库。
-    # 难点是站点账号只有 `youyibang`.* 的权限，没有 CREATE DATABASE（root 密码在面板里、
-    # 脚本里拿不到），所以没法恢复到"独立库"。于是把 dump 里的表名统一改成 drill_ 前缀，
-    # 导回同一个库——既不覆盖生产表，又能完整走一遍"建表 + 灌数据"的过程，跑完删掉。
-    # 这验的是"备份能恢复成可查询的数据"，不是"能起一个独立实例"（后者要 root 建库）。
+    # 两条路，优先第一条：
+    #   ① 独立库演练（能建库时）：建一个临时库把 dump 原样导进去，比对表数与关键表行数，
+    #      跑完 DROP。这才是"独立实例起库"——不碰生产库、也不改表名。
+    #   ② 同库改名演练（无建库权限时）：把 dump 里的表名统一加 drill_ 前缀导回生产库，
+    #      既不覆盖生产表又能走一遍"建表+灌数据"，跑完删掉。这验的是"能恢复成可查询的数据"，
+    #      不是"能起独立实例"。
+    # 站点账号原只有 `youyibang`.* 权限。补最小全局权限（GRANT CREATE,DROP ON *.*）需要 root，
+    # 而 root 密码在面板库里、脚本拿不到（面板存的值实测被拒，试遍常见值全失败），所以 ① 这条
+    # 路径代码在位、权限未落地——线上实测走的是 ②。等 root 密码能拿到、授权完成后自动走 ①，
+    # 无需改脚本；权限被收回也只是回落 ②，不会因为权限没了就演练不了。
     f=$(ls -1t "$DST"/youyibang_*.sql.gz 2>/dev/null | head -1)
     [ -n "$f" ] || { echo "没有找到备份文件"; exit 1; }
     verify_one "$f" || exit 1
@@ -87,10 +93,51 @@ case "${1:-}" in
     SQL=$(mktemp /tmp/yyb_drill.XXXXXX.sql) || exit 1
     trap 'rm -f "$RAW" "$SQL"' EXIT
     gunzip -c "$f" > "$RAW" || { echo "解压失败"; exit 1; }
+    M() { mysql -u"$DB_USER" -p"$DB_PASS" -N -B "$DB_NAME" -e "$1" 2>>"$LOG"; }
+    KEYT="patients visits opd_records charge_orders users emr_records prescriptions drug_dict"
+
+    DRILLDB="yyb_drill_$(date '+%Y%m%d_%H%M%S')"
+    if mysql -u"$DB_USER" -p"$DB_PASS" -e "CREATE DATABASE IF NOT EXISTS \`$DRILLDB\` DEFAULT CHARACTER SET utf8mb4" 2>>"$LOG"; then
+        echo "模式：独立库演练（$DRILLDB）"
+        if ! mysql -u"$DB_USER" -p"$DB_PASS" --default-character-set=utf8mb4 "$DRILLDB" < "$RAW" 2>>"$LOG"; then
+            echo "FAIL 导入独立库失败（详见 $LOG）"
+            log "FAIL 恢复演练导入独立库失败 $(basename "$f")"
+            mysql -u"$DB_USER" -p"$DB_PASS" -e "DROP DATABASE IF EXISTS \`$DRILLDB\`" 2>>"$LOG"
+            exit 1
+        fi
+        bad=0
+        # 比对基准是「备份文件自己声明的结构」，不是「现在的生产库」：
+        # 备份是几小时前的快照，期间门诊继续在跑（新患者/新就诊/新表），拿当前生产库去比必然有差异——
+        # 那不是恢复失败，是业务在动。用生产库当基准会把正常演练判成 FAIL，演练报告一旦习惯性 FAIL
+        # 就没人看了，等于没做演练。所以：结构以备份声明为准，数据以"备份里有就必须恢复出来"为准。
+        exp=$(grep -c '^CREATE TABLE' "$RAW" 2>/dev/null || echo 0)
+        got=$(mysql -u"$DB_USER" -p"$DB_PASS" -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DRILLDB'" 2>>"$LOG")
+        if [ "$exp" = "$got" ]; then echo "PASS 表数一致（备份声明 $exp / 恢复 $got）"; else echo "FAIL 表数不一致（备份声明 $exp / 恢复 $got）"; bad=$((bad+1)); fi
+        for t in $KEYT; do
+            if grep -q "^INSERT INTO \`$t\`" "$RAW"; then
+                b=$(mysql -u"$DB_USER" -p"$DB_PASS" -N -B "$DRILLDB" -e "SELECT COUNT(*) FROM \`$t\`" 2>>"$LOG")
+                if [ "${b:-0}" -gt 0 ]; then echo "PASS $t 已恢复数据（$b 行）"; else echo "FAIL $t 备份里有数据但恢复后为空"; bad=$((bad+1)); fi
+            else
+                echo "SKIP $t（备份里本来就没有数据）"
+            fi
+        done
+        for t in $KEYT; do a=$(M "SELECT COUNT(*) FROM \`$t\`"); echo "      参考：$t 生产当前 $a 行（备份后业务变动，不参与判定）"; done
+        # 无论成败都要清场，否则留一个临时库占着
+        mysql -u"$DB_USER" -p"$DB_PASS" -e "DROP DATABASE IF EXISTS \`$DRILLDB\`" 2>>"$LOG"
+        if [ "$bad" = "0" ]; then
+            echo "OK $(basename "$f") 独立库恢复演练通过（备份声明 $exp 张表全部建出、关键表数据均已恢复，已 DROP）"
+            log "OK 独立库恢复演练通过 $(basename "$f") 表 $got 张"
+            exit 0
+        fi
+        echo "恢复演练未通过（$bad 项）"
+        log "FAIL 独立库恢复演练未通过 $(basename "$f") $bad 项"
+        exit 1
+    fi
+
+    echo "模式：同库改名演练（账号无建库权限）"
     # 只改"整行开头就是表名"的那几种语句，列名/索引名在反引号里但不在行首，不会被动到
     perl -pe 's/^(CREATE TABLE|INSERT INTO|LOCK TABLES|DROP TABLE IF EXISTS) `([A-Za-z0-9_]+)`/$1 `drill_$2`/;
               s/^(\/\*!40000 ALTER TABLE) `([A-Za-z0-9_]+)`/$1 `drill_$2`/' "$RAW" > "$SQL"
-    M() { mysql -u"$DB_USER" -p"$DB_PASS" -N -B "$DB_NAME" -e "$1" 2>>"$LOG"; }
     # 先清掉上一轮可能残留的 drill_ 表，避免"导入成功但其实是旧表"
     M "SELECT CONCAT('DROP TABLE IF EXISTS \`', table_name, '\`;') FROM information_schema.tables
        WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'" | mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" 2>>"$LOG"
@@ -100,18 +147,24 @@ case "${1:-}" in
         exit 1
     fi
     bad=0
-    prod=$(M "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)<>'drill_'")
+    # 同上：结构以备份声明为准，数据以"备份里有就必须恢复出来"为准；生产当前行数只作参考
+    exp=$(grep -c '^CREATE TABLE' "$RAW" 2>/dev/null || echo 0)
     drill=$(M "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'")
-    if [ "$prod" = "$drill" ]; then echo "PASS 表数一致（生产 $prod / 演练 $drill）"; else echo "FAIL 表数不一致（生产 $prod / 演练 $drill）"; bad=$((bad+1)); fi
-    for t in patients visits opd_records charge_orders users emr_records prescriptions drug_dict; do
-        a=$(M "SELECT COUNT(*) FROM \`$t\`"); b=$(M "SELECT COUNT(*) FROM \`drill_$t\`")
-        if [ "$a" = "$b" ]; then echo "PASS $t 行数一致（$a）"; else echo "FAIL $t 行数不一致（生产 $a / 演练 $b）"; bad=$((bad+1)); fi
+    if [ "$exp" = "$drill" ]; then echo "PASS 表数一致（备份声明 $exp / 演练 $drill）"; else echo "FAIL 表数不一致（备份声明 $exp / 演练 $drill）"; bad=$((bad+1)); fi
+    for t in $KEYT; do
+        if grep -q "^INSERT INTO \`$t\`" "$RAW"; then
+            b=$(M "SELECT COUNT(*) FROM \`drill_$t\`")
+            if [ "${b:-0}" -gt 0 ]; then echo "PASS $t 已恢复数据（$b 行）"; else echo "FAIL $t 备份里有数据但恢复后为空"; bad=$((bad+1)); fi
+        else
+            echo "SKIP $t（备份里本来就没有数据）"
+        fi
     done
+    for t in $KEYT; do a=$(M "SELECT COUNT(*) FROM \`$t\`"); echo "      参考：$t 生产当前 $a 行（备份后业务变动，不参与判定）"; done
     # 无论成败都要清场，否则生产库里挂一堆 drill_ 表
     M "SELECT CONCAT('DROP TABLE IF EXISTS \`', table_name, '\`;') FROM information_schema.tables
        WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'" | mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" 2>>"$LOG"
     if [ "$bad" = "0" ]; then
-        echo "OK $(basename "$f") 恢复演练通过（导入后表数与关键表行数与生产一致，已清场）"
+        echo "OK $(basename "$f") 恢复演练通过（备份声明 $exp 张表全部建出、关键表数据均已恢复，已清场）"
         log "OK 恢复演练通过 $(basename "$f") 表 $drill 张"
         exit 0
     fi

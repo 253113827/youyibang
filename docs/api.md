@@ -2135,7 +2135,9 @@ ABC 的移动端是按角色给「手机上最常干的那几件事」。本项�
 
 安全中心页面显示最近备份的时间/大小/新鲜度（36 小时内算新鲜）、sha256 与是否校验过——**"备份存在"和"备份可用"是两件事**，页面上分开呈现。宝塔的 `/www/backup/database` 是 700 权限 PHP 读不到，标"存在但不可读"作次要参考；本系统的 `/www/backup/yyb` 是 755 可读。
 
-恢复演练（`--restore-drill`，安全中心可一键跑）：把最近一份备份真的导一遍，比对表数与关键表行数，跑完清场。难点是**站点账号没有 `CREATE DATABASE` 权限**（只有 `youyibang`.*，root 密码在面板库里、脚本拿不到），没法恢复到「独立库」。于是把 dump 里的表名统一改成 `drill_` 前缀（只改行首的 `CREATE TABLE`/`INSERT INTO`/`LOCK TABLES`/`DROP TABLE IF EXISTS`/`/*!40000 ALTER TABLE`，列名与索引名在反引号里但不在行首，不会被动到），导回同一个库——既不覆盖生产表，又完整走了一遍「建表 + 灌数据」。跑完按 `information_schema` 生成 DROP 逐表清场（成败都清）。实测：75 张表与生产一致，patients 397 / visits 3256 / opd_records 2705 / charge_orders 1 / users 2 / emr_records 8 / prescriptions 10 / drug_dict 50 行数与生产逐项一致。
+恢复演练（`--restore-drill`，安全中心可一键跑）：把最近一份备份真的导一遍，跑完清场。两条路径运行时探测——**能建库就走独立库**（`CREATE DATABASE yyb_drill_<ts>` → 原样导入 → 比对 → `DROP`），这才是「独立实例起库」，不碰生产库也不改表名；**无建库权限才回落同库改名**（dump 里表名统一加 `drill_` 前缀，只改行首的 `CREATE TABLE`/`INSERT INTO`/`LOCK TABLES`/`DROP TABLE IF EXISTS`/`/*!40000 ALTER TABLE`，列名与索引名在反引号里但不在行首不会被动到；导回同库既不覆盖生产表又走了一遍「建表 + 灌数据」，跑完按 `information_schema` 生成 DROP 逐表清场，成败都清）。站点账号只有 `youyibang`.*，补 `GRANT CREATE,DROP ON *.*` 需要 root 而 root 密码拿不到，故线上实走回落模式——授权补上后脚本无需改动即走独立库。
+
+**比对基准是「备份文件自己声明的结构」，不是「当前生产库」**。备份是几小时前的快照，期间门诊在跑（新患者/新就诊/新表/新药品），拿当前生产库去比必然有差异，那不是恢复失败而是业务在动——原实现就是这么判的，实测报出「生产 76 / 演练 75」「drug_dict 53 / 50」两项 FAIL。更坏的后果是报告习惯性 FAIL，几次之后就没人看了。改法：结构基准取 `grep -c '^CREATE TABLE'` 于备份原文；数据基准取「备份里有 `INSERT INTO` 就必须恢复出非零行」，备份里本来没数据的表报 `SKIP` 不算失败；生产当前行数只作参考输出并标注「不参与判定」。改后实测全 PASS：备份声明 75 张表全部建出，patients 397 / visits 3256 / opd_records 2705 / charge_orders 1 / users 2 / emr_records 8 / prescriptions 10 / drug_dict 50 均已恢复出数据，演练后无残留。
 
 页面「立即备份」按钮走 `sec_backup_now()`：宝塔 `disable_functions` 禁了 `shell_exec/popen/proc_open/system/passthru`，但**没禁 `exec`**——所以先试 `exec`，回退 `shell_exec`，两个都禁用时明确报"无法调用（cron 备份不受影响）"，不假装成功。判定成功不看脚本输出（成功时脚本只写日志不打印），而是看"最近备份文件是否在 120 秒内更新"。
 
@@ -2167,7 +2169,7 @@ ABC 的移动端是按角色给「手机上最常干的那几件事」。本项�
 - 越界：`pw_min_len=4` 报「「pw_min_len」需在 6~32 之间」。
 - 会话超时：把 `idle_timeout_min` 临时改 1，70 秒后 API 返回 401「长时间未操作，请重新登录」、页面 302 跳 `login.php`；`audit_logs` 落一条 `sec_idle_logout`「会话闲置 1 分钟，已退出」（uid/账号/角色/IP 齐全）；测完恢复 30 分钟。
 - 传输层：`http://` 请求得 301 跳 `https://`（`/.well-known/` 放行给 ACME）；`https://` 响应头含 `strict-transport-security: max-age=31536000`。
-- 恢复演练：`--restore-drill` 通过（表数 75/75、8 张关键表行数一致、已清场，`information_schema` 无残留 `drill_` 表）；页面一键演练同样通过，收费员调用返回 403。
+- 恢复演练：`--restore-drill` 通过（备份声明 75 张表全部建出、8 张关键表均恢复出数据、已清场，`information_schema` 无残留 `drill_` 表）；页面一键演练同样通过，收费员调用返回 403。比对基准已从「当前生产库」改为「备份自身声明」——原口径会把正常演练判成 FAIL。
 - 备份：root 与 www 两种身份均成功（928KB、校验通过、sha256 生成）；`--verify` 通过；页面「立即备份」成功；crontab 每日 03:20。
 - 界面：安全中心桌面/移动截图目检通过（修掉移动版表格被截断、卡片化后行粘连、自评表分组列在卡片化后出现空白标签行三处）。
 

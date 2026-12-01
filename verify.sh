@@ -232,8 +232,21 @@ if [ "$RAW" = "0" ]; then ok "业务路径统一走 webhook_emit_safe（无裸�
 PLAIN=$(grep -rn "^require __DIR__" --include=*.php . | grep -v "/_bak" | grep -v "^\./youyibang/" | wc -l | tr -d ' ')
 if [ "$PLAIN" = "0" ]; then ok "库引入统一 require_once（无平 require）"; else bad "$PLAIN 处用平 require（可能二次包含重定义）"; fi
 
+echo "== 13. 备份恢复演练口径 =="
+# 历史缺陷：演练拿「当前生产库」当比对基准。备份是几小时前的快照，期间门诊一直在跑（新患者/
+# 新就诊/新表/新药品），差异是业务在动而不是恢复失败——原口径实测报出「生产 76 / 演练 75」
+# 「drug_dict 53 / 50」两项假 FAIL。假 FAIL 比漏检更糟：报告习惯性红，几次之后就没人看了，
+# 等于没做演练。基准必须是备份文件自己声明的结构。
+B=scripts/backup_db.sh
+if [ ! -f "$B" ]; then bad "缺 $B"; else
+    if grep -q "CREATE TABLE' \"\$RAW\"" "$B"; then ok "演练基准取备份自身声明（不拿当前生产库当基准）"; else bad "演练基准未取备份自身声明"; fi
+    if grep -q 'SKIP $t（备份里本来就没有数据）' "$B"; then ok "备份里无数据的表报 SKIP（不误判成恢复失败）"; else bad "无数据表未按 SKIP 处理"; fi
+    if grep -q 'CREATE DATABASE IF NOT EXISTS' "$B" && grep -q '同库改名演练（账号无建库权限）' "$B"; then ok "演练两条路在位（优先独立库、无权限才回落改名）"; else bad "演练缺独立库或回落路径"; fi
+    if [ "$(grep -c 'DROP DATABASE IF EXISTS' "$B")" -ge 2 ] && [ "$(grep -c "LEFT(table_name,6)='drill_'" "$B")" -ge 2 ]; then ok "演练成败两种结果都清场（临时库与改名表都清）"; else bad "演练清场不完整（失败路径可能留残留）"; fi
+fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 13. 线上冒烟 =="
+    echo "== 14. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true

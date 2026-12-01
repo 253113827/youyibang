@@ -306,8 +306,8 @@ function sec_selfcheck(): array {
          'ev' => '口令/患者凭证/开放 API 密钥只存 hash；手机号在患者端与微信端脱敏',
          'gap' => '病历、处方、诊断等业务数据明文入库（依赖库账号与磁盘权限）'],
         ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '满足',
-         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：dump 改名 drill_ 前缀导回同库，实测 75 张表与 patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 行数与生产逐项一致后清场；安全中心显示最近备份时间/大小/是否新鲜',
-         'gap' => '备份在单机本地，无异地副本；演练受建库权限限制，走"同库改名导回"而非"独立实例起库"'],
+         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：优先建临时库原样导入（独立实例起库），无建库权限时回落 drill_ 前缀改名导回同库；比对基准取"备份文件自己声明的结构"而非当前生产库，实测 75 张表全部建出、patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 均恢复出数据后清场；安全中心显示最近备份时间/大小/是否新鲜',
+         'gap' => '备份在单机本地，无异地副本；演练的"独立实例起库"这条路径代码在位但账号无 CREATE DATABASE 权限（root 密码拿不到），线上实走回落模式'],
         ['g' => '个人信息保护', 'k' => '最小化收集与展示', 'st' => '满足',
          'ev' => '患者端只给诊断/处方/医嘱不显示金额；手机号脱敏；微信端凭证只授权读自己',
          'gap' => ''],
@@ -318,8 +318,9 @@ function sec_selfcheck(): array {
 }
 
 /* 恢复演练（安全中心按钮用）：调 scripts/backup_db.sh --restore-drill。
- * 站点账号没有 CREATE DATABASE 权限，演练是"改名 drill_ 前缀导回同库 → 比对表数与关键表
- * 行数 → 清场"，验的是"备份能恢复成可查询的数据"。输出逐行回给页面，不做美化。 */
+ * 两条路：能建库时建临时库原样导入（独立实例起库），无建库权限时回落"改名 drill_ 前缀导回
+ * 同库 → 比对 → 清场"。比对基准是备份文件自身声明的结构，不是当前生产库——备份是几小时前
+ * 的快照，拿现在的生产库去比会把正常演练判成 FAIL。输出逐行回给页面，不做美化。 */
 function sec_restore_drill(): array {
     $script = dirname(__DIR__) . '/scripts/backup_db.sh';
     if (!is_file($script)) return ['ok' => false, 'error' => '备份脚本不存在', 'lines' => []];
@@ -337,7 +338,9 @@ function sec_restore_drill(): array {
     }
     $ok = strpos($out, '恢复演练通过') !== false;
     $lines = array_values(array_filter(array_map('trim', explode("\n", $out)), fn($l) => $l !== ''));
-    return ['ok' => $ok, 'lines' => array_slice($lines, -16), 'error' => $ok ? '' : '演练未通过，见下方输出'];
+    // 只截尾部会把「模式」和「表数一致」这两行（最该看的）切掉：18 行输出截 16 行正好丢头两行。
+    // 留 24 行，足够覆盖当前两条路径的输出，页面不至于让人只看到参考行。
+    return ['ok' => $ok, 'lines' => array_slice($lines, -24), 'error' => $ok ? '' : '演练未通过，见下方输出'];
 }
 
 /* 按留存期清理登录日志（业务审计不动）。返回删除条数。 */
