@@ -410,7 +410,7 @@ function sec_backup_status(): array {
  *  ① 拿回执里的 sha256 与服务器最近备份的 sha256 比，对不上说明拉的是旧文件（或服务器已经出新备份）；
  *  ② 看时间戳，超过 48 小时没拉就报"过期"（机器没开机、脚本挂了都会表现为过期）。
  * 不做的事：不假装"异地副本存在"——回执不存在就是没拉过，如实报未配置/未拉取。 */
-function sec_offsite_status(PDO $pdo = null): array {
+function sec_offsite_status(PDO $pdo = null, int $warnRows = 500): array {
     $f = '/www/backup/yyb/offsite_receipt.json';
     $out = ['configured' => is_file($f), 'receipt' => null, 'age_h' => null,
         'stale' => false, 'same_as_latest' => null, 'anchor_ok' => null, 'msg' => ''];
@@ -466,6 +466,29 @@ function sec_offsite_status(PDO $pdo = null): array {
         }
     } else {
         $out['anchor_msg'] = '回执里没有链锚（备份早于链尾锚上线，或锚表为空）';
+    }
+    /* 覆盖度：锚记的是「上一次拉取那一刻的链尾」，之后新写入的审计行没有异地参照。
+     * 这个缺口由拉取频率决定，不报出来等于假装「整段历史都有异地参照」。所以把
+     * 「覆盖到第几行、之后还有多少行没覆盖」直接显示——让人知道边界在哪，而不是以为全覆盖。 */
+    if ($pdo) {
+        try {
+            $tail = (int)$pdo->query('SELECT COALESCE(MAX(id),0) FROM audit_logs')->fetchColumn();
+            $out['tail_id'] = $tail;
+            if ($aid > 0) {
+                $out['cover_id'] = $aid;
+                $out['uncovered'] = max(0, $tail - $aid);
+                /* 阈值做成参数（默认 500）：500 行按当前业务量约合 1~2 天，超了说明拉取断了。
+                 * 做成参数是为了能验到告警分支——库里审计只有 148 行，自然跑不到 500，
+                 * 用 sec_offsite_status($pdo, 0) 就能把「有缺口」那条路径跑出来，不用造数据。 */
+                $out['cover_warn'] = ($out['uncovered'] > $warnRows);
+                $out['cover_msg'] = '异地参照覆盖到第 ' . $aid . ' 行，之后 ' . $out['uncovered']
+                    . ' 行尚无异地参照' . ($out['cover_warn'] ? '（超过 ' . $warnRows . ' 行，拉取可能断了）' : '');
+            } else {
+                $out['cover_msg'] = '无链锚，整段审计都没有异地参照';
+            }
+        } catch (Throwable $e) {
+            $out['cover_msg'] = '覆盖度算不出来（审计表读不到）';
+        }
     }
     if ($out['stale']) {
         $out['msg'] = '异地副本已过期（最近一次拉取 ' . $out['age_h'] . ' 小时前，超过 48 小时）';

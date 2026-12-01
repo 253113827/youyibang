@@ -307,11 +307,13 @@ function renderOffsite(o){
     + '<br>链锚比对：' + (o.anchor_ok === true ? '<span class="tag g">一致</span>'
         : (o.anchor_ok === false ? '<span class="tag r">不一致</span>' : '<span class="tag d">无法比对</span>'))
     + ' ' + esc(o.anchor_msg||'')
+    + '<br>异地参照覆盖度：' + (o.cover_warn ? '<span class="tag y">有缺口</span>' : '<span class="tag d">—</span>')
+    + ' ' + esc(o.cover_msg||'（未统计）')
     + '</div>';
 }
 
 function drill(){
-  if (!confirm('把最近一份备份导回本库（表名加 drill_ 前缀）验证能否恢复？跑完自动清场，不动生产表。')) return;
+  if (!confirm('用最近一份备份做恢复演练？能建库时建独立库原样导入（不碰生产库），无权限才回落「表名加 drill_ 前缀导回本库」；跑完自动清场。')) return;
   var fd = new FormData(); fd.append('act','sec_restore_drill');
   $('drillOut').innerHTML = '<div class="empty">演练中…</div>';
   fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){

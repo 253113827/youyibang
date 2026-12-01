@@ -220,6 +220,12 @@ fi
 if grep -qF 'audit_chain_anchor' scripts/backup_pull.sh && grep -qF 'anchor_hash' scripts/backup_pull.sh; then ok "异地副本回执留存链锚（第几行+哈希）"; else bad "回执未留存链锚（整段重算查不出）"; fi
 if grep -qF 'anchor_ok' lib/sec.php && grep -qF 'FROM audit_logs WHERE id=?' lib/sec.php; then ok "服务器按异地链锚比对库内同一行（重算/删行都能抓）"; else bad "服务器未比对异地链锚"; fi
 if grep -qF '在库里找不到' lib/sec.php && grep -qF '被重算过' lib/sec.php; then ok "链锚比对三种结论分开报（一致/不一致/行没了）"; else bad "链锚比对结论笼统"; fi
+# 链锚只覆盖「上一次拉取那一刻的链尾」，之后新写的行没有异地参照。不报这个缺口，
+# 等于让人以为「整段历史都有异地参照」——所以要把覆盖到第几行、还有多少行没覆盖直接算出来。
+if grep -qF "COALESCE(MAX(id),0) FROM audit_logs" lib/sec.php && grep -qF "'uncovered'" lib/sec.php; then ok "异地参照覆盖度算到行（缺口不藏）"; else bad "未统计异地参照覆盖度（让人以为全覆盖）"; fi
+if grep -qF '异地参照覆盖度' sec.php; then ok "页面显示覆盖度与缺口告警"; else bad "页面未显示覆盖度"; fi
+# 演练文案：改走独立库之后，确认框还写着「表名加 drill_ 前缀」就是骗人——用户以为不动生产库，其实动了
+if grep -qF '能建库时建独立库原样导入' sec.php; then ok "演练确认文案写明两条路（不再只说 drill_ 前缀）"; else bad "演练文案与实现不符"; fi
 
 echo "== 12. 业务事件回调覆盖 =="
 # 历史缺陷：事件表声明 9 个，实际只有 6 个有触发点——stock.changed/dispense.done/emr.committed
