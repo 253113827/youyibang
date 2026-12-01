@@ -269,8 +269,18 @@ if grep -qF '$unpriced[] = ' api.php; then ok "查不到字典的条目进 unpri
 if grep -qF 'j.unpriced' reception.php; then ok "接诊页提示未定价的药（医生看得见）"; else bad "接诊页未提示未定价的药"; fi
 if grep -qF "if (\$ty === 'chinese' || \$ty === 'external') continue;" api.php; then ok "中药/外治不走字典取价（口径各自独立）"; else bad "中药/外治被字典取价覆盖（口径混了）"; fi
 
+echo "== 16. 穴位字典与外治处方 =="
+# 历史缺陷：外治处方的「穴位或部位」是自由文本，同一条经的穴被写成几种写法（统计按穴聚合不了）；
+# 更糟的是处方笺打印——外治走了西药那套列头（用法/频次/剂量/数量），穴位与手法根本没印出来，
+# 患者拿到处方笺只知道「艾灸×3」不知道灸哪个穴。穴位是外治处方的核心内容，不印等于没开。
+if grep -q "CREATE TABLE IF NOT EXISTS \`acupoints\`" db.sql && [ -f sql/migrate_acupoints.sql ]; then ok "穴位字典建表脚本在位（db.sql + 迁移）"; else bad "缺穴位字典建表（db.sql 或迁移脚本）"; fi
+if grep -q "UNIQUE KEY \`uk_name\`" sql/migrate_acupoints.sql && grep -q "INSERT IGNORE INTO \`acupoints\`" sql/seed_acupoints.sql; then ok "字典与种子幂等（唯一键 + INSERT IGNORE）"; else bad "字典/种子不幂等（复跑会重复插入）"; fi
+if grep -qF "case 'acupoint_list'" api.php && grep -qF "require_perm('therapy_view');" api.php; then ok "选穴字典接口在位且挂 therapy_view（各角色可读）"; else bad "选穴字典接口缺失或权限过窄"; fi
+if grep -qF 'list="acupointDl"' reception.php && grep -qF "_loadAcupoints" reception.php; then ok "接诊页外治穴位有标准提示（仍允许自由填写）"; else bad "接诊页外治穴位无提示"; fi
+if grep -qF "\$isExt" api.php && grep -qF "<th>穴位/部位</th>" api.php; then ok "处方笺外治单列（印穴位与手法，不再套西药列头）"; else bad "处方笺外治仍套西药列头（穴位没印）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 16. 线上冒烟 =="
+    echo "== 17. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -358,6 +368,11 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         tg=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=tpl_get&id=3")
         if echo "$tg" | grep -q '"repriced"' && echo "$tg" | grep -q '"unpriced"'; then ok "模板取价接口在位（repriced/unpriced）"; else bad "模板取价接口缺字段：$tg"; fi
+        # 穴位字典：条数为 0 说明种子没落库（选穴提示会是空的，医生看不出异常）
+        al=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=acupoint_list")
+        ac=$(echo "$al" | grep -o '"meridian"' | wc -l | tr -d ' ')
+        if [ "$ac" -ge 10 ]; then ok "穴位字典已落库（$ac 条，选穴提示可用）"; else bad "穴位字典为空或过少（$ac 条）"; fi
     fi
 fi
 

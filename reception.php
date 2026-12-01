@@ -1505,7 +1505,7 @@ function rxTable(t, items) {
     return `<table class="rx"><tr><th>序号</th><th>治疗项目</th><th>穴位/部位</th><th>手法</th><th>次数</th><th>单价</th><th>金额</th><th></th></tr>${
       items.map((it, i) => `<tr><td>${i + 1}</td>
       <td><input value="${esc(it.name ?? '')}" onchange="window._rx_external[${i}].name=this.value" placeholder="针灸/艾灸/拔罐/推拿/刮痧/贴敷"></td>
-      <td><input value="${esc(it.point ?? '')}" onchange="window._rx_external[${i}].point=this.value" placeholder="穴位或部位"></td>
+      <td><input value="${esc(it.point ?? '')}" list="acupointDl" onchange="window._rx_external[${i}].point=this.value" onfocus="_loadAcupoints()" placeholder="穴位或部位（可从标准穴位选）"></td>
       <td>${selHtml(EXTERNAL_METHODS, it.method || '针', `window._rx_external[${i}].method=this.value`)}</td>
       <td style="width:56px"><input value="${esc(it.times ?? 1)}" onchange="window._rx_external[${i}].times=this.value;window._rx_external[${i}].qty=this.value;calcTotals()"></td>
       <td style="width:70px"><input value="${esc(it.price ?? '')}" onchange="window._rx_external[${i}].price=this.value;calcTotals()"></td>
@@ -1724,6 +1724,23 @@ function renderStockWarn() {
   }
   if (!h) h = '<span class="ok">✔ 已开药品库存均充足</span>';
   el.innerHTML = h; el.style.display = 'block';
+}
+
+/* ---------- 穴位字典（外治处方选穴提示） ---------- */
+/* 「穴位或部位」此前是纯自由文本，同一条经的穴被写成几种写法，统计按穴聚合不了。
+   这里给标准穴位做输入提示：datalist 只在第一次聚焦时加载（一次取全量，几十条不重取），
+   仍允许自由填写——阿是穴和非常用部位写不进固定列表。 */
+let _acupointsLoaded = false;
+async function _loadAcupoints() {
+  if (_acupointsLoaded) return;
+  try {
+    const j = await fetch(A + 'acupoint_list').then(r => r.json());
+    if (!j.ok || !j.list) return;
+    let dl = document.getElementById('acupointDl');
+    if (!dl) { dl = document.createElement('datalist'); dl.id = 'acupointDl'; document.body.appendChild(dl); }
+    dl.innerHTML = j.list.map(a => `<option value="${esc(a.name)}">${esc((a.meridian || '') + (a.location ? ' · ' + a.location : ''))}</option>`).join('');
+    _acupointsLoaded = true;
+  } catch (e) { /* 字典取不到不影响填写，输入框照旧自由输入 */ }
 }
 
 /* ---------- 模板体系（病历+处方一体，点选即填，不写库） ---------- */

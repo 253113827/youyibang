@@ -5782,6 +5782,20 @@ case 'therapy_dict': {
     require_perm('therapy_view');
     ok(['rows' => therapy_dict($pdo), 'statuses' => therapy_status_map()]);
 }
+/* 穴位字典：外治处方选穴用。此前「穴位或部位」是自由文本，同一条经的穴被写成几种写法，
+ * 统计按穴聚合不了、处方笺也没法标准化呈现。这里只提供标准穴位知识（归经/定位/主治/手法），
+ * 选穴仍允许自由填写（阿是穴、非常用部位写不进去就成了死板）。 */
+case 'acupoint_list': {
+    /* 只读字典，给外治处方选穴提示用：挂 therapy_view（各角色都有），
+     * 不挂 opd_edit——助理/收费也要看得见穴位，不必为了看字典给病历编辑权。 */
+    require_perm('therapy_view');
+    $q = trim((string)($_GET['q'] ?? ''));
+    $w = ''; $args = [];
+    if ($q !== '') { $w = ' WHERE name LIKE ? OR code LIKE ? OR meridian LIKE ?'; $args = ["%$q%", "%$q%", "%$q%"]; }
+    $st = $pdo->prepare("SELECT id, name, code, meridian, location, indication, method, is_extra FROM acupoints$w ORDER BY is_extra, meridian, id");
+    $st->execute($args);
+    ok(['list' => $st->fetchAll(), 'q' => $q]);
+}
 case 'therapy_stats': {
     require_perm('therapy_view');
     $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
@@ -6268,6 +6282,9 @@ case 'print_opd': {
         $rows = '';
         foreach ($items as $i => $it) {
             $isTcm = $r['type'] === 'chinese';
+            /* 外治处方要单列：原先它走西药那一套列头（用法/频次/剂量/数量），穴位与手法根本没印出来——
+             * 患者拿到处方笺只知道「艾灸 ×3」，不知道灸哪个穴、用什么手法，等于外治处方缺了核心内容。 */
+            $isExt = $r['type'] === 'external';
             /* 合计必须含中药剂数：原先这一行只按「单价×克数」累计，7 剂方的合计只有实际的 1/7 */
             $lineAmt = fee_line_amount($it, (string)$r['type'], (int)($r['doses'] ?? 0));
             $grand += $lineAmt;
@@ -6280,6 +6297,10 @@ case 'print_opd': {
                     . '</td><td>' . $e($grams . 'g' . (($it['decoct'] ?? '') ? '，' . $e($it['decoct']) : ''))
                     . '</td><td>' . ($doses > 0 ? '×' . $doses . '剂' : '') . '</td><td>' . number_format($lineAmt, 2);
                 $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . $detail . '</td></tr>';
+            } elseif ($isExt) {
+                /* 外治：项目+穴位/部位+手法+次数+金额，四样都得印——穴位是这张处方的核心 */
+                $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . $e($it['name'] ?? '') . '</td><td>' . $e($it['point'] ?? '')
+                    . '</td><td>' . $e($it['method'] ?? '') . '</td><td>' . $e($it['times'] ?? 1) . '</td><td>' . number_format($lineAmt, 2) . '</td></tr>';
             } else {
                 $spec = (string)($it['spec'] ?? '');
                 $rows .= '<tr><td>' . ($i + 1) . '</td><td>' . $e($it['name'] ?? '') . ($spec !== '' ? '（' . $e($spec) . '）' : '')
@@ -6287,7 +6308,11 @@ case 'print_opd': {
                     . '</td><td>' . $e($it['qty'] ?? '') . '</td><td>' . number_format($lineAmt, 2) . '</td></tr>';
             }
         }
-        if ($rows) $rxHtml .= '<h2>' . $e($typeCn[$r['type']] ?? $r['type']) . '</h2><table>' . ($isTcm ? '<tr><th>#</th><th>饮片（炮制）</th><th>克数/煎法</th><th>剂数</th><th>金额</th></tr>' : '<tr><th>#</th><th>药品/项目</th><th>用法</th><th>频次</th><th>剂量/天数</th><th>数量</th><th>金额</th></tr>') . $rows . '</table>';
+        if ($rows) $rxHtml .= '<h2>' . $e($typeCn[$r['type']] ?? $r['type']) . '</h2><table>'
+            . ($isTcm ? '<tr><th>#</th><th>饮片（炮制）</th><th>克数/煎法</th><th>剂数</th><th>金额</th></tr>'
+                : ($isExt ? '<tr><th>#</th><th>治疗项目</th><th>穴位/部位</th><th>手法</th><th>次数</th><th>金额</th></tr>'
+                    : '<tr><th>#</th><th>药品/项目</th><th>用法</th><th>频次</th><th>剂量/天数</th><th>数量</th><th>金额</th></tr>'))
+            . $rows . '</table>';
     }
     $aux = json_decode($rec['auxiliary_exam'] ?? '[]', true) ?: [];
     $trt = json_decode($rec['treatments'] ?? '[]', true) ?: [];

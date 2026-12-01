@@ -493,6 +493,24 @@ CREATE TABLE IF NOT EXISTS `opd_records` (
   PRIMARY KEY (`visit_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- ---------- acupoints ----------
+-- 穴位字典：外治处方的「穴位或部位」此前是自由文本，同一条经的穴被写成多种写法，
+-- 统计没法按穴聚合。这里只放标准穴位知识（归经/定位/主治/常用手法），种子见 sql/seed_acupoints.sql。
+CREATE TABLE IF NOT EXISTS `acupoints` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `name` varchar(30) NOT NULL COMMENT '穴位名（标准名）',
+  `code` varchar(16) NOT NULL DEFAULT '' COMMENT '国际代码，如 LI4/ST36',
+  `meridian` varchar(30) NOT NULL DEFAULT '' COMMENT '归经',
+  `location` varchar(255) NOT NULL DEFAULT '' COMMENT '定位',
+  `indication` varchar(255) NOT NULL DEFAULT '' COMMENT '主治要点',
+  `method` varchar(40) NOT NULL DEFAULT '' COMMENT '常用手法（针/灸/刺络/推拿等）',
+  `is_extra` tinyint(1) NOT NULL DEFAULT '0' COMMENT '经外奇穴/阿是穴',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_name` (`name`),
+  KEY `idx_meridian` (`meridian`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- ---------- opd_templates ----------
 CREATE TABLE IF NOT EXISTS `opd_templates` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
