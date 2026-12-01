@@ -2479,3 +2479,30 @@ php scripts/repair_fee.php --apply    # 写库
 - 预约表 `appointments.phone`、营销名单 `mkt_targets.phone`、快递收件 `decoction_orders.receiver_phone` 仍是明文副本（业务过程表，不是主档）
 - 盲索引只泄露"哪些患者共用同一段数字"，不泄露号码本身
 - 密钥丢失 = 手机号列全部变成占位 `［密文无法解密］`（与病历同一风险）
+
+## 病历结构化列存储加密（2026-12-03）
+
+`opd_records` 的望诊 `inspection`、检查 `auxiliary_exam`、治疗 `treatments`、四诊勾选 `tcm_checklist`、牙位图 `dental_chart` 五列在库里是密文（同一套 AES-256-GCM）。**接口口径不变，对外一律返回明文 JSON**：
+
+- `act=get_opd`、`act=patient_visit_detail` 的 `record` 里，这五列仍是**可直接 `JSON.parse` 的明文 JSON 串**（不是数组、不是对象）——与加密前形态完全一致，前端不需要改动
+- `act=print_opd`、`act=print_dispense`、`act=export_ofd`、患者端视图（`patient_query.php` / `wx.php` 共用 `lib/patient_view.php`）展示的也是明文
+- 解密在业务读点完成（`clinical_dec_row()` / `clinical_dec_json()`），**不在取数层白名单**：这五列是整份取、由业务代码解码，不像手机号那样被多处 SQL 做检索
+
+### 写入侧
+
+`act=save_opd` 把五列同一趟过 `clinical_enc_fields()` 加密后落库；`tongue_adopt`（舌诊采纳）先解回明文 JSON 再合并舌质/舌苔、写回时重新加密——**不解密就写回会把整份望诊覆盖成空对象**（`json_decode` 拿到密文失败 → `?: []` → 面色、舌质全丢）。
+
+非法 JSON 在写入前就被挡掉（给 NULL，不写坏列）；空值给 NULL 而不是 `"{}"`/`"[]"`，保持"没填"与"填了个空对象"的区别。
+
+### 迁移与类型
+
+四列原先是 MySQL `json` 类型，`json` 列校验内容合法性，**密文不是合法 JSON，写不进去**（报 `Invalid JSON text`）。所以加密的前提是先把列类型换成 `text`：`sql/migrate_clinical_json.sql`（幂等，按 `information_schema.DATA_TYPE` 判断）。
+
+存量明文行由 `scripts/clinical_backfill.php` 迁移（`--dry-run` 预演、幂等、只迁明文、自动完成类型变更）。
+
+### 边界
+
+- 姓名/身份证、处方明细（`prescriptions.items`）仍明文
+- 加密后这五列不能做库内检索（当前没有"按望诊/牙位检索"的需求）
+- 解不开时返回 `{"_error":"［密文无法解密］"}`——**是能解码的占位对象**，页面不会崩；但望诊/牙位会"看着是空的"，这是有意的（让人知道是密钥问题，不是医生没录）
+- `opd_templates` 的同名列是医生模板，保持明文

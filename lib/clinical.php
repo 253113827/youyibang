@@ -11,9 +11,15 @@
  *   1) 加密范围就是这六列：chief_complaint / present_illness / allergy_history /
  *      physical_exam / diagnosis / notes。加密走 lib/crypt.php 的同一套 AES-256-GCM，
  *      密钥同一把（`/www/backup/yyb_keys/data.key`），不另开一套密钥管理。
- *   2) JSON 列（auxiliary_exam / treatments / tcm_checklist / dental_chart / inspection）
- *      本轮不动。它们要被 json_decode 消费，密文会让解码失败；改动面比文本列大得多，
- *      留作后续项。边界照实写在文档里，不宣称"病历全字段加密"。
+ *   2) JSON 列（inspection 望诊 / auxiliary_exam 检查 / treatments 治疗 / tcm_checklist 四诊勾选 /
+ *      dental_chart 牙位图）也加密，口径见第四十七章。难点不是加密本身，而是两件事：
+ *      a) 这几列原先有 4 个是 MySQL `json` 类型——`json` 列会校验内容合法性，而密文
+ *         `enc:v1:…` 是裸串、不是合法 JSON，直接写会报 "Invalid JSON text"。
+ *         所以加密的前提是先把列类型换成 `text`（迁移脚本里做）。加密不是"改值"，是"换类型"。
+ *      b) 它们要被 `json_decode` 消费。读侧因此必须解回**明文 JSON 串**（不是解成数组），
+ *         下游 `json_decode` 一行不用改——把形态改了，三十几处消费点就得跟着改，
+ *         漏一处就是"病历看着正常但望诊/牙位全空"，而且不报错。
+ *      边界照实写：姓名/身份证仍明文、处方明细仍明文，不宣称"病历全字段加密"。
  *   3) 加密之后 SQL 就没法对这几列做运算了（REGEXP / SUBSTRING_INDEX / GROUP BY 全废），
  *      所以凡是"要用诊断做判断"的地方，一律改成：明文在 PHP 里算 → 结果落一个派生列。
  *      `dx_chronic` 就是这样一个派生列：由明文诊断算出"是否命中慢病关键词"的 0/1，
@@ -26,6 +32,40 @@ require_once __DIR__ . '/crypt.php';
 /* 加密的列名。改这个清单要同步改 sql/migrate_clinical_crypt.sql 与存量迁移脚本。 */
 function clinical_cols(): array {
     return ['chief_complaint', 'present_illness', 'allergy_history', 'physical_exam', 'diagnosis', 'notes'];
+}
+
+/* 加密的结构化列名（第四十七章）。改这个清单要同步改 sql/migrate_clinical_json.sql
+ * （含 json→text 的类型变更）、db.sql 的 v6 块、scripts/clinical_backfill.php 与 verify.sh 第 34 组。 */
+function clinical_json_cols(): array {
+    return ['inspection', 'auxiliary_exam', 'treatments', 'tcm_checklist', 'dental_chart'];
+}
+
+/* 写侧（结构化列）：合法 JSON 先规范化再加密；空值给 NULL（与原先"没填就是没填"一致，
+ * 不给空串——空串会被当成"填了个空对象"，打印件上就看不出"这项没录"）；非法 JSON 给 NULL 兜底。
+ * 已加密的原样返回，保证回填脚本反复跑幂等。 */
+function clinical_enc_json(?string $raw): ?string {
+    $raw = trim((string)$raw);
+    if ($raw === '') return null;
+    if (crypt_is_enc($raw)) return $raw;
+    $dec = json_decode($raw, true);
+    if ($dec === null && strtolower($raw) !== 'null') return null; /* 非法 JSON 不写坏列 */
+    $norm = json_encode($dec, JSON_UNESCAPED_UNICODE);
+    if ($norm === false) return null;
+    return crypt_enc($norm);
+}
+
+/* 读侧（结构化列）：解密 → **明文 JSON 串**。为什么返回串而不是数组：下游三十几处
+ * 都是 `json_decode($rec['inspection'], true)` 消费，返回串它们一行都不用改；返回数组
+ * 则每处都要改，漏一处就静默变空。解不开时给一个**能解码**的占位对象（不是裸占位串）：
+ * 裸串让 json_decode 失败 → 下游 `?: []` → 病历看着被清空，且不报错。 */
+function clinical_dec_json(?string $stored): ?string {
+    if ($stored === null) return null;
+    $stored = (string)$stored;
+    if ($stored === '') return $stored;
+    if (!crypt_is_enc($stored)) return $stored; /* 存量明文照旧可读 */
+    $p = crypt_dec($stored);
+    if ($p === null) return json_encode(['_error' => '［密文无法解密］'], JSON_UNESCAPED_UNICODE);
+    return $p;
 }
 
 /* 慢病关键词：与 lib/followup.php「慢病失访」人群的判定同一份口径。
@@ -55,6 +95,11 @@ function clinical_enc_fields(array $data): array {
         if (!array_key_exists($c, $data)) continue;
         $data[$c] = crypt_enc((string)$data[$c]);
     }
+    /* 结构化列同一趟过：写入点不该记得"哪些列要加密"——记住一半就是漏一半。 */
+    foreach (clinical_json_cols() as $c) {
+        if (!array_key_exists($c, $data)) continue;
+        $data[$c] = clinical_enc_json($data[$c] === null ? null : (string)$data[$c]);
+    }
     if (array_key_exists('diagnosis', $data)) {
         /* 诊断可能已经是密文（重复保存同一条），先解回明文再算，避免把密文当关键词搜。 */
         $plain = crypt_dec((string)$data['diagnosis']);
@@ -69,6 +114,10 @@ function clinical_dec_row(array $row): array {
     foreach (clinical_cols() as $c) {
         if (!array_key_exists($c, $row) || $row[$c] === null) continue;
         $row[$c] = crypt_dec_or((string)$row[$c]);
+    }
+    foreach (clinical_json_cols() as $c) {
+        if (!array_key_exists($c, $row)) continue;
+        $row[$c] = clinical_dec_json($row[$c] === null ? null : (string)$row[$c]);
     }
     return $row;
 }

@@ -332,7 +332,9 @@ function charge_build_items(int $vid): array {
 
     $st = $pdo->prepare('SELECT auxiliary_exam, treatments FROM opd_records WHERE visit_id=?');
     $st->execute([$vid]);
-    $r = $st->fetch() ?: [];
+    /* 检查/治疗两列已密文入库（第四十七章）：不先解密，json_decode 解不开 → 检查费治疗费
+     * 静默算成 0，收费单上少了钱却没人报错。 */
+    $r = clinical_dec_row($st->fetch() ?: []);
     $pairs = [['exam', '检查费', $r['auxiliary_exam'] ?? ''], ['treat', '治疗费', $r['treatments'] ?? '']];
     foreach ($pairs as [$kind, $cn, $raw]) {
         $arr = json_decode((string)$raw, true);
@@ -3442,7 +3444,9 @@ case 'save_opd': {
     $pdo->beginTransaction();
     try {
     /* 自由文本临床字段密文入库：口径见 lib/clinical.php。dx_chronic 是派生列，必须与诊断
-       同一次写入——改诊断而派生列不跟，lib/followup.php 的慢病失访人群会悄悄筛错人。 */
+       同一次写入——改诊断而派生列不跟，lib/followup.php 的慢病失访人群会悄悄筛错人。
+       结构化列（望诊/检查/治疗/四诊勾选/牙位图）同一趟过加密：这五列是"望诊结果、做了什么检查、
+       扎了哪些牙"，同样是病情本身，只锁正文不锁它们等于把诊断贴了一半在门上。 */
     $cl = clinical_enc_fields([
         'chief_complaint' => trim($_POST['chief_complaint'] ?? ''),
         'present_illness' => trim($_POST['present_illness'] ?? ''),
@@ -3450,6 +3454,11 @@ case 'save_opd': {
         'physical_exam' => trim($_POST['physical_exam'] ?? ''),
         'diagnosis' => trim($_POST['diagnosis'] ?? ''),
         'notes' => trim($_POST['notes'] ?? ''),
+        'inspection' => $ins,
+        'auxiliary_exam' => $aux,
+        'treatments' => $trt,
+        'tcm_checklist' => $tcm,
+        'dental_chart' => $dental,
     ]);
     $pdo->prepare('INSERT INTO opd_records (visit_id, chief_complaint, present_illness, allergy_history, physical_exam, diagnosis, auxiliary_exam, treatments, notes, tcm_checklist, inspection, dental_chart, dx_chronic)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -3458,7 +3467,8 @@ case 'save_opd': {
         auxiliary_exam=VALUES(auxiliary_exam), treatments=VALUES(treatments), notes=VALUES(notes), tcm_checklist=VALUES(tcm_checklist), inspection=VALUES(inspection), dental_chart=VALUES(dental_chart), dx_chronic=VALUES(dx_chronic)')
         ->execute([$vid, $cl['chief_complaint'], $cl['present_illness'],
                    $cl['allergy_history'], $cl['physical_exam'],
-                   $cl['diagnosis'], $aux, $trt, $cl['notes'], $tcm, $ins, $dental, $cl['dx_chronic']]);
+                   $cl['diagnosis'], $cl['auxiliary_exam'], $cl['treatments'], $cl['notes'],
+                   $cl['tcm_checklist'], $cl['inspection'], $cl['dental_chart'], $cl['dx_chronic']]);
     if (!empty($_POST['rx_items'])) {
         $pdo->prepare('DELETE FROM prescriptions WHERE visit_id=?')->execute([$vid]);
         foreach (['western', 'chinese', 'infusion', 'external'] as $i => $t) {

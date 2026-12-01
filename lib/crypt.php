@@ -118,6 +118,15 @@ function crypt_status(PDO $pdo): array {
             $clPlain += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
         }
     } catch (Throwable $e) {}
+    /* 门诊病历结构化列（望诊/检查/治疗/四诊勾选/牙位图）的覆盖面。单列出来是因为这五列
+     * 是"望诊结果、做了什么检查、哪颗牙坏了"，同样是病情；只看六列文本会以为病历全锁了。 */
+    $cjEnc = 0; $cjPlain = 0;
+    try {
+        foreach (['inspection', 'auxiliary_exam', 'treatments', 'tcm_checklist', 'dental_chart'] as $c) {
+            $cjEnc += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c LIKE 'enc:v1:%'")->fetchColumn();
+            $cjPlain += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c IS NOT NULL AND $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
+        }
+    } catch (Throwable $e) {}
     /* 手机号（主档）：库里最明摆着的患者标识。单列出来是因为它和临床文本是两种风险——
      * 病历泄露病情，号码泄露"这个人是谁、怎么联系"，后者对患者更直观。 */
     $phEnc = 0; $phPlain = 0; $phIdx = 0;
@@ -128,5 +137,6 @@ function crypt_status(PDO $pdo): array {
     } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
+        'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
         'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx];
 }

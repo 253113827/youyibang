@@ -1816,3 +1816,93 @@ audit_logs 新增一行：action=patient_merge target_id=37 patient_id=37
 - **盲索引泄露"哪些患者共用同一段数字"，不泄露号码本身。** 拿到库但拿不到密钥的人，只知道"这几个人手机号里有同样的 3 位"，要反查得把 1000 种 3 位组合逐个算 HMAC——等于没泄露什么。拿到密钥的人本来就能解密。
 - **密钥在服务器上，防"拿到库的人"不防 root。** 与病历加密同一条边界。
 - **索引与号码可能不同步。** 绕过 `phone_fields()` 手写 SQL 的地方（新增代码时的疏忽）会留下"号码加密了、索引还是旧号"，`phone_check()` 会报出来（`no_index`/`stale_pids`），`scripts/phone_backfill.php` 跑一次即可修。
+
+## 第四十七章　病历结构化列加密：json 列装不下密文，读侧要解回"串"而不是"数组"
+
+### 缺口
+
+第四十四章把门诊病历的六列自由文本（主诉/现病史/过敏史/体格检查/诊断/医嘱）加密了，第四十六章把手机号加密了。剩下的最后一块临床内容是 `opd_records` 的五列结构化字段：
+
+| 列 | 内容 | 建表类型 |
+| --- | --- | --- |
+| `inspection` | 望诊：脸色、舌质、舌苔 | `text` |
+| `auxiliary_exam` | 本次做了什么检查（名称/次数/单价） | `json` |
+| `treatments` | 本次做了什么治疗 | `json` |
+| `tcm_checklist` | 中医四诊勾选（问诊/舌象/面色/脉象） | `json` |
+| `dental_chart` | 牙位图（FDI 编号 → 龋/缺/补/冠/根管/拔/松动/阻生） | `json` |
+
+这五列不是"技术字段"，是**病情本身**：脸色萎黄、舌红苔黄腻、做了口腔全景片、右下第一磨牙龋齿。只锁主诉诊断不锁它们，等于把病历锁了却把望诊单和牙位图贴在门上——尤其牙科，一张牙位图就把"哪颗牙坏了"说完了。
+
+### 两个真问题（不是"加个加密函数"那么简单）
+
+**① 四列是 MySQL `json` 类型，密文写不进去。** `json` 列在写入时会校验内容是不是合法 JSON；密文是 `enc:v1:<base64>` 这样的裸串，不是合法 JSON，直接插进去报：
+
+```
+SQLSTATE[22032] Invalid JSON text: "Invalid value." at position 0 in value for column 'opd_records.auxiliary_exam'.
+```
+
+这和第四十六章手机号那次（`varchar(20)` 装不下 60 字符密文、报 `Data too long`）是同一类坑：**字段加密的前提是字段本身装得下密文，加密不是"改个值"，是"换类型/换长度"**。所以加密的第一步是迁移脚本把四列从 `json` 改成 `text`（`sql/migrate_clinical_json.sql`，按 `information_schema.DATA_TYPE` 幂等判断）。换类型是安全的：这五列在 SQL 里从不参与运算（没有 `WHERE`/`GROUP BY`/`LIKE`），只是整取整存给 PHP 做 `json_decode`；`json` 类型带来的库侧校验，现在由 `clinical_enc_json()` 在写入前做（非法 JSON 给 NULL，不写坏列）。
+
+**② 它们要被 `json_decode` 消费，读侧必须解回"明文 JSON 串"。** 这里有个形态选择：
+
+- 解成**数组** → 三十几处 `json_decode($rec['inspection'], true)` 消费点全部要改，漏一处就是"病历看着正常、望诊和牙位全空"，**而且不报错**（`json_decode` 拿到数组会返回 null，下游 `?: []` 把它当成"没填"）。
+- 解成**明文 JSON 串** → 下游一行都不用改。选这个。
+
+代价是"解不开时怎么办"：给裸占位串 `［密文无法解密］` 会让 `json_decode` 失败，同样静默变空；所以解不开时给一个**能解码的占位对象** `{"_error":"［密文无法解密］"}`——JSON 接口里能看见这个键，页面按已知键渲染时不会崩。
+
+### 做法
+
+**写侧单点**（`lib/clinical.php`）：
+
+```php
+function clinical_json_cols(): array {   /* 与 clinical_cols() 分开列，改清单要同步改迁移/建库/回填/verify */
+    return ['inspection', 'auxiliary_exam', 'treatments', 'tcm_checklist', 'dental_chart'];
+}
+function clinical_enc_json(?string $raw): ?string {   /* 合法 JSON 规范化后加密；空/非法给 NULL */
+    $raw = trim((string)$raw);
+    if ($raw === '') return null;
+    if (crypt_is_enc($raw)) return $raw;              /* 幂等：回填脚本可反复跑 */
+    $dec = json_decode($raw, true);
+    if ($dec === null && strtolower($raw) !== 'null') return null;
+    return crypt_enc(json_encode($dec, JSON_UNESCAPED_UNICODE));
+}
+```
+
+`clinical_enc_fields()` / `clinical_dec_row()` 一并覆盖这五列——**写入点不该记得"哪些列要加密"**，记住一半就是漏一半。接诊保存点（`save_opd`）把五列同一趟过加密再落库。
+
+**读侧逐点解密**（没有取数层白名单可依赖——`fetch_decrypt.php` 的白名单只管手机号那几列，结构化列是整份取、由业务代码解码）：
+
+- `opd_snapshot()`（留痕前后值）、`get_opd`、`patient_visit_detail`、`print_opd`、`print_dispense`、`export_ofd`、`tpl_save` 的兜底取值 —— 都走 `clinical_dec_row()`
+- `charge_build_items()` —— 检查费/治疗费由这两列算出来，不解密会把费用**静默算成 0**（收费单少收钱，没人报错）
+- `lib/tongue.php` 的 `tongue_adopt()` —— 舌诊回写先解回明文 JSON 再合并，写回时加密；不解密的话，`json_decode` 拿到 `enc:v1:…` 失败 → `?: []` → **整份望诊被空对象覆盖**（脸色、舌质全丢）
+- `lib/patient_view.php` —— 患者端视图走 `clinical_dec_rows()`，患者看到的是明文
+
+**模板表不动。** `opd_templates` 也有同名 `inspection`/`auxiliary_exam`/`treatments` 列，但那是医生自己的模板（不是患者数据），保持明文；`tpl_save` 从病历兜底取值时取的是已解密的明文，写进模板仍是明文。
+
+**存量迁移**（`scripts/clinical_backfill.php` 扩到五列）：先检查并完成 `json → text` 的类型变更，再按"只迁明文、幂等"迁；先算 `dx_chronic` 再加密（反过来要多一次密钥依赖）。
+
+### 踩坑
+
+- **`json` 列报 `Invalid JSON text`**：见上。加密前必须先换类型，且换类型要和加密放在同一个迁移动作里——先加密后换类型是行不通的（写不进去）。
+- **`verify.sh` 的明文计数被 `SUM` 的 NULL 吃掉**：`SELECT SUM(a)+SUM(b)+…` 里只要有一列全为 NULL，`SUM` 返回 NULL，`0+0+NULL` 把总数变成 NULL，于是"已迁完"被读成"还有 NULL 个明文列"（牙位图列当时全空，第一次就踩到）。逐个 `COALESCE(SUM(...),0)` 才对。
+- **`scp lib/clinical.php` 拷到站点根**：scp 到目录时只保留 basename，`lib/clinical.php` 落成站点根的 `clinical.php`，`lib/clinical.php` 还是旧文件（verify.sh 因此报"缺结构化列清单"）。`lib/` 下的文件必须显式指定目标路径逐个拷。这已经是同一个坑的第二次（第一次是把 `lib/sec.php` 覆盖了根目录 `sec.php`）。
+- **`export` 不是按就诊导出**：`act=export` 是按医案（`case_id`）导出，拿 `visit_id` 去调会返回"医案不存在"；按就诊的是 `export_ofd` / `print_opd`。
+
+### 验收
+
+- 存量迁移：`--dry-run` 报"明文列 34 个" → 正式跑后 `已加密 2779 / 仍明文 0 / 解不开 0`；再跑一次幂等（什么都不做）
+- 线上列类型：`inspection/auxiliary_exam/treatments/tcm_checklist/dental_chart` 全部 `text`（原先四列是 `json`）
+- 写入往返（新建就诊）：库内五列全部 `enc:v1:` 开头；`get_opd` / `patient_visit_detail` 返回的是**可解码的明文 JSON**，内容逐字一致（望诊 `{"face":"正常","tongue_body":"红","tongue_coat":"黄腻"}`、检查 `口腔全景片 ×1 ¥60`、治疗 `开髓引流 ×1 ¥120`、四诊 `{"selected":["问诊","舌象"]}`、牙位 `{"teeth":{"46":"caries","36":"filled","18":"missing"}}`）
+- 舌诊回写往返：既有望诊的"面色=正常"被保留，舌质舌苔被更新为"淡白/白腻"，库内仍是密文
+- 打印件：`print_opd` 出现「牙位记录（FDI）」与「牙位18缺失；牙位36充填；牙位46龋齿」、「面色/舌质/舌苔」行、诊断/检查/治疗全在，`enc:v1:` 出现 **0 次**；`print_dispense` 医嘱正常、0 次；`export_ofd` 200 且包内 `Content.xml` 有牙位与诊断原文
+- 泄漏扫描：`get_opd`/`patient_visit_detail`/`print_opd`/`print_dispense`/`print_charge`/`export_ofd`/`opd_history`/`patient_profile`/`poll` 九个接口 `enc:v1:` 出现 **0 次**；患者端视图（`patient_visits_brief`）拿到的是明文望诊
+- 页面目检：接诊页望诊区显示"脸色 正常 / 舌质 淡白 / 舌苔 白腻"，辅助检查"口腔全景片 ×1 ¥60"、治疗"开髓引流 ×1 ¥120"、四诊勾选"已勾 2 项"、牙位图"已标记 3 颗"，主诉/诊断/注意事项均为中文，无密文、无乱码；安全中心 KPI「病历结构化列 · 全密文 · 望诊/检查/治疗/四诊/牙位五列：已加密 39 / 仍明文 0」
+- `verify.sh` 新增第 34 组十五项，本地与服务器均 `RESULT: PASS（0 项失败）`
+
+### 已知边界
+
+- **姓名/身份证、处方明细（`prescriptions.items`）仍明文。** 姓名要做拼音简拼检索、身份证要做三要素比对；处方明细是"开了什么药"，加密会连带影响发药单/收费明细的构造，留给后续。
+- **加密后这五列不能做库内检索。** 当前没有"按望诊/牙位检索"的需求（都是整份取），但以后要做"舌苔黄腻的患者有多少"就得搬 PHP 聚合或落派生列，同第四十四章的病种统计。
+- **派生列绕过加密单点会失真。** 手写 SQL 直接写这五列而不走 `clinical_enc_json()`，会留下明文行（`crypt_status()` 的 `clin_json_plain` 会报出来，`scripts/clinical_backfill.php` 跑一次可修）。
+- **密钥丢 = 全占位。** 五列解不开时给的是 `{"_error":"［密文无法解密］"}`，页面不会崩，但牙位图和望诊会"看着是空的"——这是有意的：让人知道是密钥问题，而不是医生没录。
+- **密钥在服务器上，防"拿到库的人"不防 root。** 与第四十四/四十六章同一条边界。

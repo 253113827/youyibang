@@ -770,7 +770,9 @@ if grep -qF 'clinical_dec_rows($st->fetchAll())' lib/patient_view.php; then ok "
 if [ -f scripts/clinical_backfill.php ] && grep -qF 'crypt_is_enc($v)' scripts/clinical_backfill.php && grep -qF "'--dry-run'" scripts/clinical_backfill.php; then ok "存量迁移脚本在位且只迁明文（幂等、可预演）"; else bad "缺存量迁移脚本"; fi
 if grep -qF 'dx_chronic' db.sql && grep -qF 'dx_chronic' sql/migrate_clinical_crypt.sql; then ok "建库与迁移脚本都有派生列"; else bad "建库或迁移脚本缺派生列"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT SUM(chief_complaint<>'' AND chief_complaint NOT LIKE 'enc:v1:%')+SUM(present_illness<>'' AND present_illness NOT LIKE 'enc:v1:%')+SUM(allergy_history<>'' AND allergy_history NOT LIKE 'enc:v1:%')+SUM(physical_exam<>'' AND physical_exam NOT LIKE 'enc:v1:%')+SUM(diagnosis<>'' AND diagnosis NOT LIKE 'enc:v1:%')+SUM(notes<>'' AND notes NOT LIKE 'enc:v1:%') FROM opd_records" 2>/dev/null)
+    # COALESCE 逐个包：某一列全为 NULL 时 SUM 给 NULL，加起来整个总数变 NULL，
+    # 于是"已迁完"会被读成"还有 NULL 个明文列"
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COALESCE(SUM(chief_complaint<>'' AND chief_complaint NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(present_illness<>'' AND present_illness NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(allergy_history<>'' AND allergy_history NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(physical_exam<>'' AND physical_exam NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(diagnosis<>'' AND diagnosis NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(notes<>'' AND notes NOT LIKE 'enc:v1:%'),0) FROM opd_records" 2>/dev/null)
     if [ "${PLAIN:-1}" = "0" ]; then ok "线上已无明文临床列"; else bad "线上仍有 ${PLAIN} 个明文临床列"; fi
     HIT=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM opd_records WHERE dx_chronic=1" 2>/dev/null)
     if [ "${HIT:-0}" -gt 0 ]; then ok "线上派生列已回填（慢病命中 ${HIT} 条）"; else bad "派生列没回填（慢病人群会是空的）"; fi
@@ -819,6 +821,34 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     NOIDX=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone_h=''" 2>/dev/null)
     if [ "${NOIDX:-1}" = "0" ]; then ok "线上整号盲索引无缺失"; else bad "线上有 ${NOIDX} 份档案缺整号盲索引"; fi
     if grep -qF 'ATTR_STATEMENT_CLASS' config.php; then ok "线上已启用取数层解密"; else bad "线上配置没启用取数层解密（页面会显示密文）"; fi
+fi
+
+echo "== 34. 病历结构化列库内加密（望诊/检查/治疗/四诊/牙位）=="
+# 缺口：六列自由文本加密之后，望诊（脸色/舌质/舌苔）、检查、治疗、四诊勾选、牙位图还是明文——
+# 这五列同样是"病情本身"，只锁正文不锁它们等于把诊断贴了一半在门上。
+# 难点不在加密，而在两件事：①这四列是 MySQL json 类型，密文不是合法 JSON，写不进去（得先换 text）；
+# ②它们要被 json_decode 消费，读侧必须解回"明文 JSON 串"而不是数组，否则三十几处消费点全得改，漏一处就静默变空。
+if [ -f lib/clinical.php ] && grep -qF "return ['inspection', 'auxiliary_exam', 'treatments', 'tcm_checklist', 'dental_chart'];" lib/clinical.php; then ok "结构化五列加密清单在位（单点定义）"; else bad "缺结构化列清单"; fi
+if grep -qF 'function clinical_enc_json' lib/clinical.php && grep -qF 'function clinical_dec_json' lib/clinical.php && grep -qF 'return crypt_enc($norm);' lib/clinical.php; then ok "写侧规范化后加密、非法 JSON 给 NULL（不写坏列）"; else bad "缺结构化列加密/解密单点"; fi
+if grep -qF "return json_encode(['_error' => '［密文无法解密］'" lib/clinical.php; then ok "解不开给「能解码」的占位对象（裸串会被下游当成没填）"; else bad "解不开给裸占位串（病历会静默变空）"; fi
+if grep -qF "'inspection' => \$ins" api.php && grep -qF "'dental_chart' => \$dental" api.php && grep -qF 'clinical_enc_fields([' api.php; then ok "保存点五列同一趟加密（不是只锁文本列）"; else bad "保存点漏了结构化列"; fi
+if grep -qF "\$cl['inspection']" api.php && grep -qF "\$cl['dental_chart']" api.php && ! grep -qF "'diagnosis'), \$aux, \$trt" api.php; then ok "落库写的是加密后的值（不是原明文变量）"; else bad "落库还在写明文变量（加密白做）"; fi
+if grep -qF '检查费治疗费' api.php && grep -qF 'clinical_dec_row($st->fetch() ?: [])' api.php; then ok "收费构造先解密（不解密会把检查费治疗费静默算成 0）"; else bad "收费构造拿密文去 json_decode（检查费治疗费会变 0）"; fi
+if grep -qF "clinical_dec_json(\$row['inspection']" lib/tongue.php && grep -qF 'clinical_enc_json(json_encode($ins' lib/tongue.php; then ok "舌诊回写先解密再加密（否则整份望诊被空对象覆盖）"; else bad "舌诊回写没解密（面色/舌质会丢）"; fi
+if [ -f sql/migrate_clinical_json.sql ] && grep -qF "DATA_TYPE = 'json'" sql/migrate_clinical_json.sql && grep -qF 'MODIFY COLUMN auxiliary_exam text' sql/migrate_clinical_json.sql; then ok "迁移脚本含 json→text 类型变更（密文写不进 json 列）"; else bad "迁移脚本没换类型（写入会报 Invalid JSON text）"; fi
+if grep -qF 'v6:' db.sql && grep -qF "\`auxiliary_exam\` text" db.sql; then ok "建库脚本列类型已是 text"; else bad "建库脚本还是 json 类型"; fi
+if grep -qF 'clinical_json_cols()' scripts/clinical_backfill.php && grep -qF 'ALTER TABLE opd_records MODIFY COLUMN' scripts/clinical_backfill.php && grep -qF "'--dry-run'" scripts/clinical_backfill.php; then ok "存量迁移脚本覆盖结构化列且能预演"; else bad "存量迁移脚本没管结构化列"; fi
+if grep -qF '病历结构化列' sec.php && grep -qF 'clin_json_encrypted' lib/crypt.php; then ok "安全中心有结构化列加密覆盖面"; else bad "安全中心看不到结构化列进度"; fi
+if grep -qF '病历结构化列' lib/sec.php; then ok "自评「存储保密」写明结构化列"; else bad "自评没提结构化列"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 每项都要 COALESCE：某一列全为 NULL 时 SUM 返回 NULL，0+0+NULL 会把总数变成 NULL，
+    # 于是"已迁完"被读成"还有 NULL 个明文列"（第一次就踩到了，牙位图列全空）
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COALESCE(SUM(inspection<>'' AND inspection NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(auxiliary_exam<>'' AND auxiliary_exam NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(treatments<>'' AND treatments NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(tcm_checklist<>'' AND tcm_checklist NOT LIKE 'enc:v1:%'),0)+COALESCE(SUM(dental_chart<>'' AND dental_chart NOT LIKE 'enc:v1:%'),0) FROM opd_records" 2>/dev/null)
+    if [ "${PLAIN:-1}" = "0" ]; then ok "线上已无明文结构化列"; else bad "线上仍有 ${PLAIN} 个明文结构化列"; fi
+    JT=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='youyibang' AND TABLE_NAME='opd_records' AND COLUMN_NAME IN ('auxiliary_exam','treatments','tcm_checklist','dental_chart') AND DATA_TYPE='json'" 2>/dev/null)
+    if [ "${JT:-1}" = "0" ]; then ok "线上四列已换出 json 类型（密文装得下）"; else bad "线上还有 ${JT} 列是 json 类型"; fi
+    ENC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM opd_records WHERE inspection LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${ENC:-0}" -gt 0 ]; then ok "线上望诊列已加密（${ENC} 行）"; else bad "线上望诊列还是明文"; fi
 fi
 
 echo

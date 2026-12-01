@@ -491,12 +491,12 @@ CREATE TABLE IF NOT EXISTS `opd_records` (
   `physical_exam` text,
   `inspection` text COMMENT '望诊:face/tongue_body/tongue_coat JSON',
   `diagnosis` text,
-  `auxiliary_exam` json DEFAULT NULL,
-  `treatments` json DEFAULT NULL,
+  `auxiliary_exam` text COMMENT '检查（JSON，AES-256-GCM 密文，见 lib/clinical.php）',
+  `treatments` text COMMENT '治疗（JSON，AES-256-GCM 密文）',
   `notes` text,
-  `tcm_checklist` json DEFAULT NULL COMMENT '中医四诊勾选（问诊/舌象/面色/脉象）',
+  `tcm_checklist` text COMMENT '中医四诊勾选（问诊/舌象/面色/脉象；JSON，密文）',
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  `dental_chart` json DEFAULT NULL,
+  `dental_chart` text COMMENT '牙位图（JSON，密文）',
   `dx_chronic` tinyint(1) NOT NULL DEFAULT '0' COMMENT '派生：诊断是否命中慢病关键词（明文算出，供人群筛选用；密文没法 REGEXP）',
   PRIMARY KEY (`visit_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -1607,3 +1607,32 @@ SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND INDEX_NAME = 'idx_phone_h');
 SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE patients ADD KEY idx_phone_h (phone_h)', 'SELECT 1');
 PREPARE _st3 FROM @ddl; EXECUTE _st3; DEALLOCATE PREPARE _st3;
+
+-- ========== v6: 病历结构化列库内加密（2026-12-03） ==========
+-- 望诊/检查/治疗/四诊勾选/牙位图五列同样是"病情本身"（脸色、舌质、做了什么检查、哪颗牙坏了），
+-- 只锁主诉诊断不锁它们，等于把诊断贴了一半在门上。口径见 lib/clinical.php 与 docs/architecture.md 第四十七章。
+-- 关键前提：这几列原先是 MySQL `json` 类型，`json` 列校验内容合法性，密文 `enc:v1:…` 不是合法 JSON，
+-- 写入报 "Invalid JSON text"。所以加密不是"改值"而是"换类型"——必须先换成 text（幂等判断 DATA_TYPE）。
+SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'opd_records'
+    AND COLUMN_NAME = 'auxiliary_exam' AND DATA_TYPE = 'json');
+SET @ddl := IF(@is_json > 0, 'ALTER TABLE opd_records MODIFY COLUMN auxiliary_exam text NULL COMMENT ''检查（JSON，AES-256-GCM 密文）''', 'SELECT 1');
+PREPARE _st6a FROM @ddl; EXECUTE _st6a; DEALLOCATE PREPARE _st6a;
+
+SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'opd_records'
+    AND COLUMN_NAME = 'treatments' AND DATA_TYPE = 'json');
+SET @ddl := IF(@is_json > 0, 'ALTER TABLE opd_records MODIFY COLUMN treatments text NULL COMMENT ''治疗（JSON，AES-256-GCM 密文）''', 'SELECT 1');
+PREPARE _st6b FROM @ddl; EXECUTE _st6b; DEALLOCATE PREPARE _st6b;
+
+SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'opd_records'
+    AND COLUMN_NAME = 'tcm_checklist' AND DATA_TYPE = 'json');
+SET @ddl := IF(@is_json > 0, 'ALTER TABLE opd_records MODIFY COLUMN tcm_checklist text NULL COMMENT ''中医四诊勾选（JSON，密文）''', 'SELECT 1');
+PREPARE _st6c FROM @ddl; EXECUTE _st6c; DEALLOCATE PREPARE _st6c;
+
+SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'opd_records'
+    AND COLUMN_NAME = 'dental_chart' AND DATA_TYPE = 'json');
+SET @ddl := IF(@is_json > 0, 'ALTER TABLE opd_records MODIFY COLUMN dental_chart text NULL COMMENT ''牙位图（JSON，密文）''', 'SELECT 1');
+PREPARE _st6d FROM @ddl; EXECUTE _st6d; DEALLOCATE PREPARE _st6d;

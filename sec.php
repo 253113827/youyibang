@@ -183,6 +183,11 @@ function renderKpis(j){
       (j.crypt && typeof j.crypt.clin_encrypted === 'number'
         ? ('主诉/诊断/医嘱等六列：已加密 ' + money0(j.crypt.clin_encrypted) + ' / 仍明文 ' + money0(j.crypt.clin_plain))
         : '未统计')],
+    ['病历结构化列', (j.crypt && j.crypt.key) ? ((j.crypt.clin_json_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && (j.crypt.clin_json_plain || 0) === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.clin_json_encrypted === 'number'
+        ? ('望诊/检查/治疗/四诊/牙位五列：已加密 ' + money0(j.crypt.clin_json_encrypted) + ' / 仍明文 ' + money0(j.crypt.clin_json_plain))
+        : '未统计')],
     ['手机号加密', (j.crypt && j.crypt.key) ? (j.crypt.phone_plain > 0 ? '部分明文' : '全密文') : '无密钥',
       (j.crypt && j.crypt.key && j.crypt.phone_plain === 0) ? 'good' : 'warn',
       (j.crypt && typeof j.crypt.phone_encrypted === 'number'

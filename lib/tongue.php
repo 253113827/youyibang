@@ -12,6 +12,8 @@
  *  - 写入病历只写 tongue_body/tongue_coat（接诊页的舌质/舌苔字段），其余进本表，不改病历结构。
  * 本库不依赖 api.php：错误抛 InvalidArgumentException。 */
 
+require_once __DIR__ . '/clinical.php'; /* 望诊列密文：回写前先解密、写入前加密 */
+
 function tongue_dict(): array {
     return [
         'tongue_body' => ['淡红', '淡白', '红', '红绛', '绛', '紫暗', '青紫', '淡紫'],
@@ -170,10 +172,12 @@ function tongue_adopt(PDO $pdo, int $id): array {
     $st->execute([$vid]);
     $row = $st->fetch();
     $ins = [];
-    if ($row) { $ins = json_decode((string)$row['inspection'], true) ?: []; }
+    /* 望诊列已密文入库（第四十七章）：先解回明文 JSON 串再解码，否则解出来是一串
+     * `enc:v1:…`，json_decode 失败 → 整份望诊被当成空对象覆盖掉（面色、舌质全丢）。 */
+    if ($row) { $ins = json_decode((string)clinical_dec_json($row['inspection'] ?? null), true) ?: []; }
     if ((string)$t['tongue_body'] !== '') $ins['tongue_body'] = (string)$t['tongue_body'];
     if ((string)$t['tongue_coat'] !== '') $ins['tongue_coat'] = (string)$t['tongue_coat'];
-    $json = json_encode($ins, JSON_UNESCAPED_UNICODE);
+    $json = clinical_enc_json(json_encode($ins, JSON_UNESCAPED_UNICODE));
     if ($row) {
         $pdo->prepare('UPDATE opd_records SET inspection=? WHERE visit_id=?')->execute([$json, $vid]);
     } else {
