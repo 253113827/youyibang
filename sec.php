@@ -170,6 +170,12 @@ function renderKpis(j){
     ['审计行签名', (j.audit_sig && j.audit_sig.key) ? ((j.audit_sig.key_swap) ? '换过密钥' : '生效中') : '无密钥',
       (j.audit_sig && j.audit_sig.key && !j.audit_sig.key_swap) ? 'good' : 'warn',
       (j.audit_sig ? ('已签 ' + money0(j.audit_sig.signed) + ' / 未签 ' + money0(j.audit_sig.unsigned) + (j.audit_sig.key_fp ? ('　指纹 ' + j.audit_sig.key_fp) : '')) : '—')],
+    ['审计库外锚点', (j.audit_anchor && j.audit_anchor.ok === true) ? '一致'
+        : ((j.audit_anchor && j.audit_anchor.ok === false) ? '不一致' : '无法比对'),
+      (j.audit_anchor && j.audit_anchor.ok === true) ? 'good'
+        : ((j.audit_anchor && j.audit_anchor.ok === false) ? 'danger' : 'warn'),
+      (j.audit_anchor ? ((j.audit_anchor.file && j.audit_anchor.file.last_id ? ('锚在第 ' + money0(j.audit_anchor.file.last_id) + ' 行　') : '')
+        + (j.audit_anchor.msg || '—')) : '—')],
     ['核心组件补丁', (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? ('待更新 ' + j.patch.core_total) : '无') : '未统计',
       (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? 'warn' : 'good') : 'ok',
       (j.patch && typeof j.patch.core_total === 'number')

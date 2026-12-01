@@ -1650,3 +1650,37 @@ SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
     AND COLUMN_NAME = 'items' AND DATA_TYPE = 'json');
 SET @ddl := IF(@is_json > 0, 'ALTER TABLE prescriptions MODIFY COLUMN items text NULL COMMENT ''处方明细（JSON 数组，AES-256-GCM 密文）''', 'SELECT 1');
 PREPARE _st7 FROM @ddl; EXECUTE _st7; DEALLOCATE PREPARE _st7;
+
+-- ========== v8: 审计记录内容禁改（2026-12-03） ==========
+-- 哈希链与行签名是"事后查得出"，不是"当场改不动"。数据库层再加一道：audit_logs 的内容列
+-- 一律拒绝 UPDATE，改内容只能靠"再写一行"来表达（审计只增不改）。
+-- 允许改的只有 prev_hash / row_hash / row_sig 三列（链与签名的维护列，回填脚本要修正它们；
+-- 它们不改"事实"，只改"事实的凭据形态"）。
+-- 维护逃逸：会话变量 @yyb_audit_allow=1 时放行内容修改（默认关闭——默认拒绝才是这道约束的意义）。
+-- 注意：DELIMITER 是 mysql 客户端指令，本文件要用 mysql 客户端跑（PDO 不认），
+-- 且需要 log_bin_trust_function_creators=1（MySQL 开 binlog 时建触发器要求，已在 /etc/my.cnf 配置）。
+DELIMITER $$
+DROP TRIGGER IF EXISTS audit_logs_immutable_upd $$
+CREATE TRIGGER audit_logs_immutable_upd BEFORE UPDATE ON audit_logs FOR EACH ROW
+BEGIN
+  IF (@yyb_audit_allow IS NULL OR @yyb_audit_allow = 0) THEN
+    IF NOT (NEW.uid        <=> OLD.uid)
+    OR NOT (NEW.username   <=> OLD.username)
+    OR NOT (NEW.role       <=> OLD.role)
+    OR NOT (NEW.action     <=> OLD.action)
+    OR NOT (NEW.target_type<=> OLD.target_type)
+    OR NOT (NEW.target_id  <=> OLD.target_id)
+    OR NOT (NEW.visit_id   <=> OLD.visit_id)
+    OR NOT (NEW.patient_id <=> OLD.patient_id)
+    OR NOT (NEW.summary    <=> OLD.summary)
+    OR NOT (NEW.before_json<=> OLD.before_json)
+    OR NOT (NEW.after_json <=> OLD.after_json)
+    OR NOT (NEW.diff_json  <=> OLD.diff_json)
+    OR NOT (NEW.ip         <=> OLD.ip)
+    OR NOT (NEW.created_at <=> OLD.created_at) THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'audit_logs 只增不改：内容列被改动（维护脚本请先 SET @yyb_audit_allow=1）';
+    END IF;
+  END IF;
+END $$
+DELIMITER ;

@@ -889,5 +889,40 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${ENC:-0}" -gt 0 ]; then ok "线上处方已加密（${ENC} 条）"; else bad "线上处方还是明文"; fi
 fi
 
+echo "== 36. 审计记录防篡改（库外锚点 + 内容禁改）=="
+# 缺口：哈希链与行签名是"事后查得出"，不是"当场改不动"。链尾锚也在同一个库里，防不了
+# 「连锚一起改」——谁改了最后几行、把锚顺手改成新链尾，自检照样通过。这一组补两件事：
+# ① 库外锚点：链尾哈希写成站点根之外的签名文件，只改库则锚比链尾靠后，只改文件则签名不符；
+# ② 内容禁改：数据库层拒绝 UPDATE 审计内容列，只放行链/签名维护列。
+if grep -qF 'function audit_anchor_file_write' lib/audit.php && grep -qF 'function audit_anchor_file_check' lib/audit.php && grep -qF 'function audit_anchor_sig' lib/audit.php; then ok "库外锚点单点在位（写/读/签名/三方比对一处实现）"; else bad "缺库外锚点实现"; fi
+if grep -qF "/www/backup/yyb_keys/audit_anchor.json" lib/audit.php; then ok "锚点文件在站点根之外（与签名密钥同目录）"; else bad "锚点文件放错位置（放站点根内等于没挪出库）"; fi
+if grep -qF 'hash_hmac' lib/audit.php && grep -qF 'audit_anchor_sig' lib/audit.php; then ok "锚点文件带 HMAC 签名（改文件的人签不出来）"; else bad "锚点文件没签名（改文件看不出来）"; fi
+if grep -qF 'audit_anchor_file_write($pdo' lib/audit.php && grep -qF 'audit_anchor_set($pdo, $newId' lib/audit.php; then ok "写入路径顺手锚定（库内锚与库外锚同一次写）"; else bad "写入路径没锚定（库外锚会一直落后）"; fi
+# 三方比对必须同时看库外文件、库内锚、实际链尾：只看两方，第三方被改就发现不了
+if grep -qF 'audit_anchor_file_read($pdo' lib/audit.php 2>/dev/null || grep -qF '$file = audit_anchor_file_read();' lib/audit.php; then ok "比对读库外锚点文件"; else bad "比对没读库外锚点文件"; fi
+if grep -qF 'audit_anchor_get($pdo)' lib/audit.php && grep -qF 'audit_chain_tail($pdo)' lib/audit.php; then ok "比对同时看库内锚与实际链尾（三处都要对得上）"; else bad "比对只看了两方"; fi
+if grep -qF "'ok' => null" lib/audit.php; then ok "「保护降级」与「被改了」分开报（红叉不能一锅端）"; else bad "降级与篡改混成一个结论"; fi
+if [ -f sql/migrate_audit_immutable.sql ] && grep -qF 'BEFORE UPDATE ON audit_logs' sql/migrate_audit_immutable.sql && grep -qF 'DROP TRIGGER IF EXISTS' sql/migrate_audit_immutable.sql; then ok "迁移脚本有内容禁改触发器且幂等"; else bad "迁移脚本缺触发器或不能重复执行"; fi
+if grep -qF '@yyb_audit_allow' sql/migrate_audit_immutable.sql && grep -qF "SIGNAL SQLSTATE '45000'" sql/migrate_audit_immutable.sql; then ok "默认拒绝 + 维护逃逸（改历史事实必须显式放行）"; else bad "禁改没有默认拒绝或没有逃逸口"; fi
+if grep -qF 'v8:' db.sql && grep -qF 'audit_logs_immutable_upd' db.sql; then ok "建库脚本含内容禁改触发器"; else bad "建库脚本缺触发器（新库建出来是能改的）"; fi
+if grep -qF '审计库外锚点' sec.php && grep -qF "'audit_anchor' =>" lib/sec.php; then ok "安全中心有库外锚点状态"; else bad "安全中心看不到库外锚点"; fi
+if grep -qF '审计库外锚点' lib/patrol.php; then ok "巡检台账含库外锚点项（每日自动核对）"; else bad "巡检没核对库外锚点"; fi
+if grep -qF "'--write-if-stale'" scripts/audit_anchor.php && grep -qF "'--sync'" scripts/audit_anchor.php; then ok "锚点 CLI 有初始化/校准/补写三种入口"; else bad "锚点 CLI 入口不全"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TR=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_TABLE='audit_logs' AND TRIGGER_NAME='audit_logs_immutable_upd'" 2>/dev/null)
+    if [ "${TR:-0}" = "1" ]; then ok "线上内容禁改触发器在位"; else bad "线上没有禁改触发器（改库仍能改内容）"; fi
+    TRF=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT @@log_bin_trust_function_creators" 2>/dev/null)
+    if [ "${TRF:-0}" = "1" ]; then ok "线上允许建触发器（binlog 开关已放宽）"; else bad "线上 log_bin_trust_function_creators=0（触发器建不起来）"; fi
+    if [ -f /www/backup/yyb_keys/audit_anchor.json ]; then ok "线上库外锚点文件在位（站点根之外）"; else bad "线上库外锚点文件不存在"; fi
+    AN=$(/usr/bin/php scripts/audit_anchor.php --verify --json 2>/dev/null | grep -o '"state":"[^"]*"' | cut -d'"' -f4)
+    if [ "${AN:-}" = "ok" ]; then ok "线上锚点三方一致"; else bad "线上锚点核对：${AN:-取不到}"; fi
+    # 改内容必须被拒：拿最后一行改摘要，期望报 1644/45000
+    REJ=$(mysql -uyouyibang -pxiaomao youyibang -e "SET @id=(SELECT MAX(id) FROM audit_logs); UPDATE audit_logs SET summary=CONCAT(summary,'x') WHERE id=@id;" 2>&1 | grep -c "audit_logs 只增不改")
+    if [ "${REJ:-0}" -ge 1 ]; then ok "线上改审计内容被拒（默认拒绝生效）"; else bad "线上改审计内容还能成功（禁改没生效）"; fi
+    # 改链/签名维护列必须放行（回填脚本要靠它）
+    OKC=$(mysql -uyouyibang -pxiaomao youyibang -e "SET @id=(SELECT MAX(id) FROM audit_logs); UPDATE audit_logs SET row_hash=row_hash WHERE id=@id;" 2>&1 | grep -c "ERROR")
+    if [ "${OKC:-1}" = "0" ]; then ok "线上改链/签名维护列放行（回填脚本能跑）"; else bad "线上改链列也被拒（回填脚本会坏）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

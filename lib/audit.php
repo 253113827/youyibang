@@ -188,6 +188,9 @@ function audit_log_insert(PDO $pdo, array $f): int {
             if ($hasSig && $sig !== '') audit_key_meta_set($pdo, audit_key_fp());
             /* 同步链尾锚：哈希链查不出「删掉最后一行」，锚比链尾靠后就能发现 */
             audit_anchor_set($pdo, $newId, $f['row_hash']);
+            /* 顺手把锚点写到库外文件（见 audit_anchor_file_write 的说明）。
+             * 写失败只降级成「库外锚落后」，不挡业务、不抛错。 */
+            audit_anchor_file_write($pdo, 'audit:' . (string)($f['action'] ?? ''));
             return $newId;
         } finally {
             if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
@@ -219,6 +222,115 @@ function audit_anchor_sync(PDO $pdo): array {
     if ($id === 0) { audit_anchor_set($pdo, 0, ''); return ['last_id' => 0, 'last_hash' => '']; }
     audit_anchor_set($pdo, $id, $hash);
     return ['last_id' => $id, 'last_hash' => $hash];
+}
+
+/* ---------------- 库外锚点（链尾哈希挪出库） ----------------
+ * 为什么还要这一层：库内锚（audit_chain_anchor）在同一台机器同一个库里，它防的是
+ * 「误删/手滑删行」，防不了「连锚一起改」——谁改了最后几行、把链尾锚顺手改成新链尾，
+ * 自检照样通过。异地副本回执能比对，但要等每日拉取，且依赖另一台机器在位。
+ *
+ * 库外锚点把「链尾到哪一行、哈希是什么」写成一份签名文件，放在站点根之外（默认与签名密钥
+ * 同目录 /www/backup/yyb_keys/，0640/0660）。要点：
+ *   · 文件带 HMAC 签名（密钥同 audit.key），改文件的人不知道密钥，改完签不出来；
+ *   · 文件与库内锚双向比对：只改库 → 库外锚比实际链尾靠后，报「尾部被截」；
+ *     只改文件 → 签名不符或与库内锚不一致；
+ *     两边都改 → 还得知道密钥才能重签，否则签名不符。**要瞒过去得同时改三处且知道密钥。**
+ *   · 每次审计写入后顺手锚定（门诊审计频率低，一次小文件写可接受）；写失败只降级，不挡业务。
+ *
+ * 诚实边界：文件仍在同一台机器上。它把「改库的人」和「改文件的人」都挡住了，但 root 两个都改
+ * 仍然能瞒——那层只能靠异地副本回执（已有）与异地留档。所以这条是「提高篡改成本到要同时改三处」，
+ * 不是「不可篡改」。
+ */
+function audit_anchor_file_path(): string {
+    if (defined('AUDIT_ANCHOR_FILE') && (string)AUDIT_ANCHOR_FILE !== '') return (string)AUDIT_ANCHOR_FILE;
+    /* 与签名密钥同目录：站点根之外、open_basedir 白名单内，备份轮转不碰这个目录 */
+    return '/www/backup/yyb_keys/audit_anchor.json';
+}
+
+/* 锚点文件的签名口径：字段顺序写死，改顺序等于改口径 */
+function audit_anchor_sig(array $a): string {
+    $k = audit_key();
+    if ($k === '') return '';
+    $payload = implode('|', ['v1', (string)$a['last_id'], (string)$a['last_hash'],
+        (string)$a['rows'], (string)$a['ts'], (string)$a['why']]);
+    return hash_hmac('sha256', $payload, $k);
+}
+
+/* 写锚点文件。返回是否写成（写失败只降级，不影响审计写入本身）。
+ * 权限 0660 + 属组 www：网页进程也要能写（审计写入发生在网页请求里），
+ * 而密钥文件是 0640（网页只读不改）——两者用途不同，权限不同是对的。 */
+function audit_anchor_file_write(PDO $pdo, string $why = ''): bool {
+    try {
+        [$id, $hash] = audit_chain_tail($pdo);
+        $rows = (int)$pdo->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn();
+        $a = ['v' => 1, 'last_id' => $id, 'last_hash' => $hash, 'rows' => $rows,
+              'ts' => date('Y-m-d H:i:s'), 'why' => mb_substr($why, 0, 80), 'key_fp' => audit_key_fp()];
+        $a['sig'] = audit_anchor_sig($a);
+        $path = audit_anchor_file_path();
+        $dir = dirname($path);
+        if (!is_dir($dir)) @mkdir($dir, 0700, true);
+        $json = json_encode($a, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json === false) return false;
+        /* 先写临时文件再改名：写到一半被读走会读到半截 JSON */
+        $tmp = $path . '.tmp';
+        if (@file_put_contents($tmp, $json) === false) return false;
+        @chmod($tmp, 0660);
+        if (function_exists('posix_getgrnam')) {
+            $g = @posix_getgrnam('www');
+            if ($g && isset($g['gid'])) @chgrp($tmp, (int)$g['gid']);
+        }
+        return @rename($tmp, $path);
+    } catch (Throwable $e) { return false; }
+}
+
+function audit_anchor_file_read(): array {
+    $path = audit_anchor_file_path();
+    if (!is_file($path)) return [];
+    $raw = @file_get_contents($path);
+    if ($raw === false || trim($raw) === '') return [];
+    $a = json_decode($raw, true);
+    return is_array($a) ? $a : [];
+}
+
+/* 库外锚点比对。返回：
+ *   ok       true 一致 / false 不一致 / null 无法比对（没文件、没签名、落后）
+ *   state    ok|no_file|unsigned|sig_bad|file_behind|file_ahead|hash_mismatch|db_behind|db_ahead
+ *   msg      人话说明（安全中心直接显示）
+ *   file/db/tail  三方各自的值，便于举证
+ * 口径：只有「文件在位且签名有效、文件与库内锚、与实际链尾三者完全一致」才判一致。
+ * 落后（有写入但没锚定）判"无法比对"而不是"不一致"——那是保护降级，不是被改。 */
+function audit_anchor_file_check(PDO $pdo): array {
+    $file = audit_anchor_file_read();
+    [$tid, $thash] = audit_chain_tail($pdo);
+    $db = audit_anchor_get($pdo);
+    $tail = ['last_id' => $tid, 'last_hash' => $thash];
+    $base = ['file' => $file, 'db' => $db, 'tail' => $tail];
+
+    if (!$file) return ['ok' => null, 'state' => 'no_file', 'msg' => '库外锚点文件不存在（CLI 跑 scripts/audit_anchor.php --write 建立）'] + $base;
+    if ((string)($file['sig'] ?? '') === '') return ['ok' => null, 'state' => 'unsigned', 'msg' => '库外锚点文件没有签名（签名密钥取不到，保护降级）'] + $base;
+    $expect = audit_anchor_sig($file);
+    if ($expect === '' || !hash_equals($expect, (string)$file['sig'])) {
+        return ['ok' => false, 'state' => 'sig_bad', 'msg' => '库外锚点签名不符：文件被改过，或签名密钥被换过'] + $base;
+    }
+    $fid = (int)($file['last_id'] ?? 0); $fhash = (string)($file['last_hash'] ?? '');
+    if ($fid > $tid) {
+        return ['ok' => false, 'state' => 'file_ahead',
+            'msg' => '库外锚点比实际链尾靠后 ' . ($fid - $tid) . ' 行：尾部被截掉了'] + $base;
+    }
+    if ($fid < $tid) {
+        return ['ok' => null, 'state' => 'file_behind',
+            'msg' => '库外锚点落后链尾 ' . ($tid - $fid) . ' 行（自上次锚定后有写入，保护降级）'] + $base;
+    }
+    if ($fhash !== $thash) {
+        return ['ok' => false, 'state' => 'hash_mismatch',
+            'msg' => '库外锚点与链尾同一行但哈希不一致：这段历史被重算过'] + $base;
+    }
+    if ((int)$db['last_id'] !== $fid || (string)$db['last_hash'] !== $fhash) {
+        return ['ok' => false, 'state' => ((int)$db['last_id'] < $fid ? 'db_behind' : 'db_ahead'),
+            'msg' => '库内锚与库外锚不一致（库内锚 ' . (int)$db['last_id'] . ' 行 / 库外 ' . $fid . ' 行）：连锚一起改过'] + $base;
+    }
+    return ['ok' => true, 'state' => 'ok',
+        'msg' => '库外锚点与库内锚、实际链尾三方一致（第 ' . $fid . ' 行，' . (int)($file['rows'] ?? 0) . ' 行记录，锚定于 ' . (string)($file['ts'] ?? '—') . '）'] + $base;
 }
 
 /* 链完整性自检。返回：

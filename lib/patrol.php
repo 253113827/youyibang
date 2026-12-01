@@ -87,6 +87,18 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
         $items[] = patrol_item('审计链自检', 'ok', '链完整、签名全部对得上（' . (int)($ch['total'] ?? 0) . ' 行）');
     }
 
+    /* ③-b 库外锚点：链尾被挪出库的那份签名文件。链自检查不出「连锚一起改」，
+     * 库外锚点能查——只改库则锚比实际链尾靠后，只改文件则签名不符。
+     * 状态分三种：一致 / 不一致（篡改迹象）/ 无法比对（保护降级，不是被改）。 */
+    $an = audit_anchor_file_check($pdo);
+    if ($an['ok'] === false) {
+        $items[] = patrol_item('审计库外锚点', 'bad', $an['msg']);
+    } elseif ($an['ok'] === null) {
+        $items[] = patrol_item('审计库外锚点', 'warn', $an['msg']);
+    } else {
+        $items[] = patrol_item('审计库外锚点', 'ok', $an['msg']);
+    }
+
     /* ④ 端口暴露面 */
     $exp = sec_exposure();
     if ((int)$exp['bad'] > 0) {

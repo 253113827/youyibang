@@ -2554,3 +2554,50 @@ function rx_items_has_sql(string $col = 'items'): string {
 - 加密后 `items` 不能做库内检索（"开过黄芪的患者有多少"需搬 PHP 聚合或落药名盲索引）
 - 绕过 `rx_items_enc()` 手写 SQL 会留明文行（`crypt_status()` 的 `rx_plain` 会报出来，回填脚本跑一次可修）
 - 密钥丢 = 全占位假药行
+
+## 审计记录防篡改：库外锚点与内容禁改（2026-12-03）
+
+审计链与行签名解决的是"事后查得出"，这一项补"当场/就地"两层。
+
+### 库外锚点（`act=sec_stats` 的 `audit_anchor` 字段）
+
+链尾哈希写成站点根之外的签名文件（`/www/backup/yyb_keys/audit_anchor.json`，HMAC-SHA256，密钥同 `audit.key`），并与库内锚、实际链尾三方比对。`sec_stats` 返回：
+
+```json
+{"audit_anchor": {"ok": true, "state": "ok", "msg": "库外锚点与库内锚、实际链尾三方一致（第 166 行，140 行记录，锚定于 …）",
+                  "file": {"last_id": 166, "rows": 140, "ts": "…"},
+                  "db": {"last_id": 166, "last_hash": "…"},
+                  "tail": {"last_id": 166, "last_hash": "…"}}}
+```
+
+三种结论**分开报**，不要把"保护降级"和"被改了"混成一个红叉：
+
+| `ok` | 含义 | 典型 `state` |
+| --- | --- | --- |
+| `true` | 三方一致 | `ok` |
+| `false` | 有篡改迹象 | `file_ahead`（尾部被截）、`sig_bad`（文件被改/换钥）、`hash_mismatch`、`db_behind`/`db_ahead`（连锚一起改） |
+| `null` | 无法比对（保护降级） | `no_file`、`unsigned`、`file_behind`（有写入但没锚定） |
+
+安全中心 KPI「审计库外锚点」显示状态与锚定信息；巡检台账「审计库外锚点」项每日自动核对。
+
+### CLI
+
+```bash
+php scripts/audit_anchor.php --write           # 初始化/校准锚点（写入路径也会自动锚定）
+php scripts/audit_anchor.php --verify          # 核对三方（退出码 0 一致 / 1 不一致 / 2 无法比对）
+php scripts/audit_anchor.php --verify --json   # 机器可读
+php scripts/audit_anchor.php --sync            # 把库内锚对齐到实际链尾后再写库外锚
+php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cron 用；不一致不补，留着让人看见）
+```
+
+### 内容禁改
+
+`audit_logs` 的内容列（`uid/username/role/action/target_*/visit_id/patient_id/summary/before_json/after_json/diff_json/ip/created_at`）在数据库层**拒绝 UPDATE**，报 `ERROR 1644 … audit_logs 只增不改`。放行的只有 `prev_hash/row_hash/row_sig`（链与签名维护列，回填脚本要用）。要改历史事实必须显式 `SET @yyb_audit_allow=1`。
+
+迁移：`sql/migrate_audit_immutable.sql`（幂等，`DROP TRIGGER IF EXISTS` 后重建）。**必须用 mysql 客户端跑**（触发器体含 `DELIMITER` 与 `BEGIN…END`，PDO 不认），且需要 `log_bin_trust_function_creators=1`（MySQL 开 binlog 时建触发器要求，已在 `/etc/my.cnf` 配置）。
+
+### 边界
+
+- 文件与密钥仍同机，root 两个都改仍能瞒；彻底解决要独立日志服务器（等保三级建议，二级非必需）
+- 内容禁改是"拒绝改"不是"改不了"：有 UPDATE 权限的人都能显式放行；恶意篡改仍由链+签名+库外锚兜
+- 锚点文件"落后"是常态（网页写入没锚上时），属保护降级，cron 每日补写
