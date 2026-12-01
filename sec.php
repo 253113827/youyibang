@@ -123,6 +123,13 @@ table.t tr:hover td { background:#fafcff; }
     <div class="body" style="padding:0" id="exposure"><div class="empty">加载中…</div></div>
     <div class="body" style="padding:8px 12px" id="patch"><div class="empty">加载中…</div></div>
   </div>
+
+  <div class="card">
+    <h3>安全巡检台账 <span class="n" id="patrolSum">—</span>
+      <?php if (can('sec_edit')): ?><button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="patrolRun()">立即巡检</button><?php endif; ?></h3>
+    <div class="body" style="padding:0" id="patrol"><div class="empty">加载中…</div></div>
+    <div class="body" style="padding:8px 12px" id="patrolSign"><div class="empty">加载中…</div></div>
+  </div>
 </div>
 
 <script>
@@ -146,6 +153,7 @@ function loadAll(){
     $('roleChip').textContent = '当前：' + (ROLE_CN[j.me && j.me.role] || '');
   });
   fetch(A+'sec_selfcheck').then(function(r){return r.json();}).then(function(j){ renderSelfcheck(j); });
+  loadPatrol();
   loadLogins();
 }
 
@@ -354,6 +362,67 @@ function renderExposure(e, p){
   t += '<div style="font-size:11.5px;color:#999;margin-top:4px">不自动安装：CentOS Stream 是滚动发行版，'
     + '自动升级可能动到 PHP/MySQL，装不装由人定（<span class="mono">dnf upgrade</span>）</div>';
   pb.innerHTML = t;
+}
+
+/* 安全巡检台账：制度 4.1 要求"巡检记录留存、异常项写明处置结论"。
+ * 台账里一条记录 = 机器采集的实况 + 人的处置结论与签收；两者缺一记录不成立，
+ * 所以这里既显示每项实况，也把"未签收"顶在最前面——没签收的记录等于没人看过。 */
+function loadPatrol(){
+  fetch(A+'sec_patrol_list').then(function(r){return r.json();}).then(function(j){ renderPatrol(j); });
+}
+function patrolRun(){
+  var fd = new FormData(); fd.append('act','sec_patrol_run'); fd.append('kind','daily');
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    if (j.error) { alert(j.error); return; }
+    loadPatrol();
+  });
+}
+function patrolSign(id, abn){
+  var c = prompt(abn > 0 ? ('本次有 ' + abn + ' 项异常，写明处置结论（必填）：') : '处置结论（各项正常可留空）：', '');
+  if (c === null) return;
+  var fd = new FormData(); fd.append('act','sec_patrol_sign'); fd.append('id', id); fd.append('conclusion', c);
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    if (j.error) { alert(j.error); return; }
+    loadPatrol();
+  });
+}
+function renderPatrol(j){
+  var box = $('patrol'), sign = $('patrolSign'), sum = $('patrolSum');
+  if (!box) return;
+  if (j.error) { box.innerHTML = '<div class="empty">'+esc(j.error)+'</div>'; return; }
+  var rows = j.rows || [], gaps = j.gaps || {};
+  var unsign = rows.filter(function(r){ return !r.signed; }).length;
+  sum.innerHTML = rows.length + ' 条记录' + (unsign ? ' · <span style="color:#b45309">未签收 ' + unsign + '</span>' : '')
+    + (gaps.missing_cnt ? ' · 近 7 天缺 ' + gaps.missing_cnt + ' 天' : '');
+  var h = '<table class="t mtcard"><thead><tr><th style="width:96px">日期</th><th style="width:56px">类型</th><th style="width:70px">异常</th>'
+    + '<th>处置结论</th><th style="width:110px">签收</th><th style="width:70px">操作</th></tr></thead><tbody>';
+  rows.forEach(function(r){
+    var abn = r.abnormal_cnt > 0 ? '<span class="tag y">'+r.abnormal_cnt+' 项</span>' : '<span class="tag g">无</span>';
+    var sg = r.signed ? '<span class="mono">'+esc(r.signed_username||'')+'</span><br><span style="color:#999;font-size:11px">'+esc(r.signed_at||'')+'</span>'
+      : '<span class="tag y">未签收</span>';
+    h += '<tr><td class="mono">'+esc(r.patrol_date)+'</td><td>'+(r.kind==='weekly'?'每周':'每日')+'</td><td>'+abn+'</td>'
+      + '<td style="font-size:12px">'+esc(r.conclusion||'—')+'</td><td>'+sg+'</td>'
+      + '<td>'+(S.canEdit ? '<button class="btn gray" style="font-size:11px;padding:2px 8px" onclick="patrolSign('+r.id+','+r.abnormal_cnt+')">'+(r.signed?'改结论':'签收')+'</button>' : '—')+'</td></tr>';
+  });
+  h += '</tbody></table>';
+  if (!rows.length) h = '<div class="empty">还没有巡检记录（cron 每日 06:00 自动采集；也可以点「立即巡检」）</div>';
+  box.innerHTML = h;
+  /* 签收区：把最新一条未签收的记录展开，让人看到"当时到底哪几项异常"——只给一个结论框，
+     等于让人凭记忆写处置。 */
+  var cur = rows.filter(function(r){ return !r.signed; })[0] || rows[0];
+  if (!cur) { sign.innerHTML = ''; return; }
+  var items = [];
+  try { items = (JSON.parse(cur.items_json || '{}').items) || []; } catch(e) { items = []; }
+  var ih = '';
+  items.forEach(function(it){
+    var cls = it.st==='ok' ? 'ev' : (it.st==='manual' ? 'mono' : 'gap');
+    ih += '<div class="'+cls+'">['+(it.st==='ok'?'正常':(it.st==='manual'?'需人判断':(it.st==='warn'?'注意':'异常')))+'] '+esc(it.k)+'：'+esc(it.detail)+'</div>';
+  });
+  sign.innerHTML = '<div style="font-size:12px;color:#666;margin-bottom:6px">'
+    + esc(cur.patrol_date) + ' ' + (cur.kind==='weekly'?'每周':'每日') + '巡检逐项（异常 ' + cur.abnormal_cnt + ' 项）'
+    + (cur.signed ? '　已签收：' + esc(cur.signed_username||'') : '　<span style="color:#b45309">未签收</span>')
+    + '</div>' + ih
+    + (S.canEdit ? '<div style="margin-top:8px"><button class="btn primary" style="font-size:11.5px" onclick="patrolSign('+cur.id+','+cur.abnormal_cnt+')">'+(cur.signed?'修改处置结论':'签收本次巡检')+'</button></div>' : '');
 }
 
 function renderOffsite(o){

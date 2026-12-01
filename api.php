@@ -34,6 +34,7 @@ require_once __DIR__ . '/lib/sec.php';
 require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成但状态没跟上的 */
 require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
 require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
+require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 + 人工签收 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -3305,6 +3306,26 @@ case 'csv_guard_check': {
         'risky_audit_rows'    => $riskAudit,
         'ok'         => $okPolicy,
     ]);
+}
+/* ---------- 安全巡检台账（制度 4.1「巡检记录留存」） ---------- */
+case 'sec_patrol_list': {
+    require_perm('sec_view');
+    ok(['rows' => patrol_list($pdo), 'gaps' => patrol_gaps($pdo, 7)]);
+}
+case 'sec_patrol_run': {
+    require_perm('sec_edit');
+    $kind = ($_POST['kind'] ?? 'daily') === 'weekly' ? 'weekly' : 'daily';
+    $p = patrol_items($pdo, $kind);
+    $r = patrol_save($pdo, $kind, $p, true, 0, 'cli');
+    ok($r + ['patrol' => $p]);
+}
+case 'sec_patrol_sign': {
+    require_perm('sec_edit');
+    $u = current_user();
+    $id = (int)($_POST['id'] ?? 0);
+    $c = (string)($_POST['conclusion'] ?? '');
+    try { $r = patrol_sign($pdo, $id, $c, (int)$u['uid'], (string)$u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    ok($r);
 }
 case 'sec_purge': {
     require_perm('sec_edit');

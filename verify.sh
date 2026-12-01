@@ -776,5 +776,23 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${HIT:-0}" -gt 0 ]; then ok "线上派生列已回填（慢病命中 ${HIT} 条）"; else bad "派生列没回填（慢病人群会是空的）"; fi
 fi
 
+echo "== 32. 安全巡检台账（制度写了「记录留存」，系统里原先没有记录处）=="
+# 缺口：制度 4.1 要求"巡检记录留存、异常项写明处置结论"，但记录只在运维脑子里和聊天记录里，
+# 测评问一句"上个月的巡检记录呢"就得翻聊天。台账要成立必须两半都在：机器看到的实况 + 人的处置结论。
+if [ -f lib/patrol.php ] && grep -qF 'function patrol_items' lib/patrol.php; then ok "巡检采集单点在位"; else bad "缺巡检采集实现"; fi
+if grep -qF 'sec_backup_status()' lib/patrol.php && grep -qF 'sec_offsite_status($pdo)' lib/patrol.php && grep -qF 'audit_chain_check($pdo)' lib/patrol.php && grep -qF 'sec_exposure()' lib/patrol.php && grep -qF 'sec_patch_status()' lib/patrol.php; then ok "复用安全中心同一套判断（不另写阈值）"; else bad "巡检自己写了一套阈值（两套必然漂移）"; fi
+if grep -qF '项异常，必须写明处置结论' lib/patrol.php; then ok "有异常不写结论拒签（否则制度被架空）"; else bad "允许空结论签收（异常项无人处置也能签）"; fi
+if grep -qF "action' => 'sec_patrol_sign'" lib/patrol.php && grep -qF 'audit_log_insert($pdo' lib/patrol.php; then ok "签收动作进业务审计链"; else bad "签收没留痕（谁签的查不到）"; fi
+if grep -qF 'UPDATE sec_patrol SET items_json=?' lib/patrol.php && grep -qF 'SELECT id, conclusion, signed_uid, signed_at FROM sec_patrol' lib/patrol.php; then ok "重复采集更新同一条且保留签收"; else bad "重复采集会刷重复行或清掉签收"; fi
+if [ -f scripts/sec_patrol.php ] && grep -qF "PHP_SAPI !== 'cli'" scripts/sec_patrol.php && grep -qF "'--weekly'" scripts/sec_patrol.php && grep -qF "'--dry-run'" scripts/sec_patrol.php; then ok "采集脚本 CLI-only 且支持周检/预演"; else bad "采集脚本不能按周跑或能被人直接访问"; fi
+if grep -qF 'sec_patrol' db.sql && grep -qF 'uk_date_kind' sql/migrate_patrol.sql; then ok "建库与迁移脚本都有台账表（同日同类唯一）"; else bad "建库或迁移脚本缺台账表"; fi
+if grep -qF '安全巡检台账' sec.php && grep -qF 'function patrolSign' sec.php; then ok "页面有台账与签收入口"; else bad "页面看不到台账"; fi
+if grep -qF '巡检台账' lib/sec.php; then ok "自评「制度与记录」写明巡检台账"; else bad "自评没提巡检记录"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TODAY=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM sec_patrol WHERE patrol_date=CURDATE() AND kind='daily'" 2>/dev/null)
+    if [ "${TODAY:-0}" -ge 1 ]; then ok "线上今日已有巡检台账"; else bad "线上今日无巡检台账（cron 没跑）"; fi
+    if crontab -l 2>/dev/null | grep -q 'sec_patrol'; then ok "cron 已挂每日/每周巡检"; else bad "cron 没挂巡检（台账会断档）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
