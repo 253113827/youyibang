@@ -32,7 +32,7 @@
 
 其中 charge、dispense 额外接入三栏适配层。
 
-未接入：`import.php`/`presets.php`/`rules.php`（纯 JSON 接口，无 HTML）、`logout.php`（无输出）、`m_reception.php`（跳转壳）、`reception_old_ui.php`（历史备份页）。
+未接入：`import.php`/`presets.php`/`rules.php`（纯 JSON 接口，无 HTML）、`logout.php`（无输出）、`m_reception.php`（跳转壳）。
 
 ## 自带卡片化表格的共存机制（mtcard）
 

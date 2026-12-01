@@ -4486,7 +4486,10 @@ case 'search_diag': {
     ok(['diags' => $st->fetchAll()]);
 }
 
-/* 处方模板：保存 / 列表（按医生） */
+/* 处方模板（旧接口，仅兼容保留）：只存处方 items，不含病历要点/检查/治疗。
+ * 页面早已改用 opd_templates 那套完整模板（tpl_list/tpl_get/tpl_save/tpl_del），
+ * 这两个接口的唯一调用方是已下线的 reception_old_ui.php。保留是为了不打断可能仍在调它的外部脚本；
+ * 数据（rx_templates）只有 1 条，不再新增。新代码一律用 tpl_*，不要再用这一对。 */
 case 'save_rx_template': {
     $uid = (int)($_SESSION['uid'] ?? 1);
     $name = trim($_POST['name'] ?? '');
@@ -4497,7 +4500,7 @@ case 'save_rx_template': {
         ->execute([$uid, $name, json_encode($items, JSON_UNESCAPED_UNICODE)]);
     ok(['id' => (int)$pdo->lastInsertId()]);
 }
-case 'get_templates': {
+case 'get_templates': { /* 旧接口，见 save_rx_template 上方说明 */
     $uid = (int)($_SESSION['uid'] ?? 1);
     $st = $pdo->prepare('SELECT id, name, items FROM rx_templates WHERE doctor_id=? ORDER BY id DESC LIMIT 50');
     $st->execute([$uid]);

@@ -40,13 +40,19 @@ $navItems = [
     ['rx_audit.php',  '审方台账', 'audit_view'],
     ['reg.php',       '卫健监管', 'reg_view'],
     ['export.php',    '导出',     'export_data'],
+    /* 下面三个页面原先没有任何导航入口——功能是有的，但只能靠直接输 URL 才进得去，
+       等于"藏起来的页面"。补入口时按各自的页面守卫取闸门：打印中心给就诊相关角色，
+       三单核销与它自己的守卫一致（日结或报表任一即可），账号管理只有管理员。 */
+    ['print.php',     '打印中心', null],
+    ['reconcile.php', '三单核销', ['cashier_close', 'report_view']],
+    ['users.php',     '账号管理', 'user_manage'],
 ];
 ?>
 <style>
 /* 基础样式也放在这里：组件自带样式，页面不必再各写一份。
  * 历史坑：新增页面只 include 了 nav.php 却没抄 .navbar 样式，导航渲染成一排默认蓝色链接。
  * 各页原先自带的 .navbar 规则与此等价，重复定义不影响；此处位于文档靠后，窄屏规则优先。
- * 桌面宽屏也换行：26 个入口在 1400px 下装不满，原先是横向滚动——鼠标滚轮不横滚，
+ * 桌面宽屏也换行：全部入口在 1400px 下装不满，原先是横向滚动——鼠标滚轮不横滚，
  * 右侧「审方台账/卫健监管/导出」等于看不见（只有拖动滚动条才发现）。换行铺开，入口全可见。 */
 .navbar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:6px 12px;height:auto;min-height:44px;overflow:visible}
 .navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}

@@ -98,6 +98,22 @@ if [ "$PAGES" -ge 23 ]; then ok "引用 nav.php 的页面 $PAGES 个"; else bad 
 # 反向验证：任一页面若还硬编码导航链接即为漏改
 HARD=$(grep -l 'href="therapy.php">理疗执行' *.php | wc -l | tr -d ' ')
 if [ "$HARD" = "0" ]; then ok "无页面残留硬编码导航链接"; else bad "$HARD 个页面仍有硬编码导航链接"; fi
+# 反向验证：每个业务页面都要么在导航里、要么被别的页面链接到。
+# 否则就是"藏起来的页面"——功能做了，但用户只能靠直接输 URL 才进得去（打印中心/三单核销/账号管理
+# 原先正是这样，2026-12-01 补进导航）。白名单是接口/壳/开发工具类，本就不该出现在菜单里。
+WHITE="index.php login.php logout.php account.php config.php config.example.php probe_schema.php gen_schema.php m_reception.php api.php nav.php import.php upload.php rules.php presets.php wx.php import_his.php"
+NOLINK=""
+for f in *.php; do
+    case " $WHITE " in *" $f "*) continue;; esac
+    if grep -q "'$f'" nav.php; then continue; fi
+    hit=0
+    for g in *.php; do
+        [ "$g" = "$f" ] && continue
+        if grep -q "$f" "$g"; then hit=1; break; fi
+    done
+    [ "$hit" = "0" ] && NOLINK="$NOLINK $f"
+done
+if [ -z "$NOLINK" ]; then ok "无孤立页面（都在导航或被页面链接）"; else bad "以下页面既不在导航也没被链接:$NOLINK"; fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     echo "== 9. 线上冒烟 =="
