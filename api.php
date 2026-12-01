@@ -732,10 +732,27 @@ function report_range(): array {
 
 /* CSV 输出：不用 fputcsv 是因为它按流写且中文 Excel 需另加 BOM；这里一次性拼好再输出，
  * 同时给 Content-Length，浏览器能显示进度而不是挂成未知大小。 */
-/* 逐格转义：新旧两条导出通道共用同一份实现，否则新旧文件对不上账（审计底稿要能逐字节比对） */
+/* 公式注入防护：Excel/WPS 打开 CSV 时，以 = + - @ 开头的单元格会被当公式求值，
+ * 以制表符/回车开头的会被当特殊值，结果是整格被吞掉或算出个错数，而且不报错。
+ * 患者姓名、备注、审计摘要这类自由文本一旦以这些字符开头就中招（例如姓名写成「=1+1」）。
+ * 规则：纯数字不处理（-12.50 这种负金额本来就安全，加前缀反而把金额变成文本）；
+ * 其余首字符命中危险集时前缀单引号，Excel 按文本标记解析、显示原文。
+ * 只做前缀不改内容，导出仍是逐字节可复现的。 */
+function csv_cell_guard(string $v): string {
+    if ($v === '') return $v;
+    /* 数字白名单：整数/小数/负数，含前后空白也放行，避免把金额、年龄、剂数变成文本 */
+    if (preg_match('/^\s*-?\d+(?:\.\d+)?\s*$/', $v)) return $v;
+    $c = $v[0];
+    if ($c === '=' || $c === '+' || $c === '-' || $c === '@' || $c === "\t" || $c === "\r") {
+        return "'" . $v;
+    }
+    return $v;
+}
+/* 逐格转义：新旧两条导出通道共用同一份实现，否则新旧文件对不上账（审计底稿要能逐字节比对）。
+ * 防护在前、转义在后，所有导出（八条通道）都经这里，不存在漏网的一路。 */
 function csv_cell_line(array $r): string {
     $cells = [];
-    foreach ($r as $c) $cells[] = '"' . str_replace('"', '""', (string)$c) . '"';
+    foreach ($r as $c) $cells[] = '"' . str_replace('"', '""', csv_cell_guard((string)$c)) . '"';
     return implode(',', $cells) . "\r\n";
 }
 /* 一次性输出（小结果集用）：仍在内存拼串，仅适合几百行的场景 */
@@ -3138,6 +3155,48 @@ case 'archive_check': {
 case 'clock_check': {
     require_perm('sec_view');
     ok(clock_check($pdo));
+}
+/* CSV 防护自检：把「哪些首字符该加前缀、哪些必须原样保留」变成可复核的固定样本，
+ * 同时扫一遍库里真实存在的危险开头值（说明暴露面到底有多大）。
+ * 判定标准是策略本身——前缀规则被改动、或把数字误判成文本，都会让 ok 变 false。 */
+case 'csv_guard_check': {
+    require_perm('sec_view');
+    /* 样本分两组：must=必须加前缀，keep=必须原样（数字不能被前缀，否则金额变文本） */
+    $must = ['=1+1', '+86 138', '-青霉素', '@朝阳区', "\t制表符开头", "\r回车开头", '=', '-'];
+    $keep = ['-12.50', '0.00', '35', '张三', '', '"引号"', ' 55 '];
+    $rows = [];
+    $okPolicy = true;
+    foreach ($must as $v) {
+        $out = csv_cell_guard($v);
+        $hit = strncmp($out, "'", 1) === 0;
+        if (!$hit) $okPolicy = false;
+        $rows[] = ['样本' => $v, '期望' => '加前缀', '实际' => $out, '通过' => $hit];
+    }
+    foreach ($keep as $v) {
+        $out = csv_cell_guard($v);
+        $hit = $out === $v;
+        if (!$hit) $okPolicy = false;
+        $rows[] = ['样本' => $v, '期望' => '原样', '实际' => $out, '通过' => $hit];
+    }
+    /* 真实暴露面：库里已有多少自由文本以危险字符开头（这些行导出后本来会被 Excel 吃掉） */
+    $risk = 0;
+    $st = $pdo->query("SELECT
+        SUM(name LIKE '=%' OR name LIKE '+%' OR name LIKE '-%' OR name LIKE '@%') AS n1,
+        SUM(address LIKE '=%' OR address LIKE '+%' OR address LIKE '-%' OR address LIKE '@%') AS n2,
+        SUM(allergy LIKE '=%' OR allergy LIKE '+%' OR allergy LIKE '-%' OR allergy LIKE '@%') AS n3
+        FROM patients WHERE is_deleted = 0");
+    if ($st) { $r1 = $st->fetch(); $risk = (int)$r1['n1'] + (int)$r1['n2'] + (int)$r1['n3']; }
+    /* 纯数字开头（如「-12.50」这种摘要）本就不加前缀，不算暴露，这里排除掉以免虚报 */
+    $sa = $pdo->query("SELECT COUNT(*) FROM audit_logs WHERE (summary LIKE '=%' OR summary LIKE '+%' OR summary LIKE '-%' OR summary LIKE '@%')
+        AND summary NOT REGEXP '^-?[0-9.]+$'");
+    $riskAudit = $sa ? (int)$sa->fetchColumn() : 0;
+    ok([
+        'policy_ok'  => $okPolicy,
+        'cases'      => $rows,
+        'risky_patients_cols' => $risk,
+        'risky_audit_rows'    => $riskAudit,
+        'ok'         => $okPolicy,
+    ]);
 }
 case 'sec_purge': {
     require_perm('sec_edit');

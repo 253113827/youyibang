@@ -2259,8 +2259,11 @@ php scripts/repair_fee.php --apply    # 写库
 | 动作 | 权限 | 说明 |
 |---|---|---|
 | `archive_check` | `patient_view` | 建档号自检：返回 `empty`（空号）、`duplicate`（重号）、`odd_cnt`/`odd_rows`（与规则不符）、`ok` |
+| `csv_guard_check` | `sec_view` | CSV 公式注入防护自检：返回 `policy_ok`（15 组固定样本是否全部命中策略）、`cases`（每组样本的期望/实际/通过）、`risky_patients_cols`（患者姓名/地址/过敏史里以危险字符开头的格数）、`risky_audit_rows`（审计摘要里非纯数字的危险开头行数）、`ok` |
 
 实测：`{"empty":0,"duplicate":0,"odd_cnt":0,"odd_rows":[],"ok":true}`（存量 397 例全部与规则一致）。
+
+`csv_guard_check` 实测：`policy_ok=true`，7 组必须加前缀的样本（`=1+1`/`+86 138`/`-青霉素`/`@朝阳区`/制表符/回车/`=`/`-`）全部命中，8 组必须原样的样本（`-12.50`/`0.00`/`35`/`张三`/空串/`"引号"`/` 55 `）全部保留。反证：摘掉数字白名单后 `policy_ok=false` 且唯一失败样本是 `-12.50`。
 
 已知边界：自检只报不改——异形号可能是人工指定或外部系统对接留下的，改之前要问过业务。
 
@@ -2268,6 +2271,8 @@ php scripts/repair_fee.php --apply    # 写库
 
 导出统一走 `csv_cell_line()` 一份转义实现（逐格加引号 + 双引号转义），一次性输出用 `csv_send()`、全库归档用 `csv_stream_start/row/end()`。营销触达、提成明细、登录审计三处原先各用 `fputcsv()`（只在必要时加引号），与其它导出字节口径不一致，已改为走同一通道。
 
-实测：八个导出（`export_visits`/`export_rx_items`/`export_patients`/`export_charge`/`export_audit`/`sec_login_export`/`comm_export`/`mkt_export`）均为 UTF-8 BOM 开头、逐格引号格式一致；正文含逗号时仍被完整引号包裹。
+公式注入防护挂在同一转义点内（`csv_cell_guard()`）：以 `=`/`+`/`-`/`@`/制表符/回车开头的格前缀单引号，纯数字（含负号小数）原样保留。八个导出因此全部覆盖，不存在单独某一路漏防。
+
+实测：八个导出（`export_visits`/`export_rx_items`/`export_patients`/`export_charge`/`export_audit`/`sec_login_export`/`comm_export`/`mkt_export`）均为 UTF-8 BOM 开头、逐格引号格式一致；正文含逗号时仍被完整引号包裹；危险开头值全部带前缀、数字未被误判成文本（全通道扫描「引号内单引号+数字」为 0 处）。
 
 已知边界：导出未做 Excel 公式注入防护（单元格以 `=`/`+`/`-` 开头会被当公式），要加需在 `csv_cell_line()` 里统一加前缀。

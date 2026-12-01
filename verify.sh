@@ -41,6 +41,14 @@ echo "== 3. CSV 转义单点（新旧通道共用 csv_cell_line）=="
 # 历史缺陷：转义逻辑两处各写一份，改口径必然漂移
 DUP=$(grep -c "str_replace('\"', '\"\"'" api.php)
 if [ "$DUP" -eq 1 ]; then ok "转义实现仅 1 处（csv_cell_line）"; else bad "转义实现出现 $DUP 处，口径已分裂"; fi
+# 公式注入防护必须挂在同一个单点上：若防护被搬到某个导出里单独做，其余通道就漏了
+if [ "$(grep -c 'function csv_cell_guard' api.php)" = "1" ] && grep -q "csv_cell_guard((string)\$c)" api.php; then
+    ok "公式注入防护挂在唯一转义点内（八个导出全覆盖）"
+else
+    bad "公式注入防护不在唯一转义点内（会有通道漏防）"
+fi
+# 数字必须豁免，否则负金额、金额会被加前缀变成文本（导出后算不了账）
+if grep -q "preg_match('/^\\\\s\*-?\\\\d" api.php; then ok "数字白名单存在（负金额不加前缀）"; else bad "缺数字白名单，负金额会被当文本"; fi
 
 echo "== 4. AI 缓存实现必须在版本库内 =="
 # 历史缺陷：ai_cache_get/set 只在线上 config.php，config.example.php 缺函数 → 新环境 ai_dx 必 fatal
@@ -151,6 +159,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         ac=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=archive_check")
         if echo "$ac" | grep -q '"ok":true'; then ok "建档号一致性自检（无空号/重号/异形号）"; else bad "建档号不一致：$ac"; fi
+        # CSV 防护：固定样本必须全部命中策略（危险开头加前缀、数字原样），否则导出会被 Excel 吞格
+        cg=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=csv_guard_check")
+        if echo "$cg" | grep -q '"policy_ok":true'; then ok "CSV 公式注入防护自检（15 组样本全部命中策略）"; else bad "CSV 防护策略不符：$cg"; fi
     fi
 fi
 
