@@ -10,20 +10,8 @@ need_login();
 ini_set('display_errors', '0');   // 保证响应始终是干净 JSON，警告走 error_log
 header('Content-Type: application/json; charset=utf-8');
 
-/* 与 api.php 保持一致的响应封装（config.php 中不含这两个函数） */
-if (!function_exists('fail')) {
-    function fail(string $msg, int $code = 400) {
-        http_response_code($code);
-        echo json_encode(['ok' => false, 'error' => $msg], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-}
-if (!function_exists('ok')) {
-    function ok(array $data = []) {
-        echo json_encode($data + ['ok' => true], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
-}
+/* 响应封装在 lib/respond.php（与 api.php 同一份，不再各写一份） */
+require_once __DIR__ . '/lib/respond.php';
 
 $act = $_GET['act'] ?? $_POST['act'] ?? 'upload';
 

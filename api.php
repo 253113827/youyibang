@@ -54,12 +54,10 @@ function appt_slots($d) {
 }
 
 
-function fail(string $msg, int $code = 400) {
-    http_response_code($code);
-    echo json_encode(['error' => $msg], JSON_UNESCAPED_UNICODE);
-    exit;
-}
-function ok(array $data = []) { echo json_encode($data + ['ok' => true], JSON_UNESCAPED_UNICODE); exit; }
+/* 响应封装在 lib/respond.php（与 import.php 同一份）：失败形状统一为 {"ok":false,"error":"..."}。
+   原先 api.php 的失败只回 {"error":"..."}、import.php 回 {"ok":false,...}，前端按哪个字段判取决于
+   打的是哪个入口——同一套系统里"失败"长什么样不一致。 */
+require_once __DIR__ . '/lib/respond.php';
 
 /* 越权防护：校验 case 归属当前登录用户，否则 403 */
 function check_owner(int $cid): void {
