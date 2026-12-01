@@ -245,8 +245,24 @@ if [ ! -f "$B" ]; then bad "缺 $B"; else
     if [ "$(grep -c 'DROP DATABASE IF EXISTS' "$B")" -ge 2 ] && [ "$(grep -c "LEFT(table_name,6)='drill_'" "$B")" -ge 2 ]; then ok "演练成败两种结果都清场（临时库与改名表都清）"; else bad "演练清场不完整（失败路径可能留残留）"; fi
 fi
 
+echo "== 14. 预约与就诊联动 =="
+# 历史缺陷：finish_visit 的预约联动按「手机号 + 预约日期=CURDATE()」匹配，既没读 appt_walkin
+# 写回的 visit_id，日期取的又是"今天"。23:50 挂号、00:10 完成时 CURDATE() 已是次日，预约日期是
+# 昨天，条件永远不成立——预约就悬在「就诊中」，横幅一直显示有人正在就诊。同手机号一天两条预约
+# 时按手机号更新还会把没接诊的那条也标完成。
+if ! grep -q "WHERE visit_id=? AND status IN ('pending','called','in_visit')" api.php; then bad "finish_visit 未按 visit_id 精确标记预约（联动漏）"; else ok "finish_visit 先按 visit_id 精确标记预约"; fi
+if [ "$(grep -c 'a.visit_date = CURDATE()' api.php)" = "0" ]; then ok "预约联动日期取就诊自身挂号日（不用 CURDATE()）"; else bad "预约联动仍在用 CURDATE()（跨零点匹配不上）"; fi
+if grep -q "a.visit_date = DATE(v.registered_at)" api.php; then ok "回退匹配按就诊挂号日期（跨零点可对上）"; else bad "回退匹配未取就诊挂号日期"; fi
+# 回退段必须有"该就诊没有关联预约才回退"的闸，否则同手机号一天两条预约时，没接诊的那条也会被带走
+# 用 grep -F（固定串）而不是默认正则：模式里带 () 时，不同 grep 实现对括号的处理不一致，
+# 实测 toybox grep 会把 "COUNT(*)" 判成不匹配、GNU grep 又匹配——检查项自己先得稳。
+if grep -qF "SELECT COUNT(*) FROM appointments WHERE visit_id=?" api.php && grep -qF "fetchColumn() === 0" api.php; then ok "回退匹配有「无关联才回退」闸（不二次带走）"; else bad "回退匹配缺闸（同手机号另一条会被带走）"; fi
+# 自检/修复只许有一份实现；修复只修"能证明"的（关联就诊已完成）
+if [ -f lib/appt.php ] && [ "$(grep -rn 'function appt_check' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ] && [ "$(grep -rn 'function appt_fix' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ]; then ok "预约联动自检/修复唯一实现（lib/appt.php）"; else bad "预约联动自检/修复存在第二份实现或缺实现"; fi
+if grep -q "WHERE a.status IN ('pending','called','in_visit') AND v.status = 'done'" lib/appt.php; then ok "修复只动已完成的就诊（不把没点完成的强行标完成）"; else bad "修复口径不明（可能虚高完成率）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 14. 线上冒烟 =="
+    echo "== 15. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -326,6 +342,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         else
             bad "审计链尾锚未对齐：$ac2"
         fi
+        # 预约联动：就诊已完成但预约仍挂在待诊/叫号/就诊中 = 联动漏了（跨零点那类会一直悬着）
+        ap=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=appt_check")
+        if echo "$ap" | grep -q '"ok":true'; then ok "预约联动自检（无「就诊已完成但预约未完成」）"; else bad "预约联动有漏：$ap"; fi
     fi
 fi
 

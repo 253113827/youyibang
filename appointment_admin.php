@@ -67,6 +67,7 @@ body { background:#f5f6f7; }
     <button class="btn outline-blue sm" onclick="showRemind()">📨 诊前提醒</button>
     <button class="btn primary sm" onclick="openAdminBook()">＋ 代录预约</button>
     <button class="btn outline sm" style="border-color:#1565c0;color:#1565c0" onclick="openImport()">📥 导入预约(拍照识别)</button>
+    <button class="btn outline sm" onclick="apptCheck()">🔗 联动自检</button>
     <a class="btn outline sm" href="appointment.php" target="_blank">患者端</a>
   </div>
 
@@ -208,6 +209,29 @@ async function submitAdminBook() {
     if (j.ok) { $('mAdmin').classList.remove('show'); $('ab_name').value = $('ab_phone').value = $('ab_age').value = ''; $('ab_slot').value = ''; load(); }
     else alert(j.error || '失败');
   } finally { if (btn) btn.disabled = false; }
+}
+/* 预约与就诊联动自检：跨零点完成的就诊会让预约悬在「就诊中」（横幅一直显示有人正在就诊、
+   完成率算错）。这里只修「关联就诊确实已完成」的那批——没点完成的强行标完成会让完成率虚高。 */
+async function apptCheck() {
+  let j = null;
+  try { j = await fetch(A + 'appt_check', { cache: 'no-store' }).then(r => r.json()); } catch (e) {}
+  if (!j) return alert('自检失败：接口无响应');
+  if (!j.ok && j.error) return alert('自检失败：' + j.error);
+  const m = j.mismatch_cnt | 0, d = j.dangling_cnt | 0, u = j.unlinked_cnt | 0, s = j.stale_visit_cnt | 0;
+  if (m === 0) {
+    return alert('联动自检通过：没有「就诊已完成但预约未完成」的预约。\n\n'
+      + '参考（只报不自动修）：\n'
+      + '· 日期已过仍挂叫号/就诊中：' + d + ' 条\n'
+      + '· 无关联就诊记录的旧预约：' + u + ' 条\n'
+      + '· 挂号日期已过、就诊仍未完成：' + s + ' 条');
+  }
+  if (!confirm('发现 ' + m + ' 条「就诊已完成但预约未完成」的预约。\n\n'
+      + '修复只动关联就诊确实已完成的那批，其余照报。现在修复？')) return;
+  let j2 = null;
+  try { j2 = await fetch(A + 'appt_check&fix=1', { method: 'POST' }).then(r => r.json()); } catch (e) {}
+  if (!j2) return alert('修复失败：接口无响应');
+  alert('已修复 ' + (j2.fixed | 0) + ' 条。\n剩余：联动漏 ' + (j2.mismatch_cnt | 0) + ' 条、悬空 ' + (j2.dangling_cnt | 0) + ' 条。');
+  load();
 }
 async function showRemind() {
   const r = await fetch(A + 'appt_remind_list&date=' + $('d').value); const j = await r.json();

@@ -31,6 +31,7 @@ require_once __DIR__ . '/lib/mkt.php';
 require_once __DIR__ . '/lib/comm.php';
 require_once __DIR__ . '/lib/wx.php';
 require_once __DIR__ . '/lib/sec.php';
+require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成的
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -3199,6 +3200,22 @@ case 'charge_check': {
     require_perm('report_view');
     ok(charge_check($pdo, 20));
 }
+/* 预约联动自检：预约是"接诊→完成"这条链的收尾，漏一步预约就永远悬着——横幅一直显示有人正在
+ * 就诊、预约完成率算错、队列板上永远占一个位。四类分开报（就诊已完成但预约未完成 / 日期已过
+ * 仍挂就诊中 / 状态已变但没有 visit_id 的旧数据 / 挂号日期已过就诊仍未完成）。fix=1 只修
+ * "能证明"的那批（关联就诊确实已完成），其余照报——把没点完成的强行标完成会让完成率虚高。 */
+case 'appt_check': {
+    require_perm('report_view');
+    $fix = (string)($_GET['fix'] ?? $_POST['fix'] ?? '') === '1';
+    $fixed = $fix ? appt_fix($pdo) : 0;
+    $r = appt_check($pdo, 20);
+    if ($fix) {
+        $r['fixed'] = $fixed;
+        /* 修复改了业务数据就必须留痕：谁在什么时候把哪几条预约标成完成，事后要能查 */
+        if ($fixed > 0) audit_write('appt_fix', 'appointment', 'batch', ['summary' => "修复 $fixed 条悬空预约（关联就诊已完成）"]);
+    }
+    ok($r);
+}
 /* 审计链自检：审计表是"谁在什么时候改了什么"的唯一凭据。此前它是普通表——直接 UPDATE 一行改掉摘要、
  * 或删掉中间一行，谁也看不出来。加链后三类篡改分别报：改内容=篡改(tampered)、删中间行=断链(broken)、
  * 改链接=断链。链头被 sec_purge 按留存期清理属于合法操作，报 head_trimmed 但不算错。 */
@@ -4782,13 +4799,26 @@ case 'finish_visit': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);
     $pdo->prepare("UPDATE visits SET status='done', finished_at=NOW() WHERE id=?")->execute([$vid]);
-    /* 联动：该患者今日预约同步标记完成，避免预约横幅残留「就诊中」 */
-    $pdo->prepare("UPDATE appointments a
-        JOIN visits v ON v.id = ?
-        JOIN patients p ON p.id = v.patient_id
-        SET a.status='done', a.finished_at=NOW()
-        WHERE a.phone = p.phone AND a.visit_date = CURDATE() AND a.status IN ('pending','called','in_visit')")
-        ->execute([$vid]);
+    /* 联动：该患者预约同步标记完成，避免预约横幅残留「就诊中」。
+     * ① 先按 appt_walkin 接诊时写回的 visit_id 精确标记——那才是「这一条预约」的凭据。
+     * ② 只有当这条就诊**根本没有关联预约**（患者直接挂号、没走预约）时才回退按手机号匹配，
+     *    且日期取就诊自己的挂号日期而不是 CURDATE()：23:50 挂号、00:10 完成时 CURDATE()
+     *    已是次日、预约日期是昨天，用 CURDATE() 永远匹配不上，预约就悬在「就诊中」。
+     *    回退段必须有这道"没有关联才回退"的闸：同手机号一天两条预约时，光靠 a.visit_id IS NULL
+     *    拦不住——那条没关联的预约照样会被带走，等于把没接诊的也标成完成。 */
+    $pdo->prepare("UPDATE appointments SET status='done', finished_at=NOW()
+        WHERE visit_id=? AND status IN ('pending','called','in_visit')")->execute([$vid]);
+    $lk = $pdo->prepare('SELECT COUNT(*) FROM appointments WHERE visit_id=?');
+    $lk->execute([$vid]);
+    if ((int)$lk->fetchColumn() === 0) {
+        $pdo->prepare("UPDATE appointments a
+            JOIN visits v ON v.id = ?
+            JOIN patients p ON p.id = v.patient_id
+            SET a.status='done', a.finished_at=NOW()
+            WHERE a.visit_id IS NULL AND a.phone = p.phone AND a.visit_date = DATE(v.registered_at)
+              AND a.status IN ('pending','called','in_visit')")
+            ->execute([$vid]);
+    }
     $vi = $pdo->prepare('SELECT patient_id, clinic_id, total_fee FROM visits WHERE id=?'); $vi->execute([$vid]); $v = $vi->fetch() ?: [];
     webhook_emit_safe($pdo, 'visit.finished', ['visit_id' => $vid, 'patient_id' => (int)($v['patient_id'] ?? 0),
         'clinic_id' => (int)($v['clinic_id'] ?? 0), 'total_fee' => (float)($v['total_fee'] ?? 0)]);
