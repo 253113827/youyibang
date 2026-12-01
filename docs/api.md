@@ -2263,3 +2263,11 @@ php scripts/repair_fee.php --apply    # 写库
 实测：`{"empty":0,"duplicate":0,"odd_cnt":0,"odd_rows":[],"ok":true}`（存量 397 例全部与规则一致）。
 
 已知边界：自检只报不改——异形号可能是人工指定或外部系统对接留下的，改之前要问过业务。
+
+## CSV 导出通道（2026-12-01 统一）
+
+导出统一走 `csv_cell_line()` 一份转义实现（逐格加引号 + 双引号转义），一次性输出用 `csv_send()`、全库归档用 `csv_stream_start/row/end()`。营销触达、提成明细、登录审计三处原先各用 `fputcsv()`（只在必要时加引号），与其它导出字节口径不一致，已改为走同一通道。
+
+实测：八个导出（`export_visits`/`export_rx_items`/`export_patients`/`export_charge`/`export_audit`/`sec_login_export`/`comm_export`/`mkt_export`）均为 UTF-8 BOM 开头、逐格引号格式一致；正文含逗号时仍被完整引号包裹。
+
+已知边界：导出未做 Excel 公式注入防护（单元格以 `=`/`+`/`-` 开头会被当公式），要加需在 `csv_cell_line()` 里统一加前缀。

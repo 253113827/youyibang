@@ -1493,14 +1493,13 @@ case 'mkt_export': {
     $c = $st->fetch();
     if (!$c) fail('活动不存在', 404);
     $rows = mkt_export_rows($pdo, $id, true);
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="mkt_' . $id . '_' . date('Ymd_His') . '.csv"');
-    echo "\xEF\xBB\xBF"; /* BOM：Excel 直接双击打开不乱码 */
-    $out = fopen('php://output', 'w');
-    fputcsv($out, ['手机号', '姓名', '正文', '渠道', '活动']);
-    foreach ($rows as $r) fputcsv($out, [$r['phone'], $r['name'], $r['content'], mkt_channel_cn((string)$c['channel']), $c['name']]);
-    fclose($out);
-    exit;
+    /* 走统一 CSV 通道（csv_stream_*）：与就诊/患者/收费导出同一份转义实现。
+       原先这里用 fputcsv，只在必要时加引号，而其它导出逐格都加引号——同一批数据两套字节，
+       审计底稿逐字节比对时对不上。 */
+    csv_stream_start('mkt_' . $id . '_' . date('Ymd_His') . '.csv');
+    csv_stream_row(['手机号', '姓名', '正文', '渠道', '活动']);
+    foreach ($rows as $r) csv_stream_row([$r['phone'], $r['name'], $r['content'], mkt_channel_cn((string)$c['channel']), $c['name']]);
+    csv_stream_end();
 }
 
 /* ---------- 业绩提成（规则 → 月度核算 → 审核发放） ---------- */
@@ -1554,17 +1553,14 @@ case 'comm_export': {
     $st->execute([$period]);
     if (!$st->fetch()) fail('该期间还没有核算记录', 404);
     $rows = comm_export_rows($pdo, $period);
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="comm_' . $period . '_' . date('Ymd_His') . '.csv"');
-    echo "\xEF\xBB\xBF";
-    $out = fopen('php://output', 'w');
-    fputcsv($out, ['期间', '角色', '姓名', '项目', '基数', '退费冲减', '比例%', '提成金额', '涉及笔数', '说明']);
+    /* 与其它导出同一份 CSV 转义实现（原先是 fputcsv，字节口径不同） */
+    csv_stream_start('comm_' . $period . '_' . date('Ymd_His') . '.csv');
+    csv_stream_row(['期间', '角色', '姓名', '项目', '基数', '退费冲减', '比例%', '提成金额', '涉及笔数', '说明']);
     foreach ($rows as $r) {
-        fputcsv($out, [$period, $r['role'] === 'doctor' ? '医生' : '收费员', $r['person_name'], comm_kind_cn((string)$r['kind']),
+        csv_stream_row([$period, $r['role'] === 'doctor' ? '医生' : '收费员', $r['person_name'], comm_kind_cn((string)$r['kind']),
             $r['basis'], $r['refund_basis'], $r['rate'], $r['amount'], $r['cnt'], $r['note']]);
     }
-    fclose($out);
-    exit;
+    csv_stream_end();
 }
 
 /* ===== 微诊所微信端（患者自助门户，公开）=====
@@ -3107,12 +3103,9 @@ case 'sec_login_list': {
 }
 case 'sec_login_export': {
     require_perm('sec_view');
-    /* 流式导出（与其它导出同口径）：不 fetchAll 全量进内存 */
-    header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="login_logs_' . date('Ymd_His') . '.csv"');
-    echo "\xEF\xBB\xBF";
-    $out = fopen('php://output', 'w');
-    fputcsv($out, ['时间', '账号', '角色', '结果', '原因', '来源IP', '浏览器']);
+    /* 流式导出（与其它导出同一份转义实现，原先这里用 fputcsv 字节口径不同） */
+    csv_stream_start('login_logs_' . date('Ymd_His') . '.csv');
+    csv_stream_row(['时间', '账号', '角色', '结果', '原因', '来源IP', '浏览器']);
     $w = []; $a = [];
     if (($_GET['username'] ?? '') !== '') { $w[] = 'username LIKE ?'; $a[] = '%' . $_GET['username'] . '%'; }
     if (($_GET['ok'] ?? '') !== '') { $w[] = 'ok=?'; $a[] = (int)$_GET['ok']; }
@@ -3121,13 +3114,12 @@ case 'sec_login_export': {
     $sql = 'SELECT * FROM login_logs' . ($w ? ' WHERE ' . implode(' AND ', $w) : '') . ' ORDER BY id DESC';
     $st = $pdo->prepare($sql);
     $st->execute($a);
-    $roleCn = ['admin' => '管理员', 'doctor' => '医生', 'cashier' => '收费员', 'pharmacy' => '药房', 'assistant' => '前台'];
+    $roleCn = labels_role_map(); /* 角色文案单点，不再在导出里再写一份 */
     while ($r = $st->fetch()) {
-        fputcsv($out, [$r['created_at'], $r['username'], $roleCn[$r['role']] ?? $r['role'],
+        csv_stream_row([$r['created_at'], $r['username'], $roleCn[$r['role']] ?? $r['role'],
             $r['ok'] ? '成功' : '失败', $r['reason'], $r['ip'], $r['ua']]);
     }
-    fclose($out);
-    exit;
+    csv_stream_end();
 }
 /* 金额一致性自检：报表按 total_fee 求和、提成按费用构成求和，两条口径必须能对上。
  * 公式已抽到 lib/fee.php，但历史/半路失败的写入仍可能留不一致行，这里直接暴露出来。 */
@@ -3136,13 +3128,13 @@ case 'fee_selfcheck': {
     $r = fee_selfcheck($pdo, 20);
     ok($r);
 }
-/* 时钟源自检：PHP 与 SQL 的当前时间差必须为 0（连接已钉会话时区）。
- * 非 0 说明服务器 OS 时区与 PHP 不同源，跨天取数/日结/超时判断会按错的那一半算。 */
 /* 建档号自检：空号/重号/与规则不符（说明有人绕过 archive_assign 手写过编号） */
 case 'archive_check': {
     require_perm('patient_view');
     ok(archive_check($pdo, 20));
 }
+/* 时钟源自检：PHP 与 SQL 的当前时间差必须为 0（连接已钉会话时区）。
+ * 非 0 说明服务器 OS 时区与 PHP 不同源，跨天取数/日结/超时判断会按错的那一半算。 */
 case 'clock_check': {
     require_perm('sec_view');
     ok(clock_check($pdo));
