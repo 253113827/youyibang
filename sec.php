@@ -114,6 +114,7 @@ table.t tr:hover td { background:#fafcff; }
   <div class="card">
     <h3>数据备份状态 <span class="n"><?php if (can('sec_edit')): ?><button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="drill()">恢复演练</button> <button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="backupNow()">立即备份</button><?php endif; ?></span></h3>
     <div class="body" style="padding:0" id="backup"><div class="empty">加载中…</div></div>
+    <div class="body" style="padding:8px 12px" id="offsite"><div class="empty">加载中…</div></div>
     <div id="drillOut"></div>
   </div>
 </div>
@@ -133,6 +134,7 @@ function loadAll(){
     renderKpis(j);
     S.cfg = j.cfg;
     renderPolicy(j.cfg);
+    window._offsite = j.offsite || null;
     renderBackup(j.backup || []);
     $('roleChip').textContent = '当前：' + (ROLE_CN[j.me && j.me.role] || '');
   });
@@ -276,6 +278,32 @@ function renderBackup(list){
   });
   h += '</tbody></table>';
   $('backup').innerHTML = h;
+  renderOffsite(window._offsite || null);
+}
+
+/* 异地副本：本机（运营者电脑）每天拉一份走。回执是"本机自述"，所以页面上把三件事分开显示——
+ * 拉过没有、拉的是不是当前这份、是不是过期。三者混成一句"已备份"等于没说。 */
+function renderOffsite(o){
+  var box = $('offsite');
+  if (!box) return;
+  if (!o) { box.innerHTML = '<div class="empty">加载中…</div>'; return; }
+  if (!o.configured) {
+    box.innerHTML = '<div class="hint">异地副本：<span class="tag y">未拉取过</span> ' + esc(o.msg||'')
+      + '　（本机执行 <span class="mono">scripts/backup_pull.sh</span>，cron 每天一次）</div>';
+    return;
+  }
+  var r = o.receipt || {};
+  var tag = o.stale ? '<span class="tag r">过期</span>'
+    : (o.same_as_latest === false ? '<span class="tag y">不是当前这份</span>' : '<span class="tag g">在位</span>');
+  var same = o.same_as_latest === true ? '<span class="tag g">与当前备份一致</span>'
+    : (o.same_as_latest === false ? '<span class="tag y">与当前备份不一致</span>' : '<span class="tag d">无法比对</span>');
+  box.innerHTML = '<div class="hint">异地副本 ' + tag + ' ' + same
+    + '　最近拉取 <span class="mono">' + esc(r.ts||'—') + '</span>'
+    + '（' + esc(o.age_h===null?'—':o.age_h) + ' 小时前）'
+    + '　文件 <span class="mono">' + esc(r.file||'—') + '</span>'
+    + '　大小 ' + (r.size ? (r.size/1048576).toFixed(2)+' MB' : '—')
+    + '　来自 <span class="mono">' + esc(r.host||'—') + '</span>'
+    + '<br>' + esc(o.msg||'') + '</div>';
 }
 
 function drill(){

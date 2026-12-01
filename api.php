@@ -3131,6 +3131,7 @@ case 'sec_stats': {
     $s = sec_stats($pdo);
     $s['selfcheck'] = sec_check_summary(sec_selfcheck());
     $s['backup'] = sec_backup_status();
+    $s['offsite'] = sec_offsite_status();
     $s['me_expired'] = sec_pw_expired($pdo, (int)current_user()['uid']);
     $s['me'] = current_user();
     ok($s);

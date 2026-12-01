@@ -244,6 +244,17 @@ if [ ! -f "$B" ]; then bad "缺 $B"; else
     if grep -q 'CREATE DATABASE IF NOT EXISTS' "$B" && grep -q '同库改名演练（账号无建库权限）' "$B"; then ok "演练两条路在位（优先独立库、无权限才回落改名）"; else bad "演练缺独立库或回落路径"; fi
     if [ "$(grep -c 'DROP DATABASE IF EXISTS' "$B")" -ge 2 ] && [ "$(grep -c "LEFT(table_name,6)='drill_'" "$B")" -ge 2 ]; then ok "演练成败两种结果都清场（临时库与改名表都清）"; else bad "演练清场不完整（失败路径可能留残留）"; fi
 fi
+# 异地副本：服务器在公网、运营者电脑在家宽 NAT 后面，服务器推不进来，只能由本机去拉。
+# 拉回来的东西要能证明"是完整的那一份"（按哈希校验，不靠文件大小看着差不多），
+# 并把回执写回服务器——否则服务器侧永远不知道异地到底有没有副本。
+# 安全中心必须把"拉过没有/是不是当前这份/是不是过期"分开报，混成一句"已备份"等于没说。
+P=scripts/backup_pull.sh
+if [ -f "$P" ]; then
+    if grep -q 'sha256sum' "$P" && grep -q 'EXP=' "$P"; then ok "异地副本拉取按哈希校验（不靠大小判断完整）"; else bad "异地副本拉取未做哈希校验"; fi
+    if grep -qF 'offsite_receipt.json' "$P"; then ok "拉取后写回执到服务器（服务器侧能看见异地有没有副本）"; else bad "拉取后无回执（服务器看不见异地副本）"; fi
+    if grep -qF 'KEEP' "$P"; then ok "异地副本有留存期（本机磁盘不被撑满）"; else bad "异地副本无留存期"; fi
+else bad "缺 $P"; fi
+if grep -qF "function sec_offsite_status" lib/sec.php && grep -qF "same_as_latest" lib/sec.php && grep -qF "stale" lib/sec.php; then ok "安全中心区分「未拉取/不一致/过期」三种状态（不笼统报已备份）"; else bad "安全中心未区分异地副本状态"; fi
 
 echo "== 14. 预约与就诊联动 =="
 # 历史缺陷：finish_visit 的预约联动按「手机号 + 预约日期=CURDATE()」匹配，既没读 appt_walkin

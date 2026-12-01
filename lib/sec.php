@@ -306,8 +306,8 @@ function sec_selfcheck(): array {
          'ev' => '口令/患者凭证/开放 API 密钥只存 hash；手机号在患者端与微信端脱敏',
          'gap' => '病历、处方、诊断等业务数据明文入库（依赖库账号与磁盘权限）'],
         ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '满足',
-         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：优先建临时库原样导入（独立实例起库），无建库权限时回落 drill_ 前缀改名导回同库；比对基准取"备份文件自己声明的结构"而非当前生产库，实测 75 张表全部建出、patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 均恢复出数据后清场；安全中心显示最近备份时间/大小/是否新鲜',
-         'gap' => '备份在单机本地，无异地副本；演练的"独立实例起库"这条路径代码在位但账号无 CREATE DATABASE 权限（root 密码拿不到），线上实走回落模式'],
+         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：优先建临时库原样导入（独立实例起库），无建库权限时回落 drill_ 前缀改名导回同库；比对基准取"备份文件自己声明的结构"而非当前生产库，实测 75 张表全部建出、patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 均恢复出数据后清场；安全中心显示最近备份时间/大小/是否新鲜；异地副本由 scripts/backup_pull.sh 从运营者电脑主动拉取（服务器在公网、本机在家宽 NAT 后，推不进来只能拉），拉回后按哈希校验、留存 7 天，并把回执（时间/文件/哈希/主机）写回服务器；安全中心据此分三项显示"拉过没有、是不是当前这份、是不是过期"，实测回执与服务器最近备份哈希一致',
+         'gap' => '异地副本依赖运营者电脑开机（机器没开就拉不了，超过 48 小时会报过期）；演练的"独立实例起库"这条路径代码在位但账号无 CREATE DATABASE 权限（root 密码拿不到），线上实走回落模式'],
         ['g' => '个人信息保护', 'k' => '最小化收集与展示', 'st' => '满足',
          'ev' => '患者端只给诊断/处方/医嘱不显示金额；手机号脱敏；微信端凭证只授权读自己',
          'gap' => ''],
@@ -395,6 +395,56 @@ function sec_backup_status(): array {
             'latest_ago_h' => $latest ? round((time() - $latest['mtime']) / 3600, 1) : null,
             'fresh' => $latest ? (time() - $latest['mtime']) < 36 * 3600 : false,
         ];
+    }
+    return $out;
+}
+
+/* 异地副本回执：本机（运营者电脑）每天拉一份备份走，拉完写回执到 /www/backup/yyb/offsite_receipt.json。
+ * 为什么是"拉"：服务器在公网、本机在家宽 NAT 后面，服务器推不进来，只能本机去拉。
+ *
+ * 回执是**本机自述**，不是服务器自证——所以这里做两件事：
+ *  ① 拿回执里的 sha256 与服务器最近备份的 sha256 比，对不上说明拉的是旧文件（或服务器已经出新备份）；
+ *  ② 看时间戳，超过 48 小时没拉就报"过期"（机器没开机、脚本挂了都会表现为过期）。
+ * 不做的事：不假装"异地副本存在"——回执不存在就是没拉过，如实报未配置/未拉取。 */
+function sec_offsite_status(): array {
+    $f = '/www/backup/yyb/offsite_receipt.json';
+    $out = ['configured' => is_file($f), 'receipt' => null, 'age_h' => null,
+        'stale' => false, 'same_as_latest' => null, 'msg' => ''];
+    if (!$out['configured']) {
+        $out['msg'] = '未拉取过（本机执行 scripts/backup_pull.sh 后这里会显示）';
+        return $out;
+    }
+    $j = json_decode((string)@file_get_contents($f), true);
+    if (!is_array($j) || empty($j['ts'])) {
+        $out['msg'] = '回执文件存在但读不出来（格式坏了）';
+        return $out;
+    }
+    $out['receipt'] = $j;
+    $ts = strtotime((string)$j['ts']);
+    if ($ts) {
+        $out['age_h'] = round((time() - $ts) / 3600, 1);
+        $out['stale'] = (time() - $ts) > 48 * 3600;
+    }
+    /* 与服务器最近备份比对：同一份才算"拉到了当前数据"，否则只是拉到了旧的 */
+    $latest = null; $sha = null;
+    foreach (glob('/www/backup/yyb/youyibang_*.sql.gz') ?: [] as $p) {
+        if ($latest === null || filemtime($p) > filemtime($latest)) $latest = $p;
+    }
+    if ($latest) {
+        $sf = $latest . '.sha256';
+        if (is_file($sf)) {
+            $sha = trim((string)strtok((string)@file_get_contents($sf), " \t"));
+        }
+        $out['latest_file'] = basename($latest);
+        $out['latest_sha'] = $sha;
+        if ($sha !== null && !empty($j['sha256'])) $out['same_as_latest'] = ($sha === (string)$j['sha256']);
+    }
+    if ($out['stale']) {
+        $out['msg'] = '异地副本已过期（最近一次拉取 ' . $out['age_h'] . ' 小时前，超过 48 小时）';
+    } elseif ($out['same_as_latest'] === false) {
+        $out['msg'] = '异地副本是旧的（拉的是 ' . (string)$j['file'] . '，服务器已有更新的 ' . ($out['latest_file'] ?? '') . '）';
+    } else {
+        $out['msg'] = '异地副本在位（' . (string)$j['ts'] . '，' . (string)$j['file'] . '，' . (int)$j['size'] . 'B）';
     }
     return $out;
 }
