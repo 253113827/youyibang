@@ -274,6 +274,8 @@ function audit_write(string $action, string $targetType, string $targetId, array
                     $f['diff_json'] !== '' ? $f['diff_json'] : null,
                     $f['ip'], $f['created_at'], $f['prev_hash'], $f['row_hash'],
                 ]);
+            /* 同步链尾锚：哈希链查不出「删掉最后一行」，锚比链尾靠后就能发现 */
+            audit_anchor_set($pdo, (int)$pdo->lastInsertId(), $f['row_hash']);
         } finally {
             if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
         }

@@ -401,6 +401,7 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 | 改任一字段内容 | 行哈希重算对不上 → `tampered_cnt` |
 | 删掉中间一行 | 后继行的 `prev_hash` 指向一个不存在的哈希 → `broken_cnt` |
 | 改 `prev_hash` 链接 | 与上一条行哈希不接 → `broken_cnt` |
+| 删掉最后一行 | 没有后继行指认，链本身看不出来 → 靠链尾锚发现 `tail_torn` |
 
 `audit_chain_check` 返回 `total/broken_cnt/broken_rows/tampered_cnt/tampered_rows/empty_hash/empty_rows/head_trimmed/ok`。`ok` 要求断链、篡改、空哈希三项全为 0。
 
@@ -411,6 +412,16 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 ### 写入侧
 
 `audit_write()` 先取链尾（`audit_chain_tail`）再写双哈希。取链尾与插入必须串行，否则并发请求会取到同一个链尾，后一条 `prev_hash` 与上一条行哈希不接，自检里就成了假断链。这里用 MySQL 用户级锁 `GET_LOCK('audit_chain_write',3)` 而不是事务：`audit_write` 的调用方已有 10 处自带事务，再开事务会直接抛错；`GET_LOCK` 与事务互不干扰。拿不到锁时等 3 秒，最坏情况退化成并发写（分叉会被自检报出来，不会静默放过）。
+
+### 尾部截断（链尾锚）
+
+哈希链的固有短板：链只能让**后继行指认前驱行**。删掉最后一行没有任何后继行来指认它，链尾前移后自检照样通过。补法是另存一份链尾锚 `audit_chain_anchor`（单行表：`last_id`/`last_hash`/`updated_at`）：
+
+- 写入路径（`audit_write`）在同一把 `GET_LOCK` 里，插入后立刻把锚推进到新行 id 与行哈希；
+- 自检比对锚与实际链尾：锚比链尾更靠后 → `tail_torn=true`，`ok=false`；
+- 锚为 0 或落后于链尾 → `anchor_stale=true`（保护降级，不算数据损坏，所以不影响 `ok`）。
+
+**诚实说明**：锚也存在库里（同一台机器），它防的是「误删/手滑删行/整表清空」，防不了「连锚一起改」——后者要靠异地备份比对。这不是完美方案，是把「链查不出的那一类」用另一个不依赖链的参照物补上。
 
 ### 存量回填
 
@@ -430,10 +441,14 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 - 反证一（改内容）：`UPDATE audit_logs SET summary='被偷偷改过' WHERE id=123` → `tampered_cnt=1, ok=false`，篡改行精确指到 id=123；恢复原摘要后回 `ok=true`。
 - 反证二（删中间行）：删掉 id=50 → `broken_cnt=1, ok=false`，断链行指向 id=51（`expect_prev` 与 `stored_prev` 不符）；放回后回 `ok=true`。
 - 反证三（删链头）：删掉 id=1 → `head_trimmed=true` 且 `ok=true`（合法清理不误判）；放回后 `head_trimmed=false`。
-- `verify.sh` 新增第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接实现/迁移幂等/回填默认 dry-run/db.sql 自带两列）与线上冒烟「审计链完整性自检」。
+- 链尾锚：`sql/migrate_audit_anchor.sql` 建表幂等；回填脚本把锚对齐到 `last_id=123`；触发一次真实写入后锚随写入推进到 `last_id=124`（写入侧确实在同步更新）。
+- 反证四（删最后一行）：删掉 id=124 → `tail_torn=true, broken_cnt=0, ok=false`（`broken_cnt=0` 正好证明光看链查不出来，是锚抓到的）；放回后 `ok=true`。
+- 反证五（整表清空）：`DELETE FROM audit_logs` → `total=0, tail_torn=true, ok=false`（最极端的尾部截断也能抓到）；放回后 `total=100, ok=true`。
+- 锚落后：把锚手动改回 120 → `anchor_stale=true` 且 `ok=true`（保护降级不算数据损坏）；改回 124 后 `anchor_stale=false`。
+- `verify.sh` 新增第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接实现/迁移幂等/回填默认 dry-run/db.sql 自带两列/链尾锚建表+写入侧更新+自检比对）与线上冒烟「审计链完整性自检」「链尾锚已对齐」。
 
 ### 已知边界
 
-- **尾部删行检测不到**：删掉最后一行，链尾前移，自检仍 `ok=true`。这是链式结构的固有限制——尾部没有后继行来「指认」它。要覆盖尾部需另存链尾哈希（如写进配置或另一张单行表），属后续动作。
+- **尾部删行已补（靠链尾锚）**：链本身查不出「删掉最后一行」，但锚能——锚比链尾靠后就报 `tail_torn`。残留风险只剩「连锚一起改」：锚与审计表在同一台库，有库权限的人可以同时改行和锚。要防这一层得靠异地备份比对，属后续动作。
 - **不防有库权限的人整段重算**：如果有人改了历史行并把后面全部行哈希重算一遍，链依然自洽。哈希链防的是「悄悄改一行」，不防「有预谋地重写整段」——后者要靠异地备份比对。
 - **并发分叉**：`GET_LOCK` 拿不到锁的极端情况下可能出现分叉，会被自检报成断链，不会静默。

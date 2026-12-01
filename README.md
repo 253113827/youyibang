@@ -422,12 +422,13 @@
 | `lib/audit.php` | 唯一实现：`audit_seed_hash`/`audit_row_hash`/`audit_chain_tail`/`audit_chain_check` |
 | `sql/migrate_audit_chain.sql` | 加 `prev_hash`/`row_hash` 两列与索引，`information_schema` 判断幂等；**先跑迁移再部署带链代码** |
 | `scripts/backfill_audit_chain.php` | 存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错 |
-| `api.php?act=audit_chain_check` | 自检：断链/篡改/空哈希三项计数与明细 |
+| `sql/migrate_audit_anchor.sql` | 链尾锚表（单行），补「删最后一行查不出」的短板 |
+| `api.php?act=audit_chain_check` | 自检：断链/篡改/空哈希/尾部截断四项计数与明细 |
 
-三类篡改都能被抓出来：改内容 → 行哈希重算对不上；删中间一行 → 后继 `prev_hash` 指向不存在的哈希；改链接 → 与上一条不接。**链头被留存期清理是合法操作**，报 `head_trimmed` 但不影响 `ok`（否则清理一次就永久 false，自检没人看）。
+四类篡改都能被抓出来：改内容 → 行哈希重算对不上；删中间一行 → 后继 `prev_hash` 指向不存在的哈希；改链接 → 与上一条不接；**删最后一行 → 链本身查不出**（没有后继行指认），靠链尾锚比对报 `tail_torn`。**链头被留存期清理是合法操作**，报 `head_trimmed` 但不影响 `ok`（否则清理一次就永久 false，自检没人看）。
 
 写入侧用 `GET_LOCK('audit_chain_write',3)` 把「取链尾+插入」串起来，而不是事务——`audit_write` 调用方已有 10 处自带事务，再开事务会直接抛错。
 
-实测：迁移幂等（复跑无重复列）；回填 98 行后 `ok=true`、复跑「无需回填」；真实写入新行 `prev_hash` 接上上一条 `row_hash`；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接/迁移幂等/回填 dry-run/`db.sql` 自带两列）+ 线上冒烟「审计链完整性自检」。
+实测：迁移幂等（复跑无重复列）；回填 98 行后 `ok=true`、复跑「无需回填」；真实写入新行 `prev_hash` 接上上一条 `row_hash` 且锚随写入推进；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变、删最后一行报 `tail_torn=true` 且 `broken_cnt=0`、整表清空报 `tail_torn=true`、锚落后报 `anchor_stale=true`，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接/迁移幂等/回填 dry-run/`db.sql` 自带两列）+ 线上冒烟「审计链完整性自检」。
 
-边界（诚实说明）：**删掉最后一行检测不到**——尾部没有后继行指认它，需另存链尾哈希才能覆盖；**不防有库权限的人把整段历史行哈希重算一遍**（链仍自洽），那要靠异地备份比对。
+边界（诚实说明）：删掉最后一行已由链尾锚覆盖，残留风险只剩「连锚一起改」——锚与审计表在同一台库，有库权限者可同时改两者；**也不防有库权限的人把整段历史行哈希重算一遍**（链仍自洽）。这两层都要靠异地备份比对，属后续动作。

@@ -31,7 +31,12 @@ $total = (int)$pdo->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn();
 $empty = (int)$pdo->query("SELECT COUNT(*) FROM audit_logs WHERE row_hash=''")->fetchColumn();
 
 echo "audit_logs 共 {$total} 行，其中无哈希 {$empty} 行。\n";
-if ($empty === 0) { echo "无需回填。\n"; exit(0); }
+if ($empty === 0) {
+    /* 无空行也要对齐链尾锚：锚是「尾部截断」的唯一探测手段，不对齐等于没装 */
+    $a = audit_anchor_sync($pdo);
+    echo "无需回填。链尾锚已对齐：last_id={$a['last_id']}\n";
+    exit(0);
+}
 
 /* 从链尾起算：已有哈希的最后一行为起点；全空则从种子起链。 */
 [, $prev] = audit_chain_tail($pdo);
@@ -70,6 +75,8 @@ try {
     exit(1);
 }
 echo "已回填 {$n} 行。\n";
+$a = audit_anchor_sync($pdo);
+echo "链尾锚已对齐：last_id={$a['last_id']}\n";
 
 /* 回填后立刻自检，把结果摆出来，不用另外跑一次 */
 $c = audit_chain_check($pdo);

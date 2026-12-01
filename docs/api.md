@@ -2286,15 +2286,19 @@ php scripts/repair_fee.php --apply    # 写库
 `api.php?act=audit_chain_check`（权限 `sec_view`）返回审计链完整性：
 
 ```
-{"total":99,"broken_cnt":0,"broken_rows":[],"tampered_cnt":0,"tampered_rows":[],
- "empty_hash":0,"empty_rows":[],"head_trimmed":false,"ok":true}
+{"total":100,"broken_cnt":0,"broken_rows":[],"tampered_cnt":0,"tampered_rows":[],
+ "empty_hash":0,"empty_rows":[],"head_trimmed":false,
+ "tail_torn":false,"anchor_last_id":124,"tail_id":124,"anchor_stale":false,"ok":true}
 ```
 
 - `broken_cnt/broken_rows`：断链（`prev_hash` 与上一条行哈希不接，或指向不存在的哈希），明细给 `id/expect_prev/stored_prev`
 - `tampered_cnt/tampered_rows`：内容被改（行哈希重算对不上），明细给 `id/created_at/action`
 - `empty_hash/empty_rows`：未回填哈希的行
 - `head_trimmed`：链头被留存期清理（合法，不影响 `ok`）
-- `ok`：断链、篡改、空哈希三项全 0 才为真
+- `tail_torn`：尾部被截断（锚比实际链尾更靠后）——哈希链本身查不出删最后一行，靠链尾锚发现
+- `anchor_last_id`/`tail_id`：锚记录的链尾与实际链尾，用于核对截断范围
+- `anchor_stale`：锚未对齐（锚为 0 或落后于链尾）=保护降级，不算数据损坏，不影响 `ok`
+- `ok`：断链、篡改、空哈希、尾部截断四项全 0 才为真
 
 ### 写入侧
 
@@ -2303,14 +2307,15 @@ php scripts/repair_fee.php --apply    # 写库
 ### 脚本
 
 - `sql/migrate_audit_chain.sql`：加两列与索引，`information_schema` 判断 + `PREPARE/EXECUTE` 幂等。**先跑迁移再部署带链代码**。
-- `scripts/backfill_audit_chain.php`：存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错，复跑补 0 条。
+- `sql/migrate_audit_anchor.sql`：建链尾锚表 `audit_chain_anchor`（单行），幂等。
+- `scripts/backfill_audit_chain.php`：存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错，复跑补 0 条；无论是否需要回填都会把锚对齐到当前链尾。
 
 ### 实测
 
-回填 98 行后 `ok=true`；真实写入新行 `prev_hash` 接上上一条 `row_hash`；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查 + 线上冒烟「审计链完整性自检」。
+回填 98 行后 `ok=true`；真实写入新行 `prev_hash` 接上上一条 `row_hash`，且锚随写入推进到新 id；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变、删最后一行报 `tail_torn=true` 且 `broken_cnt=0`、整表清空报 `tail_torn=true`、锚落后报 `anchor_stale=true`，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查 + 线上冒烟「审计链完整性自检」「链尾锚已对齐」。
 
 ### 已知边界
 
-- 删掉**最后一行**检测不到（尾部没有后继行指认），需另存链尾哈希才能覆盖，属后续动作。
+- 删掉**最后一行**已由链尾锚覆盖（`tail_torn`）；残留风险只剩「连锚一起改」——锚与审计表在同一台库，有库权限者可同时改两者，要防得靠异地备份比对。
 - 不防有库权限的人把整段历史行哈希重算一遍（链仍自洽），要防得靠异地备份比对。
 - 自检只报不改：断链/篡改是事实陈述，修不修、怎么修由人定。

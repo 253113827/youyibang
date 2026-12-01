@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS `audit_logs` (
   KEY `idx_chain` (`row_hash`)
 ) ENGINE=InnoDB AUTO_INCREMENT=54 DEFAULT CHARSET=utf8mb4;
 
+-- ---------- audit_chain_anchor（审计链尾锚，补哈希链查不出尾部删行的短板）----------
+CREATE TABLE IF NOT EXISTS `audit_chain_anchor` (
+  `id` tinyint(3) unsigned NOT NULL DEFAULT '1',
+  `last_id` bigint(20) unsigned NOT NULL DEFAULT '0',
+  `last_hash` char(64) NOT NULL DEFAULT '',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- ---------- cases ----------
 CREATE TABLE IF NOT EXISTS `cases` (
   `id` int(11) NOT NULL AUTO_INCREMENT,

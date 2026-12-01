@@ -194,6 +194,19 @@ if grep -q '`prev_hash`' db.sql && grep -q '`row_hash`' db.sql; then
 else
     bad "db.sql 缺哈希列（新库跑审计会缺列报错）"
 fi
+# 尾部截断防护：哈希链本身查不出「删掉最后一行」（没有后继行指认它），靠链尾锚发现。
+# 锚必须三处齐：建表、写入侧同步更新、自检侧比对——缺一处等于没装。
+if grep -q '`audit_chain_anchor`' db.sql && [ -f sql/migrate_audit_anchor.sql ]; then
+    ok "链尾锚建表脚本存在（db.sql + 迁移）"
+else
+    bad "缺链尾锚建表脚本"
+fi
+if grep -q "audit_anchor_set(\$pdo" api.php; then ok "写入侧同步更新链尾锚"; else bad "写入侧未更新链尾锚（尾部删行将查不出）"; fi
+if grep -q "tail_torn" lib/audit.php && grep -q "audit_anchor_get" lib/audit.php; then
+    ok "自检侧比对链尾锚（tail_torn）"
+else
+    bad "自检侧未比对链尾锚"
+fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     echo "== 12. 线上冒烟 =="
@@ -269,6 +282,12 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
             ok "审计链完整性自检（无断链/无篡改/无空哈希行）"
         else
             bad "审计链有问题：$ac2"
+        fi
+        # 锚必须已对齐：锚未对齐等于尾部截断探测没装（保护降级，不是数据损坏）
+        if echo "$ac2" | grep -q '"anchor_stale":false'; then
+            ok "审计链尾锚已对齐（尾部删行可探测）"
+        else
+            bad "审计链尾锚未对齐：$ac2"
         fi
     fi
 fi

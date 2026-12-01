@@ -54,14 +54,40 @@ function audit_chain_tail(PDO $pdo): array {
     return [(int)$r['id'], (string)$r['row_hash'] !== '' ? (string)$r['row_hash'] : audit_seed_hash()];
 }
 
+/* 链尾锚：记录「最后一次写入到哪」。哈希链只能让后继行指认前驱行，删掉最后一行没有任何
+ * 后继行指认它，链尾前移后自检照样通过——这是链式结构的固有限制。锚就是补这个洞：
+ * 写入时同步更新锚，自检时拿锚和实际链尾比对，锚比链尾更靠后就说明尾巴被截掉了。
+ * 诚实说明：锚也在库里（同一台机器），它防的是「误删/手滑删行」，防不了「连锚一起改」，
+ * 后者要靠异地备份比对。 */
+function audit_anchor_get(PDO $pdo): array {
+    $r = $pdo->query('SELECT last_id, last_hash FROM audit_chain_anchor WHERE id=1')->fetch();
+    return ['last_id' => (int)($r['last_id'] ?? 0), 'last_hash' => (string)($r['last_hash'] ?? '')];
+}
+
+function audit_anchor_set(PDO $pdo, int $lastId, string $lastHash): void {
+    $pdo->prepare('INSERT INTO audit_chain_anchor (id, last_id, last_hash, updated_at) VALUES (1,?,?,?)
+        ON DUPLICATE KEY UPDATE last_id=VALUES(last_id), last_hash=VALUES(last_hash), updated_at=VALUES(updated_at)')
+        ->execute([$lastId, $lastHash, date('Y-m-d H:i:s')]);
+}
+
+/* 把锚对齐到当前链尾。只在初始化/回填时用，写入路径不许调它（写入路径自己知道新行 id）。 */
+function audit_anchor_sync(PDO $pdo): array {
+    [$id, $hash] = audit_chain_tail($pdo);
+    if ($id === 0) { audit_anchor_set($pdo, 0, ''); return ['last_id' => 0, 'last_hash' => '']; }
+    audit_anchor_set($pdo, $id, $hash);
+    return ['last_id' => $id, 'last_hash' => $hash];
+}
+
 /* 链完整性自检。返回：
  *   broken_cnt   链接断（prev_hash 与上一条不接 / 指向不存在的哈希）
  *   tampered_cnt 内容被改（行哈希重算对不上）
  *   trimmed      链头被清理过（首条 prev_hash 指向已不存在的行）——这是合法操作，不算错
  *   empty_hash   没有哈希的行（未回填的历史行）
- *   ok           三项计数全 0 才为真（trimmed 不影响 ok）
+ *   tail_torn    尾部被截断（锚比实际链尾更靠后）——链本身看不出来，靠链尾锚发现
+ *   anchor_stale 锚未对齐（锚为 0 或落后于链尾）——保护降级，不算错但要报
+ *   ok           断链/篡改/空哈希/尾部截断四项全 0 才为真（trimmed 不影响 ok）
  * 说明：允许链头被清理（sec_purge 按留存期删旧日志是正常操作），但只允许"最前面一段"被删；
- * 中间删行会让后继指向不存在的哈希，那是断链。
+ * 中间删行会让后继指向不存在的哈希，那是断链；尾部删行没有后继指认，靠锚发现。
  */
 function audit_chain_check(PDO $pdo, int $limit = 20): array {
     $limit = max(1, $limit);
@@ -73,7 +99,7 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
 
     $broken = 0; $tampered = 0; $emptyHash = 0; $trimmed = false;
     $brokenRows = []; $tamperedRows = []; $emptyRows = [];
-    $prev = null; $first = true;
+    $prev = null; $first = true; $lastHashId = 0;
     foreach ($rows as $r) {
         $stored = (string)$r['row_hash'];
         $pv = (string)$r['prev_hash'];
@@ -85,6 +111,7 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
             $first = false;
             continue;
         }
+        $lastHashId = (int)$r['id'];
         if ($first) {
             /* 首条：允许指向种子，或指向已删掉的旧行（链头被清理） */
             if ($pv !== audit_seed_hash() && !isset($hashes[$pv])) $trimmed = true;
@@ -102,12 +129,22 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
         $prev = $stored;
         $first = false;
     }
+    /* 尾部截断：锚比实际链尾更靠后，说明最后一段被删掉了——这一段没有任何后继行能指认它，
+     * 光看链是看不出来的。锚未对齐（锚为 0 或落后于链尾）报 anchor_stale：不一定是被删，
+     * 更可能是写入路径漏更新锚（保护降级），所以不算 ok=false，但要报出来。 */
+    $anchor = audit_anchor_get($pdo);
+    $tailTorn = $anchor['last_id'] > $lastHashId;
+    $anchorStale = !$tailTorn && $anchor['last_id'] !== $lastHashId;
+
     return [
         'total' => count($rows),
         'broken_cnt' => $broken, 'broken_rows' => $brokenRows,
         'tampered_cnt' => $tampered, 'tampered_rows' => $tamperedRows,
         'empty_hash' => $emptyHash, 'empty_rows' => $emptyRows,
         'head_trimmed' => $trimmed,
-        'ok' => $broken === 0 && $tampered === 0 && $emptyHash === 0,
+        'tail_torn' => $tailTorn,
+        'anchor_last_id' => $anchor['last_id'], 'tail_id' => $lastHashId,
+        'anchor_stale' => $anchorStale,
+        'ok' => $broken === 0 && $tampered === 0 && $emptyHash === 0 && !$tailTorn,
     ];
 }
