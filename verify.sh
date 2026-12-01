@@ -208,8 +208,27 @@ else
     bad "自检侧未比对链尾锚"
 fi
 
+echo "== 12. 业务事件回调覆盖 =="
+# 历史缺陷：事件表声明 9 个，实际只有 6 个有触发点——stock.changed/dispense.done/emr.committed
+# 是「声明了却从不触发」的死事件，订阅方选了它永远收不到东西，还以为对方系统坏了。
+EVENTS=$(php -r 'require "lib/webhook.php"; foreach (webhook_events() as $k => $v) echo $k, "\n";' 2>/dev/null | tr -d ' ')
+if [ -z "$EVENTS" ]; then
+    bad "取不到事件表（lib/webhook.php 无法单独加载）"
+else
+    MISS=""
+    CNT=0
+    for e in $EVENTS; do
+        CNT=$((CNT+1))
+        if ! grep -q "webhook_emit_safe(\$pdo, '$e'" api.php lib/*.php 2>/dev/null; then MISS="$MISS $e"; fi
+    done
+    if [ -z "$MISS" ]; then ok "声明的 $CNT 个事件全部有触发点（无死事件）"; else bad "死事件（声明了但从不触发）：$MISS"; fi
+fi
+# 业务路径只许走 webhook_emit_safe：回调是旁路，直调原函数就得每处自己兜异常，漏一处就抛进业务
+RAW=$(grep -rn "webhook_emit(" --include=*.php . | grep -v "^./lib/webhook.php" | grep -v "/_bak" | wc -l | tr -d ' ')
+if [ "$RAW" = "0" ]; then ok "业务路径统一走 webhook_emit_safe（无裸调用）"; else bad "$RAW 处仍直调 webhook_emit（异常会抛进业务）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 12. 线上冒烟 =="
+    echo "== 13. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true

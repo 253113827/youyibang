@@ -311,7 +311,7 @@ function mkt_push_batch(PDO $pdo, int $id, int $uid, string $uname): array {
     $rows = $st->fetchAll();
     if (!$rows) throw new InvalidArgumentException('没有待发消息（可能已导出或已发）');
     require_once __DIR__ . '/webhook.php';
-    $n = webhook_emit($pdo, 'mkt.batch', [
+    $n = webhook_emit_safe($pdo, 'mkt.batch', [
         'campaign_id' => $id, 'campaign' => $c['name'], 'channel' => $c['channel'],
         'count' => count($rows), 'operator' => $uname,
         'messages' => array_map(fn($r) => ['patient_id' => (int)$r['patient_id'], 'name' => $r['name'],

@@ -183,13 +183,9 @@ function dr_push(PDO $pdo, string $date, int $uid = 0, string $uname = ''): arra
     $sent = 0;
     /* 记本轮起点 id：投递结果按"本轮新增的留痕"统计，不去猜 payload 字符串匹配（同一天重推时更准） */
     $baseId = (int)$pdo->query("SELECT IFNULL(MAX(id),0) FROM webhook_deliveries")->fetchColumn();
-    try {
-        $sent = webhook_emit($pdo, 'report.daily', [
-            'date' => $date, 'text' => (string)$row['text'], 'metrics' => $row['data']['metrics'] ?? [],
-            'todo' => $row['data']['todo'] ?? [], 'generated_by' => $uname !== '' ? $uname : 'system']);
-    } catch (Throwable $e) {
-        $sent = 0;
-    }
+    $sent = webhook_emit_safe($pdo, 'report.daily', [
+        'date' => $date, 'text' => (string)$row['text'], 'metrics' => $row['data']['metrics'] ?? [],
+        'todo' => $row['data']['todo'] ?? [], 'generated_by' => $uname !== '' ? $uname : 'system']);
     $st = $pdo->prepare("SELECT SUM(status='ok') ok_cnt, SUM(status<>'ok') bad_cnt FROM webhook_deliveries WHERE id>? AND event='report.daily'");
     $st->execute([$baseId]);
     $r = $st->fetch() ?: [];

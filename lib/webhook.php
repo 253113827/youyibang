@@ -83,6 +83,13 @@ function webhook_emit(PDO $pdo, string $event, array $data): int {
     return count($made);
 }
 
+/* 业务路径统一走这个入口：回调是旁路，任何投递异常都不能影响业务主流程。
+ * 此前四个调用点各自抄一句 try{...}catch(Throwable){}——同一句保证抄了四遍，
+ * 新增调用点漏写一次，投递异常就会抛进业务。把「不许抛」收进单点，调用方一行即可。 */
+function webhook_emit_safe(PDO $pdo, string $event, array $data): int {
+    try { return webhook_emit($pdo, $event, $data); } catch (Throwable $e) { return 0; }
+}
+
 /* 单条投递：HMAC-SHA256 签名（订阅方用同一 secret 验签，防止伪造回调），超时 5 秒。
  * 失败按 attempts 指数退避（1,2,4,8,16 分钟），5 次后置 failed 不再重试——无脑重试会把对方打挂。 */
 function wh_deliver(PDO $pdo, int $id): array {

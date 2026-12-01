@@ -1057,6 +1057,9 @@ case 'commit_emr': {
     $u = current_user();
     try { $res = emr_commit($pdo, $cid, $u['uid'], $u['username'], (string)($_POST['note'] ?? '')); }
     catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    /* 归档事件：第三方（HIS/病案室/保险）靠这条做归档同步，带上链哈希便于对方核对 */
+    webhook_emit_safe($pdo, 'emr.committed', ['case_id' => $cid, 'emr_id' => (int)($res['emr_id'] ?? 0),
+        'content_hash' => (string)($res['content_hash'] ?? ''), 'uid' => (int)$u['uid']]);
     ok($res);
 }
 
@@ -1832,7 +1835,7 @@ case 'create_patient': {
     $vid = (int)$pdo->lastInsertId();
     $pdo->commit();
     /* 旁路事件：第三方（短信/CRM）靠这条建档通知做欢迎与随访 */
-    try { webhook_emit($pdo, 'patient.created', ['patient_id' => $pid, 'visit_id' => $vid, 'name' => $name, 'clinic_id' => $cid]); } catch (Throwable $e) {}
+    webhook_emit_safe($pdo, 'patient.created', ['patient_id' => $pid, 'visit_id' => $vid, 'name' => $name, 'clinic_id' => $cid]);
     ok(['patient_id' => $pid, 'visit_id' => $vid, 'archive_no' => $arc]);
 }
 
@@ -4780,11 +4783,9 @@ case 'finish_visit': {
         SET a.status='done', a.finished_at=NOW()
         WHERE a.phone = p.phone AND a.visit_date = CURDATE() AND a.status IN ('pending','called','in_visit')")
         ->execute([$vid]);
-    try {
-        $vi = $pdo->prepare('SELECT patient_id, clinic_id, total_fee FROM visits WHERE id=?'); $vi->execute([$vid]); $v = $vi->fetch() ?: [];
-        webhook_emit($pdo, 'visit.finished', ['visit_id' => $vid, 'patient_id' => (int)($v['patient_id'] ?? 0),
-            'clinic_id' => (int)($v['clinic_id'] ?? 0), 'total_fee' => (float)($v['total_fee'] ?? 0)]);
-    } catch (Throwable $e) {}
+    $vi = $pdo->prepare('SELECT patient_id, clinic_id, total_fee FROM visits WHERE id=?'); $vi->execute([$vid]); $v = $vi->fetch() ?: [];
+    webhook_emit_safe($pdo, 'visit.finished', ['visit_id' => $vid, 'patient_id' => (int)($v['patient_id'] ?? 0),
+        'clinic_id' => (int)($v['clinic_id'] ?? 0), 'total_fee' => (float)($v['total_fee'] ?? 0)]);
     ok(['visit_id' => $vid, 'status' => 'done']);
 }
 
@@ -4865,8 +4866,8 @@ case 'charge_pay': {
     $pdo->commit();
     audit_write('charge_pay', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
         'summary' => '收款 ' . $o['order_no'] . ' 应收 ¥' . $total . ' 实收 ¥' . $paidIn . '（' . ($allowed[$method] ?? $method) . '）']);
-    try { webhook_emit($pdo, 'charge.paid', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
-        'patient_id' => (int)$o['patient_id'], 'total' => $total, 'paid' => $paidIn, 'pay_method' => $method]); } catch (Throwable $e) {}
+    webhook_emit_safe($pdo, 'charge.paid', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
+        'patient_id' => (int)$o['patient_id'], 'total' => $total, 'paid' => $paidIn, 'pay_method' => $method]);
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'total' => $total, 'paid' => $paidIn,
         'change' => $change, 'pay_method' => $method, 'pay_method_cn' => $allowed[$method], 'paid_at' => date('Y-m-d H:i:s')]);
 }
@@ -4892,8 +4893,8 @@ case 'charge_refund': {
     $pdo->commit();
     audit_write('charge_refund', 'charge_order', (string)$oid, ['visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],
         'summary' => '整单退费 ' . $o['order_no'] . ' ¥' . round((float)$o['total'], 2) . ($reason !== '' ? '，原因：' . $reason : '')]);
-    try { webhook_emit($pdo, 'charge.refunded', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
-        'amount' => round((float)$o['total'], 2), 'reason' => $reason]); } catch (Throwable $e) {}
+    webhook_emit_safe($pdo, 'charge.refunded', ['order_id' => $oid, 'order_no' => $o['order_no'], 'visit_id' => (int)$o['visit_id'],
+        'amount' => round((float)$o['total'], 2), 'reason' => $reason]);
     ok(['order_id' => $oid, 'order_no' => $o['order_no'], 'refund_amount' => round((float)$o['total'], 2), 'reason' => $reason]);
 }
 
@@ -5083,6 +5084,7 @@ case 'stock_in': {
         fail($e->getMessage());
     }
     audit_write('stock_in', 'drug', (string)$drugId, ['summary' => '入库 ' . $qty . '（批次 ' . ($batch !== '' ? $batch : '—') . '），结存 ' . $r['after']]);
+    webhook_emit_safe($pdo, 'stock.changed', ['drug_id' => $drugId, 'op' => 'in', 'qty' => $qty, 'stock' => $r['after'], 'batch_id' => $bid]);
     ok(['batch_id' => $bid, 'drug_id' => $drugId, 'qty' => $qty, 'stock' => $r['after']]);
 }
 
@@ -5111,6 +5113,7 @@ case 'stock_out': {
         fail($e->getMessage());
     }
     audit_write('stock_out', 'drug', (string)$drugId, ['summary' => '出库 ' . $qty . '（' . $type . '），结存 ' . $r['after']]);
+    webhook_emit_safe($pdo, 'stock.changed', ['drug_id' => $drugId, 'op' => 'out', 'type' => $type, 'qty' => -$qty, 'stock' => $r['after']]);
     ok(['drug_id' => $drugId, 'qty' => -$qty, 'stock' => $r['after'], 'batches' => $taken]);
 }
 
@@ -5145,6 +5148,7 @@ case 'stock_adjust': {
         fail($e->getMessage());
     }
     audit_write('stock_adjust', 'drug', (string)$drugId, ['summary' => '盘点调整 差额 ' . $delta . '，' . $r['before'] . '→' . $r['after']]);
+    webhook_emit_safe($pdo, 'stock.changed', ['drug_id' => $drugId, 'op' => 'adjust', 'delta' => $delta, 'stock' => $r['after']]);
     ok(['drug_id' => $drugId, 'delta' => $delta, 'before' => $r['before'], 'after' => $r['after']]);
 }
 
@@ -5256,6 +5260,8 @@ case 'dispense_issue': {
     }
     audit_write('dispense_issue', 'dispense_order', (string)$oid, ['visit_id' => $vid,
         'summary' => '发药 ' . count($items) . ' 项']);
+    webhook_emit_safe($pdo, 'dispense.done', ['order_id' => $oid, 'visit_id' => $vid, 'patient_id' => $pid,
+        'items' => count($items)]);
     ok(['order_id' => $oid, 'visit_id' => $vid, 'items' => count($items), 'status' => 'issued']);
 }
 
