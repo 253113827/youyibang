@@ -2149,7 +2149,7 @@ ABC 的移动端是按角色给「手机上最常干的那几件事」。本项�
 
 | act | 方法 | 权限 | 说明 |
 |---|---|---|---|
-| `sec_stats` | GET | `sec_view` | 概览：今日成功/失败、近 7 天趋势、锁定中账号、口令过期人数、审计存量与留存期、自评汇总、备份状态、异地副本状态（含 `encrypted`/`cipher`/`enc_sha256`） |
+| `sec_stats` | GET | `sec_view` | 概览：今日成功/失败、近 7 天趋势、锁定中账号、当前来源限速状态（`ip_lock`：blocked/fails/left_sec/ip）、口令过期人数、审计存量与留存期、自评汇总、备份状态、异地副本状态（含 `encrypted`/`cipher`/`enc_sha256`） |
 | `sec_exposure` | GET | `sec_view` | 端口暴露面盘点：全部监听端口 + 绑定地址 + 占用进程 + 分级判定（public/local/panel/unknown）+ 采集时间；同时返回补丁状态（待更新包数/采集时间/示例包名） |
 | `sec_selfcheck` | GET | `sec_view` | 16 项自评清单（分组/条款/结论/证据/差距）+ 汇总评分 |
 | `sec_policy` | GET | `sec_view` | 当前安全基线 |

@@ -30,9 +30,15 @@ if ($cred !== null) {
     /* 0) 失败锁定（等保：登录失败处理）。窗口内失败次数达阈值即拒绝，且锁定期间的尝试
      * 不再计数——否则被锁的人每试一次都把窗口往后推，永远解不开。 */
     $blk = sec_login_blocked($pdo, $u);
+    $ipBlk = sec_login_ip_blocked($pdo);
     if ($blk['blocked']) {
         $mins = (int)ceil($blk['left_sec'] / 60);
         $err = "登录失败次数过多，请 {$mins} 分钟后再试";
+    } elseif ($ipBlk['blocked']) {
+        /* 来源维度：同一出口 IP 换个账号继续猜也不放行。文案要说明"不是你一个人的问题"，
+         * 否则 NAT 后面被连坐的人会以为自己的账号出了问题。 */
+        $mins = (int)ceil($ipBlk['left_sec'] / 60);
+        $err = "同一来源尝试次数过多（{$ipBlk['fails']} 次失败），请 {$mins} 分钟后再试";
     } elseif ($u === ADMIN_USER && $p === ADMIN_PASS) {
         /* 1) 内置管理员：保留常量账号，避免改库后把自己锁在外面 */
         $_SESSION['login'] = true;

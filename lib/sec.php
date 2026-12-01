@@ -24,6 +24,7 @@ function sec_defaults(): array {
         'pw_history_n' => 5,     // 不得重复使用的历史口令条数（0=不校验）
         'login_fail_max' => 5,   // 窗口内失败几次锁定
         'login_lock_min' => 15,  // 锁定时长（分钟）
+        'login_ip_fail_max' => 30, // 同一来源 IP 跨账号累计失败几次限速（0=关闭）
         'idle_timeout_min' => 30,// 会话闲置超时（分钟，0=不超时）
         'audit_keep_days' => 180,// 登录审计留存天数
     ];
@@ -49,6 +50,7 @@ function sec_cfg_save(PDO $pdo, array $in): array {
     $lim = [
         'pw_min_len' => [6, 32], 'pw_classes' => [1, 4], 'pw_expire_days' => [0, 365],
         'pw_history_n' => [0, 20], 'login_fail_max' => [1, 20], 'login_lock_min' => [1, 1440],
+        'login_ip_fail_max' => [0, 500],
         'idle_timeout_min' => [0, 720], 'audit_keep_days' => [30, 3650],
     ];
     $done = [];
@@ -128,14 +130,22 @@ function sec_pw_expired(PDO $pdo, int $uid): array {
     return ['expired' => $days >= $cfg['pw_expire_days'], 'days' => $days];
 }
 
+/* 来源 IP 单点：登录审计、安全事件、IP 维度限速三处都要用同一口径。
+ * 原先这三处各自拼一遍（REMOTE_ADDR / X-Forwarded-For），写法一漂移，
+ * 限速和审计就对不上——审计里记的 IP 与限速判的 IP 不是同一个，等于没限。 */
+function sec_client_ip(): string {
+    $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    if (isset($_SERVER['HTTP_X_FORWARDED_FOR']) && $_SERVER['HTTP_X_FORWARDED_FOR'] !== '') {
+        $ip = trim(explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
+    }
+    return $ip;
+}
+
 /* 登录审计：记成功/失败。失败原因分因（密码错/账号不存在/已停用/被锁定），
  * 账号不存在也照记用户名——否则猜账号的扫描器在日志里什么都留不下。 */
 function sec_login_record(PDO $pdo, string $username, bool $ok, string $reason, int $uid = 0, string $role = ''): void {
     try {
-        $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-        if (isset($_SERVER['HTTP_X_FORWARDED_FOR']) && $_SERVER['HTTP_X_FORWARDED_FOR'] !== '') {
-            $ip = trim(explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
-        }
+        $ip = sec_client_ip();
         $ua = mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 200);
         $pdo->prepare('INSERT INTO login_logs (username, uid, role, ok, reason, ip, ua) VALUES (?,?,?,?,?,?,?)')
             ->execute([mb_substr($username, 0, 50), $uid, mb_substr($role, 0, 20), $ok ? 1 : 0, mb_substr($reason, 0, 60), $ip, $ua]);
@@ -149,10 +159,7 @@ function sec_login_record(PDO $pdo, string $username, bool $ok, string $reason, 
  * 该有痕迹。动作名前缀 sec_ 便于在审计页筛出来。写失败不打断业务。 */
 function sec_event(PDO $pdo, string $action, string $summary): void {
     try {
-        $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-        if (isset($_SERVER['HTTP_X_FORWARDED_FOR']) && $_SERVER['HTTP_X_FORWARDED_FOR'] !== '') {
-            $ip = trim(explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
-        }
+        $ip = sec_client_ip();
         $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, summary, ip)
             VALUES (?,?,?,?,?,?,?,?)')->execute([
             (int)($_SESSION['uid'] ?? 0), mb_substr((string)($_SESSION['uname'] ?? ''), 0, 50),
@@ -183,6 +190,33 @@ function sec_login_blocked(PDO $pdo, string $username): array {
     $left = $cfg['login_lock_min'] * 60 - (time() - $first);
     if ($left <= 0) return ['blocked' => false, 'fails' => $fails, 'left_sec' => 0];
     return ['blocked' => true, 'fails' => $fails, 'left_sec' => $left];
+}
+
+/* 来源 IP 维度限速（等保「登录失败处理」的补口）。
+ * 用户名维度锁定只管一个账号；同一来源换个账号名继续猜就不受任何约束——扫描器正是这么干的。
+ * 口径：窗口内同一来源的失败次数（跨账号累计）达阈值即拒绝该来源的一切登录尝试，
+ * 锁定起点取窗口内第 N 条失败的时间，锁满 login_lock_min 分钟；锁定期间的尝试不再计数
+ * （否则每试一次就把窗口往后推，永远解不开）。0 = 关闭本维度。
+ * 阈值刻意给得比用户名维度高（默认 30）：机构在 NAT 后面，全院共用同一个出口 IP，
+ * 一个人手滑几次不该把所有人挡在外面。 */
+function sec_login_ip_blocked(PDO $pdo): array {
+    $cfg = sec_cfg($pdo);
+    $max = (int)$cfg['login_ip_fail_max'];
+    $ip = sec_client_ip();
+    if ($max <= 0 || $ip === '') return ['blocked' => false, 'fails' => 0, 'left_sec' => 0, 'ip' => $ip];
+    try {
+        $st = $pdo->prepare('SELECT created_at FROM login_logs WHERE ip=? AND ok=0 AND created_at >= (NOW() - INTERVAL ? MINUTE) ORDER BY id DESC LIMIT ' . $max);
+        $st->execute([$ip, (int)$cfg['login_lock_min']]);
+        $rows = $st->fetchAll();
+    } catch (Throwable $e) {
+        return ['blocked' => false, 'fails' => 0, 'left_sec' => 0, 'ip' => $ip];
+    }
+    $fails = count($rows);
+    if ($fails < $max) return ['blocked' => false, 'fails' => $fails, 'left_sec' => 0, 'ip' => $ip];
+    $first = strtotime((string)end($rows)['created_at']);
+    $left = (int)$cfg['login_lock_min'] * 60 - (time() - $first);
+    if ($left <= 0) return ['blocked' => false, 'fails' => $fails, 'left_sec' => 0, 'ip' => $ip];
+    return ['blocked' => true, 'fails' => $fails, 'left_sec' => $left, 'ip' => $ip];
 }
 
 /* 会话闲置超时：每次请求刷新 last_touch；超过配置分钟数即判闲置。
@@ -258,6 +292,9 @@ function sec_stats(PDO $pdo): array {
         'trend' => $trend, 'locked' => $locked,
         'audit_cnt' => $audit_cnt, 'login_cnt' => $login_cnt, 'oldest_login' => $oldest,
         'pw_expired' => $expired, 'cfg' => $cfg,
+        /* 当前来源的限速状态：被限速时页面上要看得见（否则被连坐的人只看到"密码错"，
+         * 以为自己的账号出了问题，一直重试——越试越解不开）。 */
+        'ip_lock' => sec_login_ip_blocked($pdo),
     ];
 }
 
@@ -285,8 +322,8 @@ function sec_selfcheck(): array {
          'ev' => 'lib/sec.php sec_pw_check()：长度/字符类/弱口令/含账号名/历史重复五道校验；sec_config 可配长度、类数、有效期',
          'gap' => ''],
         ['g' => '身份鉴别', 'k' => '登录失败处理', 'st' => '满足',
-         'ev' => 'login_logs 记录每次失败；sec_login_blocked() 窗口内失败达阈值即锁定；阈值/时长可配',
-         'gap' => '锁定按用户名，不按 IP（同一 IP 换账号猜不受限）'],
+         'ev' => 'login_logs 记录每次失败（含来源 IP）；用户名维度：sec_login_blocked() 窗口内失败达阈值即锁定该账号；来源维度：sec_login_ip_blocked() 同一 IP 跨账号累计失败达阈值即拒绝该来源的一切尝试（防"换账号猜"），阈值/时长可配，锁定期间的尝试不再计数（否则越试越解不开）',
+         'gap' => '同源阈值需按机构出口 IP 情况调（NAT 后全院共用一个 IP，阈值给低了会连坐；默认 30 次/窗口）'],
         ['g' => '身份鉴别', 'k' => '鉴别信息传输保密', 'st' => '满足',
          'ev' => '强制 HTTP→HTTPS（实测 http:// 请求得 301 跳 https://，ACME 校验路径放行）+ 全站下发 HSTS（实测响应头 strict-transport-security: max-age=31536000; includeSubDomains，五个域名均已覆盖），证书 Let\'s Encrypt 单张覆盖 youyibang.com/www/a/m/api 五个域名（实测五个 SNI 均 Verify return code: 0），acme.sh 到期前自动续期并重载 nginx',
          'gap' => ''],

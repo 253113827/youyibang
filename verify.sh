@@ -389,10 +389,13 @@ if [ -f "$SP" ]; then
         if grep -qF '机构盖章' policy_print.php && grep -qF '审定' policy_print.php && grep -qF '签发' policy_print.php; then
             ok "排版页有签发盖章栏（编制/审定/签发/机构盖章）"
         else bad "排版页缺签发盖章栏（测评要盖章件）"; fi
-        # 目录页码不许写死：改了 md 页码就会变，写死的必然对不上
-        if grep -qF 'foreach ($toc as $t)' policy_print.php && grep -qF 'data-for' policy_print.php && grep -qF 'PAGE_H' policy_print.php; then
-            ok "目录由章标题自动生成、页码按打印页高量算（非写死）"
-        else bad "目录/页码写死（md 一改就对不上）"; fi
+        # 目录页码不许写死、也不许"量算凑数"：Chrome 不支持 target-counter()，唯一可靠来源
+        # 是回读打印件（scripts/policy_pages.py 两遍打印）。映射必须带 md 哈希闸门——
+        # md 一改就作废，宁可不出页码也不出过期页码。
+        if grep -qF 'foreach ($toc as $t)' policy_print.php; then ok "目录由章标题自动生成（不手写一份目录）"; else bad "目录是手写的（md 一改就对不上）"; fi
+        if grep -qF "hash('sha256', \$src)" policy_print.php && grep -qF "md_sha256" policy_print.php; then ok "页码映射带 md 哈希闸门（md 一改即作废）"; else bad "页码映射没校验 md 哈希（会出过期页码）"; fi
+        if grep -qF "isset(\$pmap[\$t['id']])" policy_print.php; then ok "无映射时不出页码（不猜）"; else bad "无映射时仍在出页码（等于猜）"; fi
+        if [ -f scripts/policy_pages.py ] && grep -qF 'pmap2 != pmap' scripts/policy_pages.py; then ok "回读脚本在位且第二遍核对页码（不一致就报错）"; else bad "缺回读脚本或没有第二遍核对"; fi
         if grep -qF '@page' policy_print.php && grep -qF 'counter(pages)' policy_print.php; then ok "有 A4 页边与页脚页码计数器"; else bad "缺 A4 页边/页脚页码"; fi
         if [ -f docs/security-policy.pdf ]; then ok "留了一份打印快照 docs/security-policy.pdf（md 改了须重打）"; else printf 'INFO  缺打印快照 docs/security-policy.pdf（不影响页面使用）\n'; fi
     else bad "缺 policy_print.php（制度只有 md，打印出来没法盖章）"; fi
@@ -637,6 +640,25 @@ if grep -qF '实时盘点监听面' lib/sec.php || grep -qF '监听面来自 cro
 if grep -vE '^[[:space:]]*#' lib/sec.php | grep -qF '对外仅 80/443'; then bad "自评里还留着「对外仅 80/443」的死文案"; else ok "自评无「对外仅 80/443」死文案"; fi
 # 补丁只采集不自动装，理由要写在代码里（否则下一个人会以为漏了自动化）
 if grep -qF '不自动安装' sec.php && grep -qF '滚动发行版' scripts/patch_scan.sh; then ok "补丁口径写明「只采集不自动装」及原因"; else bad "补丁口径没写明"; fi
+
+echo "== 26. 登录失败处理（用户名维度 + 来源 IP 维度）=="
+# 历史缺陷：锁定只按用户名计数，同一来源换个账号名继续猜就不受约束——扫描器正是这么干的。
+# 补来源维度时最容易犯的错是"函数写了但没接"（定义了不调用），以及"限速判的 IP 与审计记的
+# IP 不是同一个口径"（三处各拼一遍 REMOTE_ADDR/XFF，写法一漂移就形同没限）。
+if grep -qF 'function sec_login_ip_blocked' lib/sec.php; then ok "来源 IP 限速实现存在"; else bad "缺来源 IP 限速（换账号猜不受限）"; fi
+if grep -qF 'sec_login_ip_blocked($pdo)' login.php; then ok "登录入口接上了来源限速（定义了要接）"; else bad "来源限速定义了但登录没调用"; fi
+# 来源 IP 必须单点：三处（登录审计/安全事件/限速）用同一个 getter
+if grep -qF 'function sec_client_ip' lib/sec.php; then ok "来源 IP 口径单点（sec_client_ip）"; else bad "来源 IP 各处各拼一份（限速与审计会对不上）"; fi
+if [ "$(grep -cF "SERVER['REMOTE_ADDR']" lib/sec.php)" -le 1 ]; then ok "无重复拼装来源 IP（只在单点里取）"; else bad "来源 IP 仍在多处拼装"; fi
+# 锁定期间不计数：窗口固定（不因被锁的人再试一次就把窗口往后推），否则永远解不开
+if grep -qF 'login_logs WHERE ip=? AND ok=0 AND created_at >= (NOW() - INTERVAL ? MINUTE)' lib/sec.php; then ok "限速窗口固定（锁定期间的尝试不推进窗口）"; else bad "限速窗口会被失败次数推后（越试越解不开）"; fi
+if grep -qF 'if ($max <= 0 || $ip === ' lib/sec.php; then ok "阈值 0 = 关闭本维度（可关可调）"; else bad "来源限速没有关闭开关"; fi
+if grep -qF "'login_ip_fail_max' => 30" lib/sec.php && grep -qF "'login_ip_fail_max' => [0, 500]" lib/sec.php; then ok "阈值有默认值与范围收敛（默认 30，0~500）"; else bad "阈值缺默认值/范围收敛"; fi
+if grep -qF "login_ip_fail_max" sec.php; then ok "安全基线页可调（看得见才调得了）"; else bad "安全基线页没有这一项（只能改代码）"; fi
+if grep -qF "'ip_lock' => sec_login_ip_blocked" lib/sec.php && grep -qF "ip_lock" sec.php; then ok "限速状态在安全中心可见（被连坐的人能看到原因）"; else bad "限速状态不可见（被挡的人只看到密码错）"; fi
+# 自评那条原先写着"锁定按用户名，不按 IP"，补了口就要改——留着就是自我否定
+if grep -vE '^[[:space:]]*#' lib/sec.php | grep -qF '锁定按用户名，不按 IP'; then bad "自评还写着「锁定按用户名，不按 IP」（已补来源维度）"; else ok "自评不再自我否定（来源维度已写进证据）"; fi
+if grep -qF '跨账号累计' lib/sec.php; then ok "口径写明跨账号累计（换个账号名也不放过）"; else bad "口径没写清跨账号累计"; fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

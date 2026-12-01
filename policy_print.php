@@ -149,6 +149,16 @@ $today = date('Y-m-d');
 /* 打印快照：仓库里留一份 PDF，是"某天打印出来的那一版"——机构直接拿去盖章用。
  * 它是快照不是原文：md 改了要重打，两者不一致时以 md 为准（这里不拿 PDF 当依据）。 */
 $snap = __DIR__ . '/docs/security-policy.pdf';
+/* 页码映射：只有"与当前 md 同哈希"时才用。md 改了而没重跑脚本 → 页码空着，
+ * 让人知道该重打，而不是拿旧页码糊弄。 */
+$mapFile = __DIR__ . '/docs/security-policy.pages.json';
+$pmap = [];
+if (is_file($mapFile)) {
+    $m = json_decode((string)file_get_contents($mapFile), true);
+    if (is_array($m) && (string)($m['md_sha256'] ?? '') === hash('sha256', $src) && !empty($m['pages'])) {
+        $pmap = (array)$m['pages'];
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -204,14 +214,14 @@ a { color: #111; text-decoration: none; }
 .cover .meta b { font-weight: normal; display: inline-block; width: 22mm; text-align: right; margin-right: 3mm; color: #666; }
 
 /* 目录。页码不是 CSS 生成的：Chrome 至今不支持 target-counter()（实测写了也不出数），
- * 所以页码由下面那段脚本按打印页高量算出来再填进去——量算口径写在脚本注释里。 */
+ * 所以页码来自"打印件回读"（scripts/policy_pages.py：先打印一遍读实际页，再回填终稿）。
+ * 只认与当前 md 同哈希的映射：md 一改，映射作废，宁可不出页码也不出过期页码。 */
 .toc { page-break-after: always; }
 .toc h2 { border: none; text-align: center; font-size: 16pt; margin-bottom: 6mm; }
 .toc ol { list-style: none; padding-left: 0; font-size: 11pt; line-height: 2.1; }
 .toc li { display: flex; align-items: baseline; border-bottom: 0.4pt dotted #bbb; }
 .toc li .tt { flex: 0 1 auto; }
 .toc li .tp { flex: 0 0 auto; margin-left: auto; padding-left: 4mm; font-variant-numeric: tabular-nums; }
-.toc li .tp:empty::after { content: "—"; color: #999; }
 
 /* 签发盖章栏 */
 .sign { margin-top: 14mm; page-break-inside: avoid; }
@@ -243,6 +253,11 @@ a { color: #111; text-decoration: none; }
     <a href="docs/security-policy.pdf?v=<?= h(date('Ymd', (int)filemtime($snap))) ?>" target="_blank">下载打印快照（<?= h(date('Y-m-d', (int)filemtime($snap))) ?> 打印）</a>
     <?php endif; ?>
     <span>制度原文：docs/security-policy.md（本页只排版，不改内容）　版本日期 <?= h($today) ?></span>
+    <?php if ($pmap): ?>
+    <span>目录页码：已按打印件回读核对</span>
+    <?php else: ?>
+    <span style="color:#b45309">目录页码：未生成（改过 md 后跑一次 scripts/policy_pages.py 再打印）</span>
+    <?php endif; ?>
 </div>
 
 <div class="sheet">
@@ -261,7 +276,7 @@ a { color: #111; text-decoration: none; }
         <h2>目　录</h2>
         <ol>
             <?php foreach ($toc as $t): ?>
-            <li><span class="tt"><?= h($t['t']) ?></span><span class="tp" data-for="<?= h($t['id']) ?>"></span></li>
+            <li><span class="tt"><?= h($t['t']) ?></span><span class="tp"><?= isset($pmap[$t['id']]) ? (int)$pmap[$t['id']] : '' ?></span></li>
             <?php endforeach; ?>
         </ol>
     </div>
@@ -278,67 +293,6 @@ a { color: #111; text-decoration: none; }
         </table>
     </div>
 </div>
-<script>
-/* 目录页码量算
- * 为什么不用 CSS 生成页码：Chrome 不支持 target-counter()，写了也不出数（实测）。
- * 做法：按打印页宽（178mm，与 @page 左右页边一致）逐块量高度，按可用页高
- * （A4 297mm 减去上下页边 18+20mm = 259mm）做装箱，算出每个章标题落在第几页。
- * 口径：封面第 1 页、目录第 2 页，正文自第 3 页起；表格/代码块/引用按
- * page-break-inside:avoid 整块换页，段落与列表允许跨页续排（真打印也是这么排的）。
- * 这是排版辅助，不是第二份制度文本：每次打开本页都重算，改了 md 不会留下过期页码。
- */
-(function () {
-    var MM = 96 / 25.4;
-    var PAGE_H = 259 * MM;   /* 可用页高 */
-    var FIRST = 3;           /* 正文起始页：封面 1、目录 2 */
-    var AVOID = { TABLE: 1, PRE: 1, BLOCKQUOTE: 1 };
 
-    function run() {
-        var sheet = document.querySelector('.sheet');
-        if (!sheet) return;
-        var nodes = sheet.querySelectorAll('h2[id^="c"], h3, p, ul, ol, table, pre, blockquote, hr');
-        var blocks = [];
-        for (var q = 0; q < nodes.length; q++) {
-            var el = nodes[q];
-            if (el.closest('.toc') || el.closest('.cover') || el.closest('.sign')) continue;
-            var cs = getComputedStyle(el);
-            blocks.push({
-                el: el,
-                h: el.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0),
-                avoid: !!AVOID[el.tagName]
-            });
-        }
-        var page = FIRST, y = 0, mark = {};
-        var MIN_AFTER = 2.5 * 10.5 * 1.75 * 96 / 72;  /* 标题后至少还得放得下两行半正文 */
-        for (var i = 0; i < blocks.length; i++) {
-            var b = blocks[i], el = b.el, h = b.h;
-            if (h > PAGE_H) {                        /* 单块高过整页：按整页推进 */
-                if (y > 0) { page++; y = 0; }
-                page += Math.ceil(h / PAGE_H) - 1;
-                y = h % PAGE_H;
-                if (el.tagName === 'H2' && el.id) mark[el.id] = page;
-                continue;
-            }
-            /* 标题不能落在页脚：真打印里 h2/h3 带 page-break-after:avoid，
-             * 标题后面必须跟得住正文，否则整段往后挪一页。不模拟这条，
-             * 目录页码就会比实际少一页（实测"附"那章就差了一页）。 */
-            var isHead = (el.tagName === 'H2' || el.tagName === 'H3');
-            var need = h + (isHead ? MIN_AFTER : 0);
-            var nx = blocks[i + 1];
-            if (isHead && nx && nx.avoid) need += nx.h;   /* 标题后紧跟整块（表/代码）时两者须同页 */
-            if (y + need > PAGE_H) { page++; y = 0; }     /* 放不下 → 换页 */
-            if (el.tagName === 'H2' && el.id) mark[el.id] = page;
-            y += h;
-        }
-        var slots = document.querySelectorAll('.toc .tp');
-        for (var k = 0; k < slots.length; k++) {
-            var id = slots[k].getAttribute('data-for');
-            if (mark[id]) slots[k].textContent = mark[id];
-        }
-    }
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(run); else window.addEventListener('load', run);
-    window.addEventListener('beforeprint', run);
-})();
-</script>
 </body>
 </html>

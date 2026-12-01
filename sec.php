@@ -155,6 +155,8 @@ function renderKpis(j){
     ['今日登录成功', j.today_ok, 'ok', ''],
     ['今日登录失败', j.today_fail, j.today_fail > 0 ? 'warn' : 'good', '含账号不存在'],
     ['锁定中账号', (j.locked||[]).length, (j.locked||[]).length ? 'danger' : 'good', '窗口内失败达阈值'],
+    ['来源限速', (j.ip_lock && j.ip_lock.blocked) ? '限速中' : '正常', (j.ip_lock && j.ip_lock.blocked) ? 'danger' : 'good',
+      (j.ip_lock && j.ip_lock.blocked) ? ('本来源失败 ' + j.ip_lock.fails + ' 次，剩 ' + Math.ceil(j.ip_lock.left_sec/60) + ' 分钟') : ('阈值 ' + (j.cfg?j.cfg.login_ip_fail_max:0) + ' 次（0=不限）')],
     ['口令过期账号', j.pw_expired, j.pw_expired > 0 ? 'warn' : 'good', '按 ' + (j.cfg?j.cfg.pw_expire_days:0) + ' 天策略'],
     ['登录审计存量', money0(j.login_cnt), 'ok', j.oldest_login ? ('最早 ' + j.oldest_login) : '暂无记录'],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
@@ -243,6 +245,7 @@ var PITEMS = [
   ['pw_history_n','禁止重复历史口令','条（0=不校验）','0~20'],
   ['login_fail_max','登录失败锁定阈值','次','1~20'],
   ['login_lock_min','锁定时长','分钟','1~1440'],
+  ['login_ip_fail_max','同源 IP 失败限速阈值','次（跨账号累计，0=不限）','0~500'],
   ['idle_timeout_min','会话闲置超时','分钟（0=不超时）','0~720'],
   ['audit_keep_days','登录审计留存','天（等保要求≥180）','30~3650']
 ];
