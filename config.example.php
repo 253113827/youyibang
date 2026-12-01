@@ -110,6 +110,11 @@ function session_revalidate(): void {
         $idle = ['idle' => false, 'mins' => 0];
     }
     if ($idle['idle']) {
+        /* 超时退出要留痕（等保：审计覆盖重要安全事件）。此时会话还在，
+         * 先记一条 sec_idle_logout 再销毁，否则审计里只剩"人走了"，看不出为什么走。 */
+        try {
+            if (function_exists('sec_event')) sec_event(db(), 'sec_idle_logout', '会话闲置 ' . $idle['mins'] . ' 分钟，已退出');
+        } catch (Throwable $e) {}
         kick_reason(3);
         $_SESSION = [];
         session_destroy();

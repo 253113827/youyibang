@@ -8,6 +8,8 @@
 # 用法：
 #   backup_db.sh            每日备份（cron 调用）
 #   backup_db.sh --verify   只校验最近一份备份能否解压、是否含关键表（恢复演练的轻量版）
+#   backup_db.sh --restore-drill  真导一遍：dump 改名 drill_ 前缀导回同库，比对表数与关键表
+#                          行数后清场（站点账号无建库权限，见下方说明）
 #   backup_db.sh --list     列出最近备份
 #
 # 目录 /www/backup/yyb 权限 755：备份在 web 根之外（不能被直接下载），但 PHP 进程可读，
@@ -71,6 +73,51 @@ case "${1:-}" in
 --list)
     ls -1t "$DST"/youyibang_*.sql.gz 2>/dev/null | head -10
     exit 0
+    ;;
+--restore-drill)
+    # 恢复演练：真把备份导回去，看能不能起库。
+    # 难点是站点账号只有 `youyibang`.* 的权限，没有 CREATE DATABASE（root 密码在面板里、
+    # 脚本里拿不到），所以没法恢复到"独立库"。于是把 dump 里的表名统一改成 drill_ 前缀，
+    # 导回同一个库——既不覆盖生产表，又能完整走一遍"建表 + 灌数据"的过程，跑完删掉。
+    # 这验的是"备份能恢复成可查询的数据"，不是"能起一个独立实例"（后者要 root 建库）。
+    f=$(ls -1t "$DST"/youyibang_*.sql.gz 2>/dev/null | head -1)
+    [ -n "$f" ] || { echo "没有找到备份文件"; exit 1; }
+    verify_one "$f" || exit 1
+    RAW=$(mktemp /tmp/yyb_drill_raw.XXXXXX.sql) || exit 1
+    SQL=$(mktemp /tmp/yyb_drill.XXXXXX.sql) || exit 1
+    trap 'rm -f "$RAW" "$SQL"' EXIT
+    gunzip -c "$f" > "$RAW" || { echo "解压失败"; exit 1; }
+    # 只改"整行开头就是表名"的那几种语句，列名/索引名在反引号里但不在行首，不会被动到
+    perl -pe 's/^(CREATE TABLE|INSERT INTO|LOCK TABLES|DROP TABLE IF EXISTS) `([A-Za-z0-9_]+)`/$1 `drill_$2`/;
+              s/^(\/\*!40000 ALTER TABLE) `([A-Za-z0-9_]+)`/$1 `drill_$2`/' "$RAW" > "$SQL"
+    M() { mysql -u"$DB_USER" -p"$DB_PASS" -N -B "$DB_NAME" -e "$1" 2>>"$LOG"; }
+    # 先清掉上一轮可能残留的 drill_ 表，避免"导入成功但其实是旧表"
+    M "SELECT CONCAT('DROP TABLE IF EXISTS \`', table_name, '\`;') FROM information_schema.tables
+       WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'" | mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" 2>>"$LOG"
+    if ! mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" < "$SQL" 2>>"$LOG"; then
+        echo "FAIL 导入失败（详见 $LOG）"
+        log "FAIL 恢复演练导入失败 $(basename "$f")"
+        exit 1
+    fi
+    bad=0
+    prod=$(M "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)<>'drill_'")
+    drill=$(M "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'")
+    if [ "$prod" = "$drill" ]; then echo "PASS 表数一致（生产 $prod / 演练 $drill）"; else echo "FAIL 表数不一致（生产 $prod / 演练 $drill）"; bad=$((bad+1)); fi
+    for t in patients visits opd_records charge_orders users emr_records prescriptions drug_dict; do
+        a=$(M "SELECT COUNT(*) FROM \`$t\`"); b=$(M "SELECT COUNT(*) FROM \`drill_$t\`")
+        if [ "$a" = "$b" ]; then echo "PASS $t 行数一致（$a）"; else echo "FAIL $t 行数不一致（生产 $a / 演练 $b）"; bad=$((bad+1)); fi
+    done
+    # 无论成败都要清场，否则生产库里挂一堆 drill_ 表
+    M "SELECT CONCAT('DROP TABLE IF EXISTS \`', table_name, '\`;') FROM information_schema.tables
+       WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'" | mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" 2>>"$LOG"
+    if [ "$bad" = "0" ]; then
+        echo "OK $(basename "$f") 恢复演练通过（导入后表数与关键表行数与生产一致，已清场）"
+        log "OK 恢复演练通过 $(basename "$f") 表 $drill 张"
+        exit 0
+    fi
+    echo "恢复演练未通过（$bad 项）"
+    log "FAIL 恢复演练未通过 $(basename "$f") $bad 项"
+    exit 1
     ;;
 esac
 

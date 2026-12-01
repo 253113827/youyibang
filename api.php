@@ -3144,6 +3144,14 @@ case 'sec_backup_now': {
     ok($r);
 }
 
+case 'sec_restore_drill': {
+    require_perm('sec_edit');
+    $r = sec_restore_drill();
+    audit_write('sec_restore_drill', 'sec', 'backup', ['summary' => $r['ok'] ? '恢复演练通过' : '恢复演练未通过']);
+    if (!$r['ok']) { echo json_encode(['error' => $r['error'], 'lines' => $r['lines']] + ['ok' => false], JSON_UNESCAPED_UNICODE); exit; }
+    ok(['lines' => $r['lines']]);
+}
+
 case 'save_opd': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);

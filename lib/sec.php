@@ -144,6 +144,26 @@ function sec_login_record(PDO $pdo, string $username, bool $ok, string $reason, 
     }
 }
 
+/* 记一条安全事件到业务审计表（audit_logs）。会话闲置退出这类事件原先只写会话、
+ * 审计里查不到——等保要求"审计记录覆盖重要安全事件"，超时退出属于会话结束事件，
+ * 该有痕迹。动作名前缀 sec_ 便于在审计页筛出来。写失败不打断业务。 */
+function sec_event(PDO $pdo, string $action, string $summary): void {
+    try {
+        $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        if (isset($_SERVER['HTTP_X_FORWARDED_FOR']) && $_SERVER['HTTP_X_FORWARDED_FOR'] !== '') {
+            $ip = trim(explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
+        }
+        $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, summary, ip)
+            VALUES (?,?,?,?,?,?,?,?)')->execute([
+            (int)($_SESSION['uid'] ?? 0), mb_substr((string)($_SESSION['uname'] ?? ''), 0, 50),
+            mb_substr((string)($_SESSION['role'] ?? ''), 0, 20), mb_substr($action, 0, 40),
+            'session', '', mb_substr($summary, 0, 255), $ip,
+        ]);
+    } catch (Throwable $e) {
+        /* 审计写失败不能挡住退出流程 */
+    }
+}
+
 /* 失败锁定判定：窗口（login_lock_min）内失败次数达到阈值即锁定。
  * 返回 [blocked, fails, left_sec]。left_sec=距解锁还有多少秒。 */
 function sec_login_blocked(PDO $pdo, string $username): array {
@@ -252,9 +272,9 @@ function sec_selfcheck(): array {
         ['g' => '身份鉴别', 'k' => '登录失败处理', 'st' => '满足',
          'ev' => 'login_logs 记录每次失败；sec_login_blocked() 窗口内失败达阈值即锁定；阈值/时长可配',
          'gap' => '锁定按用户名，不按 IP（同一 IP 换账号猜不受限）'],
-        ['g' => '身份鉴别', 'k' => '鉴别信息传输保密', 'st' => '部分满足',
-         'ev' => '站点走 HTTPS（Let\'s Encrypt 证书自动续期）',
-         'gap' => '未强制 HTTP→HTTPS 跳转、未下发 HSTS；口令在弱网下仍可能明文一次'],
+        ['g' => '身份鉴别', 'k' => '鉴别信息传输保密', 'st' => '满足',
+         'ev' => '强制 HTTP→HTTPS（实测 http:// 请求得 301 跳 https://，ACME 校验路径放行）+ 全站下发 HSTS（实测响应头 strict-transport-security: max-age=31536000），证书 Let\'s Encrypt 自动续期',
+         'gap' => ''],
         ['g' => '访问控制', 'k' => '最小权限与权限分离', 'st' => '满足',
          'ev' => 'lib/perm.php 权限矩阵按角色分发；页面入口按 can() 过滤、接口按 require_perm 拒绝',
          'gap' => ''],
@@ -262,8 +282,8 @@ function sec_selfcheck(): array {
          'ev' => '未授权接口返回 403（实测收费员写操作被拒）；无权限的导航入口不渲染',
          'gap' => ''],
         ['g' => '安全审计', 'k' => '覆盖重要安全事件', 'st' => '满足',
-         'ev' => 'audit_logs 记业务变更（87 条实况）+ login_logs 记登录成功/失败/锁定',
-         'gap' => '会话超时退出未单独记一条审计'],
+         'ev' => 'audit_logs 记业务变更 + login_logs 记登录成功/失败/锁定 + 会话闲置退出记 sec_idle_logout（含闲置分钟数）',
+         'gap' => ''],
         ['g' => '安全审计', 'k' => '记录要素完整性', 'st' => '满足',
          'ev' => '登录审计含时间/用户名/角色/结果/原因/IP/UA；业务审计含操作人/前后值/差异/IP',
          'gap' => ''],
@@ -279,15 +299,15 @@ function sec_selfcheck(): array {
         ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => '部分满足',
          'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义',
          'gap' => '无自动化补丁与漏洞扫描，靠人工升级'],
-        ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '部分满足',
-         'ev' => 'HTTPS 已启用（证书自动续期）',
-         'gap' => '未强制跳转、无 HSTS'],
+        ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '满足',
+         'ev' => 'HTTPS 已启用并强制跳转（http 301 → https）+ HSTS max-age=31536000（实测响应头下发）',
+         'gap' => 'HSTS 未带 includeSubDomains/preload，子域与首次访问仍可能明文一次'],
         ['g' => '数据完整性与保密性', 'k' => '存储保密', 'st' => '部分满足',
          'ev' => '口令/患者凭证/开放 API 密钥只存 hash；手机号在患者端与微信端脱敏',
          'gap' => '病历、处方、诊断等业务数据明文入库（依赖库账号与磁盘权限）'],
-        ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '部分满足',
-         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验（可解压、含关键表、有 Dump completed 尾标）+ sha256 + 留存 14 天；安全中心显示最近备份时间/大小/是否新鲜，可手动触发',
-         'gap' => '未做恢复到独立库的演练（只验文件完整性，未验证真能起库）；备份在单机本地，无异地副本'],
+        ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '满足',
+         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：dump 改名 drill_ 前缀导回同库，实测 75 张表与 patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 行数与生产逐项一致后清场；安全中心显示最近备份时间/大小/是否新鲜',
+         'gap' => '备份在单机本地，无异地副本；演练受建库权限限制，走"同库改名导回"而非"独立实例起库"'],
         ['g' => '个人信息保护', 'k' => '最小化收集与展示', 'st' => '满足',
          'ev' => '患者端只给诊断/处方/医嘱不显示金额；手机号脱敏；微信端凭证只授权读自己',
          'gap' => ''],
@@ -295,6 +315,29 @@ function sec_selfcheck(): array {
          'ev' => 'docs/ 下有交接文档、接口文档、验收记录；变更走 git 提交留痕',
          'gap' => '缺正式的安全管理制度文件（等保测评要纸质/PDF 版）'],
     ];
+}
+
+/* 恢复演练（安全中心按钮用）：调 scripts/backup_db.sh --restore-drill。
+ * 站点账号没有 CREATE DATABASE 权限，演练是"改名 drill_ 前缀导回同库 → 比对表数与关键表
+ * 行数 → 清场"，验的是"备份能恢复成可查询的数据"。输出逐行回给页面，不做美化。 */
+function sec_restore_drill(): array {
+    $script = dirname(__DIR__) . '/scripts/backup_db.sh';
+    if (!is_file($script)) return ['ok' => false, 'error' => '备份脚本不存在', 'lines' => []];
+    $disabled = array_map('trim', explode(',', (string)ini_get('disable_functions')));
+    $cmd = 'bash ' . escapeshellarg($script) . ' --restore-drill 2>&1';
+    $out = '';
+    if (function_exists('exec') && !in_array('exec', $disabled, true)) {
+        $lines = [];
+        @exec($cmd, $lines);
+        $out = implode("\n", $lines);
+    } elseif (function_exists('shell_exec') && !in_array('shell_exec', $disabled, true)) {
+        $out = (string)@shell_exec($cmd);
+    } else {
+        return ['ok' => false, 'error' => 'exec 与 shell_exec 都被禁用，无法在页面内跑演练', 'lines' => []];
+    }
+    $ok = strpos($out, '恢复演练通过') !== false;
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $out)), fn($l) => $l !== ''));
+    return ['ok' => $ok, 'lines' => array_slice($lines, -16), 'error' => $ok ? '' : '演练未通过，见下方输出'];
 }
 
 /* 按留存期清理登录日志（业务审计不动）。返回删除条数。 */

@@ -111,8 +111,9 @@ table.t tr:hover td { background:#fafcff; }
   </div>
 
   <div class="card">
-    <h3>数据备份状态 <span class="n"><?php if (can('sec_edit')): ?><button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="backupNow()">立即备份</button><?php endif; ?></span></h3>
+    <h3>数据备份状态 <span class="n"><?php if (can('sec_edit')): ?><button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="drill()">恢复演练</button> <button class="btn gray" style="font-size:11px;padding:3px 9px" onclick="backupNow()">立即备份</button><?php endif; ?></span></h3>
     <div class="body" style="padding:0" id="backup"><div class="empty">加载中…</div></div>
+    <div id="drillOut"></div>
   </div>
 </div>
 
@@ -259,19 +260,38 @@ function savePolicy(){
 
 function renderBackup(list){
   if (!list.length) { $('backup').innerHTML = '<div class="empty">未配置备份目录</div>'; return; }
-  var h = '<table class="t"><thead><tr><th>目录</th><th>用途</th><th>状态</th><th>最近备份</th><th>大小</th><th>时间</th><th>新鲜度</th></tr></thead><tbody>';
+  /* mtcard + data-l：窄屏下这张表原先被裁掉右侧（大小/时间/新鲜度全看不见），
+   * 与登录审计表同一套卡片化口径 */
+  var h = '<table class="t mtcard"><thead><tr><th>目录</th><th>用途</th><th>状态</th><th>最近备份</th><th>大小</th><th>时间</th><th>新鲜度</th></tr></thead><tbody>';
   list.forEach(function(d){
     var f = (d.files||[])[0];
     var stTag = d.exists && d.readable ? '<span class="tag g">可读</span>' : (d.exists ? '<span class="tag y">存在但不可读</span>' : '<span class="tag r">未找到</span>');
     var fresh = f ? (d.fresh ? '<span class="tag g">36 小时内</span>' : '<span class="tag r">'+d.latest_ago_h+' 小时前</span>') : '<span class="tag d">无</span>';
-    h += '<tr><td class="mono">'+esc(d.dir)+'</td><td>'+esc(d.label||'')+'</td><td>'+stTag+'</td>'
-      + '<td class="mono">'+esc(f ? f.name : '—')+'</td>'
-      + '<td>'+(f ? (f.size/1048576).toFixed(2)+' MB' : '—')+'</td>'
-      + '<td class="mono">'+(f ? new Date(f.mtime*1000).toLocaleString('zh-CN') : '—')+'</td>'
-      + '<td>'+fresh+'</td></tr>';
+    h += '<tr><td data-l="目录" class="mono">'+esc(d.dir)+'</td><td data-l="用途">'+esc(d.label||'')+'</td><td data-l="状态">'+stTag+'</td>'
+      + '<td data-l="最近备份" class="mono">'+esc(f ? f.name : '—')+'</td>'
+      + '<td data-l="大小">'+(f ? (f.size/1048576).toFixed(2)+' MB' : '—')+'</td>'
+      + '<td data-l="时间" class="mono">'+(f ? new Date(f.mtime*1000).toLocaleString('zh-CN') : '—')+'</td>'
+      + '<td data-l="新鲜度">'+fresh+'</td></tr>';
   });
   h += '</tbody></table>';
   $('backup').innerHTML = h;
+}
+
+function drill(){
+  if (!confirm('把最近一份备份导回本库（表名加 drill_ 前缀）验证能否恢复？跑完自动清场，不动生产表。')) return;
+  var fd = new FormData(); fd.append('act','sec_restore_drill');
+  $('drillOut').innerHTML = '<div class="empty">演练中…</div>';
+  fetch('api.php', { method:'POST', body: fd }).then(function(r){return r.json();}).then(function(j){
+    var h = '<div style="padding:8px 14px;line-height:1.7">';
+    if (j.error) h += '<div class="gap">'+esc(j.error)+'</div>';
+    (j.lines || []).forEach(function(l){
+      var cls = /^FAIL/.test(l) ? 'gap' : (/^PASS|^OK/.test(l) ? 'ev' : 'mono');
+      h += '<div class="'+cls+'">'+esc(l)+'</div>';
+    });
+    h += '</div>';
+    $('drillOut').innerHTML = h;
+    loadAll();
+  });
 }
 
 function backupNow(){
