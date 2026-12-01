@@ -410,7 +410,7 @@ function sec_backup_status(): array {
  *  ① 拿回执里的 sha256 与服务器最近备份的 sha256 比，对不上说明拉的是旧文件（或服务器已经出新备份）；
  *  ② 看时间戳，超过 48 小时没拉就报"过期"（机器没开机、脚本挂了都会表现为过期）。
  * 不做的事：不假装"异地副本存在"——回执不存在就是没拉过，如实报未配置/未拉取。 */
-function sec_offsite_status(PDO $pdo = null, int $warnRows = 500): array {
+function sec_offsite_status(?PDO $pdo = null, int $warnRows = 500): array {
     $f = '/www/backup/yyb/offsite_receipt.json';
     $out = ['configured' => is_file($f), 'receipt' => null, 'age_h' => null,
         'stale' => false, 'same_as_latest' => null, 'anchor_ok' => null, 'msg' => ''];
@@ -424,6 +424,11 @@ function sec_offsite_status(PDO $pdo = null, int $warnRows = 500): array {
         return $out;
     }
     $out['receipt'] = $j;
+    /* 副本是否加密：回执里 encrypted 是本机自述，但它至少能证明"本机那份不是明文"。
+     * 没这个字段的老回执一律按"明文"报——不猜，宁可显示得难看一点。 */
+    $out['encrypted'] = !empty($j['encrypted']);
+    $out['cipher'] = (string)($j['cipher'] ?? '');
+    $out['enc_sha256'] = (string)($j['enc_sha256'] ?? '');
     $ts = strtotime((string)$j['ts']);
     if ($ts) {
         $out['age_h'] = round((time() - $ts) / 3600, 1);

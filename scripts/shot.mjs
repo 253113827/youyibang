@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync, rmSync } from 'node:fs';
 
-const [, , url, out, cookiePair = '', waitMs = '2500'] = process.argv;
+const [, , url, out, cookiePair = '', waitMs = '2500', sel = ''] = process.argv;
 if (!url || !out) { console.error('用法: node scripts/shot.mjs <url> <out.png> [name=value] [waitMs]'); process.exit(1); }
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 9335 + (Date.now() % 50);
@@ -64,7 +64,23 @@ try {
   }
   await send('Page.navigate', { url });
   await sleep(parseInt(waitMs, 10));
-  const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }, 30000);
+  let clip;
+  if (sel) {
+    /* 按选择器精确截取：整页截图会被压成看不清的小图，验收某个区块得先拿到它的坐标。
+     * 取 rect 后留 8px 边距，避免把边框切掉。 */
+    const r = await send('Runtime.evaluate', {
+      expression: `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;
+        const b=e.getBoundingClientRect();const s=window.scrollY||0;
+        return {x:b.left,y:b.top+s,w:b.width,h:b.height};})()`,
+      returnByValue: true,
+    });
+    const v = r.result && r.result.result && r.result.result.value;
+    if (!v) throw new Error('选择器没找到元素：' + sel);
+    clip = { x: Math.max(0, v.x - 8), y: Math.max(0, v.y - 8), width: Math.ceil(v.w + 16), height: Math.ceil(v.h + 16), scale: 1 };
+    console.log('截取区域:', JSON.stringify(clip));
+  }
+  const shot = await send('Page.captureScreenshot',
+    clip ? { format: 'png', clip, captureBeyondViewport: true } : { format: 'png', captureBeyondViewport: true }, 30000);
   writeFileSync(out, Buffer.from(shot.result.data, 'base64'));
   console.log('已截图:', out);
 } catch (e) {

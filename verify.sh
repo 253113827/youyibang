@@ -18,6 +18,30 @@ for f in *.php lib/*.php; do
     if php -l "$f" >/dev/null 2>&1; then ok "php -l $f"; else bad "php -l $f"; php -l "$f" 2>&1 | head -3 | sed 's/^/      /'; fi
 done
 
+# shell 写法基线：变量后紧跟全角字符必须写成 ${VAR}
+# 历史缺陷：backup_pull.sh 写 "$KEYFILE（600）" 在本机 UTF-8 locale 下报 KEYFILE�: unbound variable，
+# 同一句在服务器 POSIX locale 下却跑得通——环境依赖的隐藏 bug，换机器就炸，靠人工 review 抓不住。
+# 注意：这是"真实代码"检查，脚本里 grep -q '...$VAR（...' 这类字面模式也要写成 ${VAR}，
+# 因为被匹配的那一侧（源码文本）同样会被改，两边必须一致，否则断言静默失效。
+python3 - <<'PY'
+import re,sys,glob
+pat=re.compile(r'(?<!\\)\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?=[^\x00-\x7f])')
+files=['verify.sh']+sorted(glob.glob('scripts/*.sh'))
+hits=0
+for f in files:
+    try: lines=open(f,encoding='utf-8').read().splitlines()
+    except Exception: continue
+    for n,line in enumerate(lines,1):
+        # 注释不是代码：说明文字里举例写 "$KEYFILE（600）" 不算缺陷，跳过整行注释
+        if line.lstrip().startswith('#'): continue
+        for m in pat.finditer(line):
+            print('FAIL  %s:%d  变量 %s 后紧跟非 ASCII（须写 ${%s}）'%(f,n,m.group(0),m.group(0)[1:]))
+            hits+=1
+if hits==0: print('PASS  shell 脚本无「变量紧跟全角字符」写法（%d 个文件）'%len(files))
+sys.exit(1 if hits else 0)
+PY
+[ $? -ne 0 ] && FAIL=$((FAIL+1))
+
 echo "== 2. 导出必须走流式（不得回退成 fetchAll + 内存拼串）=="
 # 历史缺陷：五个导出原先 fetchAll 全量取回再拼串，十万级在 128M 上限下 fatal
 python3 - <<'PY'
@@ -259,7 +283,7 @@ echo "== 13. 备份恢复演练口径 =="
 B=scripts/backup_db.sh
 if [ ! -f "$B" ]; then bad "缺 $B"; else
     if grep -q "CREATE TABLE' \"\$RAW\"" "$B"; then ok "演练基准取备份自身声明（不拿当前生产库当基准）"; else bad "演练基准未取备份自身声明"; fi
-    if grep -q 'SKIP $t（备份里本来就没有数据）' "$B"; then ok "备份里无数据的表报 SKIP（不误判成恢复失败）"; else bad "无数据表未按 SKIP 处理"; fi
+    if grep -q 'SKIP ${t}（备份里本来就没有数据）' "$B"; then ok "备份里无数据的表报 SKIP（不误判成恢复失败）"; else bad "无数据表未按 SKIP 处理"; fi
     if grep -q 'CREATE DATABASE IF NOT EXISTS' "$B" && grep -q '同库改名演练（账号无建库权限）' "$B"; then ok "演练两条路在位（优先独立库、无权限才回落改名）"; else bad "演练缺独立库或回落路径"; fi
     if [ "$(grep -c 'DROP DATABASE IF EXISTS' "$B")" -ge 2 ] && [ "$(grep -c "LEFT(table_name,6)='drill_'" "$B")" -ge 2 ]; then ok "演练成败两种结果都清场（临时库与改名表都清）"; else bad "演练清场不完整（失败路径可能留残留）"; fi
 fi
@@ -380,15 +404,34 @@ if grep -qF 'beginTransaction' lib/merge.php && grep -qF 'rollBack' lib/merge.ph
 if grep -qF "audit_write('patient_merge'" api.php; then ok "合并留审计痕迹（谁把哪份并到哪份）"; else bad "合并无审计留痕"; fi
 if grep -qF 'dupScan' patients.php && grep -qF '合并到所选档案' patients.php; then ok "患者页有重复档案入口（人工确认才合）"; else bad "患者页无重复档案入口（查了也看不见）"; fi
 
+echo "== 21. 异地副本加密（等保：存储保密性）=="
+# 历史缺陷：异地副本是明文 gzip dump，里面全是患者姓名/电话/身份证。副本落在运营者电脑上，
+# 等于把病历摊在桌上；笔记本丢一次、维修一次、同步盘一次，就漏一次。
+# 加密要成立得同时满足三件事：密钥不在数据旁边、加完能解回来、解回来跟原文逐字节一致。
+BP=scripts/backup_pull.sh
+if grep -qF 'encrypt_one()' "$BP"; then ok "加密口径单一实现（encrypt_one，主流程与存量加密共用）"; else bad "加密逻辑散在流程里（口径会分叉）"; fi
+if grep -qF 'aes-256-cbc' "$BP" && grep -qF 'pbkdf2' "$BP" && grep -qF 'iter 200000' "$BP"; then ok "AES-256-CBC + PBKDF2 迭代 20 万"; else bad "加密参数缺失或过弱"; fi
+# 密钥必须在备份目录之外：密钥和数据放一起等于没加密（一次拷走两样）
+if grep -qF 'KEYFILE="${YYB_PULL_KEY:-$HOME/.yyb_backup_key}"' "$BP"; then ok "密钥在备份目录之外（\$HOME，不在 yyb_backup 里）"; else bad "密钥可能落在备份目录（等于没加密）"; fi
+# 解密回验：加完必须能解回来且哈希一致，否则副本变成不可恢复的垃圾
+if grep -qF 'openssl enc -d -aes-256-cbc' "$BP" && grep -qF '"$sha2" != "$want"' "$BP"; then ok "加密后做解密回验（解不回来就保留明文并报错）"; else bad "加密后没有解密回验（可能产出打不开的副本）"; fi
+if grep -qF 'rm -f "$plain"' "$BP"; then ok "回验通过才删明文（本机不留明文）"; else bad "明文没有删除（加密等于没做）"; fi
+if grep -qF '"--decrypt"' "$BP" && grep -qF '解密失败（密钥不对或文件损坏）' "$BP"; then ok "有还原入口（--decrypt），没它加密等于把副本锁死"; else bad "缺还原入口（加密后打不开）"; fi
+if grep -qF '"--encrypt-existing"' "$BP"; then ok "有存量补加密入口（--encrypt-existing）"; else bad "存量明文副本没有补加密的办法"; fi
+if grep -qF '"encrypted":%s' "$BP" && grep -qF 'enc_sha256' "$BP"; then ok "回执带加密标记与密文哈希（服务器侧可核对）"; else bad "回执不记加密状态"; fi
+# 诚实说明：服务器那份是明文，文档与注释都要写明，不假装"全都加密了"
+if grep -qF '服务器那份保持明文' "$BP"; then ok "注释写明服务器那份仍是明文（不假装全加密）"; else bad "未说明服务器侧仍是明文"; fi
+if grep -qF '副本加密' sec.php && grep -qF 'encrypted' lib/sec.php; then ok "安全中心显示副本加密状态"; else bad "安全中心看不到加密状态（做了也看不见）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 21. 线上冒烟 =="
+    echo "== 22. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
-    if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
+    if [ ! -f "$K" ]; then bad "缺 ${K}，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
         rm -f /tmp/yyb_verify_ck.txt
         code=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
                -d "username=admin&password=youyibang2026" -w '%{http_code}' "https://youyibang.com/login.php")
-        [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（$code）"
+        [ "$code" = "302" ] && ok "管理员登录 302" || bad "管理员登录异常（${code}）"
         for a in queue user_list ai_cache_stats followup_stats followup_layers decoction_stats decoction_candidates member_stats member_pkg_list therapy_stats therapy_dict therapy_appt_list therapy_order_list trace_stats trace_list ins_stats ins_catalog_list rx_stats rx_logs reg_stats reg_list kb_stats clinic_stats webhook_stats daily_list tongue_stats lab_stats mkt_stats comm_stats wx_stats sec_stats; do
             h=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -o /dev/null \
                 -w '%{http_code}' "https://youyibang.com/api.php?act=$a")
@@ -480,7 +523,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         if echo "$sk" | grep -q '"ok":true'; then ok "库存勾稽自检（总账/流水连续性/批次/负数均无异常）"; else bad "库存勾稽有异常：$sk"; fi
     fi
 
-    echo "== 22. 子域落地与证书覆盖 =="
+    echo "== 23. 子域落地与证书覆盖 =="
     # 历史缺陷：m./api. 两个子域解析到本机，但 vhost 的 server_name 里没有它们——请求落到宝塔默认页
     # （回 200 却写着 404 Not Found，看着像活着其实是死的），证书 SAN 也只有 apex/www/a，
     # 于是这两个子域连 HTTPS 都建不起来。这类"解析了但没配"比没解析更难发现：DNS 正常、ping 通、
@@ -488,11 +531,11 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     for h in m.youyibang.com api.youyibang.com a.youyibang.com www.youyibang.com; do
         # 不带 -k：证书不覆盖该域名时 curl 直接失败（000），这比看响应内容更直接
         c=$(curl -s -o /dev/null -w '%{http_code}' --resolve "$h:443:127.0.0.1" "https://$h/" 2>/dev/null)
-        if [ "$c" != "000" ] && [ -n "$c" ]; then ok "$h HTTPS 可用（证书覆盖，$c）"; else bad "$h HTTPS 建不起来（证书未覆盖或握手失败）"; fi
+        if [ "$c" != "000" ] && [ -n "$c" ]; then ok "$h HTTPS 可用（证书覆盖，${c}）"; else bad "$h HTTPS 建不起来（证书未覆盖或握手失败）"; fi
     done
     # m. 要真的进移动端工作台：落到默认页时也回 200，所以看跳转目标而不是状态码
     mr=$(curl -s -o /dev/null -w '%{redirect_url}' --resolve "m.youyibang.com:443:127.0.0.1" "https://m.youyibang.com/")
-    case "$mr" in *login.php*|*m.php*) ok "m. 进移动端工作台（跳 $mr）";; *) bad "m. 未进移动端工作台（跳转 $mr）";; esac
+    case "$mr" in *login.php*|*m.php*) ok "m. 进移动端工作台（跳 ${mr}）";; *) bad "m. 未进移动端工作台（跳转 ${mr}）";; esac
     # api. 要真的进开放接口：未带密钥时返回 JSON 报错，而不是 HTML 默认页
     ab=$(curl -s --resolve "api.youyibang.com:443:127.0.0.1" "https://api.youyibang.com/" | head -c 200)
     if echo "$ab" | grep -q '缺少密钥'; then ok "api. 进开放接口（未带密钥返回 JSON 报错）"; else bad "api. 未进开放接口：$ab"; fi
@@ -503,9 +546,9 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     done
     # 明文入口必须跳 HTTPS（子域也一样，否则患者端第一次访问是明文的）
     mh=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --resolve "m.youyibang.com:80:127.0.0.1" "http://m.youyibang.com/")
-    case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（$mh）";; esac
+    case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（${mh}）";; esac
 
-    echo "== 23. SSH 收敛 =="
+    echo "== 24. SSH 收敛 =="
     # 历史缺陷：PermitRootLogin yes + PasswordAuthentication yes，等于把 root 交给公网字典攻击。
     # 收敛到「只认密钥」之后，暴力破解试密码全部落空（攻击者绝大多数只试密码）。
     # 这里连「设置对不对」和「实际效果」都验：只看 sshd -T 会被 drop-in 加载顺序骗到——
@@ -516,7 +559,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         if echo "$T" | grep -q '^passwordauthentication no$'; then ok "密码认证已关（只认密钥）"; else bad "密码认证仍开着：$(echo "$T" | grep '^passwordauthentication')"; fi
         if echo "$T" | grep -qE '^permitrootlogin (without-password|prohibit-password)$'; then ok "root 只认密钥（禁密码登录）"; else bad "root 仍可密码登录：$(echo "$T" | grep '^permitrootlogin')"; fi
         ma=$(echo "$T" | grep '^maxauthtries ' | awk '{print $2}')
-        if [ -n "$ma" ] && [ "$ma" -le 3 ]; then ok "MaxAuthTries=$ma（≤3）"; else bad "MaxAuthTries 过大（$ma）"; fi
+        if [ -n "$ma" ] && [ "$ma" -le 3 ]; then ok "MaxAuthTries=${ma}（≤3）"; else bad "MaxAuthTries 过大（${ma}）"; fi
         if [ -f /root/.ssh/id_ed25519_new ]; then
             if ssh -i /root/.ssh/id_ed25519_new -o BatchMode=yes -o StrictHostKeyChecking=no root@127.0.0.1 true 2>/dev/null; then ok "密钥登录实测可用（收敛没把人关在外面）"; else bad "密钥登录失败（有锁死风险）"; fi
         fi

@@ -309,6 +309,9 @@ function renderOffsite(o){
     + ' ' + esc(o.anchor_msg||'')
     + '<br>异地参照覆盖度：' + (o.cover_warn ? '<span class="tag y">有缺口</span>' : '<span class="tag d">—</span>')
     + ' ' + esc(o.cover_msg||'（未统计）')
+    + '<br>副本加密：' + (o.encrypted
+        ? '<span class="tag g">已加密</span> <span class="mono">' + esc(o.cipher||'—') + '</span>'
+        : '<span class="tag y">明文</span>（本机跑 scripts/backup_pull.sh --encrypt-existing 补加密）')
     + '</div>';
 }
 

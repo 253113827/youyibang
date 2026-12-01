@@ -98,9 +98,9 @@ case "${1:-}" in
 
     DRILLDB="yyb_drill_$(date '+%Y%m%d_%H%M%S')"
     if mysql -u"$DB_USER" -p"$DB_PASS" -e "CREATE DATABASE IF NOT EXISTS \`$DRILLDB\` DEFAULT CHARACTER SET utf8mb4" 2>>"$LOG"; then
-        echo "模式：独立库演练（$DRILLDB）"
+        echo "模式：独立库演练（${DRILLDB}）"
         if ! mysql -u"$DB_USER" -p"$DB_PASS" --default-character-set=utf8mb4 "$DRILLDB" < "$RAW" 2>>"$LOG"; then
-            echo "FAIL 导入独立库失败（详见 $LOG）"
+            echo "FAIL 导入独立库失败（详见 ${LOG}）"
             log "FAIL 恢复演练导入独立库失败 $(basename "$f")"
             mysql -u"$DB_USER" -p"$DB_PASS" -e "DROP DATABASE IF EXISTS \`$DRILLDB\`" 2>>"$LOG"
             exit 1
@@ -112,13 +112,13 @@ case "${1:-}" in
         # 就没人看了，等于没做演练。所以：结构以备份声明为准，数据以"备份里有就必须恢复出来"为准。
         exp=$(grep -c '^CREATE TABLE' "$RAW" 2>/dev/null || echo 0)
         got=$(mysql -u"$DB_USER" -p"$DB_PASS" -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DRILLDB'" 2>>"$LOG")
-        if [ "$exp" = "$got" ]; then echo "PASS 表数一致（备份声明 $exp / 恢复 $got）"; else echo "FAIL 表数不一致（备份声明 $exp / 恢复 $got）"; bad=$((bad+1)); fi
+        if [ "$exp" = "$got" ]; then echo "PASS 表数一致（备份声明 $exp / 恢复 ${got}）"; else echo "FAIL 表数不一致（备份声明 $exp / 恢复 ${got}）"; bad=$((bad+1)); fi
         for t in $KEYT; do
             if grep -q "^INSERT INTO \`$t\`" "$RAW"; then
                 b=$(mysql -u"$DB_USER" -p"$DB_PASS" -N -B "$DRILLDB" -e "SELECT COUNT(*) FROM \`$t\`" 2>>"$LOG")
                 if [ "${b:-0}" -gt 0 ]; then echo "PASS $t 已恢复数据（$b 行）"; else echo "FAIL $t 备份里有数据但恢复后为空"; bad=$((bad+1)); fi
             else
-                echo "SKIP $t（备份里本来就没有数据）"
+                echo "SKIP ${t}（备份里本来就没有数据）"
             fi
         done
         for t in $KEYT; do a=$(M "SELECT COUNT(*) FROM \`$t\`"); echo "      参考：$t 生产当前 $a 行（备份后业务变动，不参与判定）"; done
@@ -142,7 +142,7 @@ case "${1:-}" in
     M "SELECT CONCAT('DROP TABLE IF EXISTS \`', table_name, '\`;') FROM information_schema.tables
        WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'" | mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" 2>>"$LOG"
     if ! mysql -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" < "$SQL" 2>>"$LOG"; then
-        echo "FAIL 导入失败（详见 $LOG）"
+        echo "FAIL 导入失败（详见 ${LOG}）"
         log "FAIL 恢复演练导入失败 $(basename "$f")"
         exit 1
     fi
@@ -150,13 +150,13 @@ case "${1:-}" in
     # 同上：结构以备份声明为准，数据以"备份里有就必须恢复出来"为准；生产当前行数只作参考
     exp=$(grep -c '^CREATE TABLE' "$RAW" 2>/dev/null || echo 0)
     drill=$(M "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$DB_NAME' AND LEFT(table_name,6)='drill_'")
-    if [ "$exp" = "$drill" ]; then echo "PASS 表数一致（备份声明 $exp / 演练 $drill）"; else echo "FAIL 表数不一致（备份声明 $exp / 演练 $drill）"; bad=$((bad+1)); fi
+    if [ "$exp" = "$drill" ]; then echo "PASS 表数一致（备份声明 $exp / 演练 ${drill}）"; else echo "FAIL 表数不一致（备份声明 $exp / 演练 ${drill}）"; bad=$((bad+1)); fi
     for t in $KEYT; do
         if grep -q "^INSERT INTO \`$t\`" "$RAW"; then
             b=$(M "SELECT COUNT(*) FROM \`drill_$t\`")
             if [ "${b:-0}" -gt 0 ]; then echo "PASS $t 已恢复数据（$b 行）"; else echo "FAIL $t 备份里有数据但恢复后为空"; bad=$((bad+1)); fi
         else
-            echo "SKIP $t（备份里本来就没有数据）"
+            echo "SKIP ${t}（备份里本来就没有数据）"
         fi
     done
     for t in $KEYT; do a=$(M "SELECT COUNT(*) FROM \`$t\`"); echo "      参考：$t 生产当前 $a 行（备份后业务变动，不参与判定）"; done
