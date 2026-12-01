@@ -715,5 +715,30 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${SIGNED:-0}" -ge 1 ]; then ok "线上已有签名行（${SIGNED} 条）"; else bad "线上一条签名行都没有（签名没生效）"; fi
 fi
 
+echo "== 29. 病历正文加密（等保：存储保密性）=="
+# 历史缺口：病历正文明文入库——备份副本加密只护住副本，护不住活库；库账号口令一泄露，
+# 患者病情全暴露。补法：AES-256-GCM 字段加密，密钥在库外。
+if [ -f lib/crypt.php ] && grep -qF "openssl_encrypt(\$plain, 'aes-256-gcm'" lib/crypt.php; then ok "病历正文用 AES-256-GCM（不是自己拼异或）"; else bad "缺加密库或不是 AES-256-GCM"; fi
+if grep -qF "/www/backup/yyb_keys/data.key" lib/crypt.php; then ok "数据密钥在站点根之外（库账号读不到）"; else bad "数据密钥路径不在站点根之外"; fi
+if grep -qF 'chmod($path, 0640)' lib/crypt.php && grep -qF "posix_getgrnam('www')" lib/crypt.php; then ok "数据密钥 0640 且属组给 web（其他用户不可读）"; else bad "数据密钥权限口径不对"; fi
+# 明文兼容：历史行不迁移也能读，否则升级当天全站病历变乱码
+if grep -qF "function crypt_is_enc" lib/crypt.php && grep -qF "return \$stored;" lib/crypt.php; then ok "非密文原样返回（历史明文行照旧可读）"; else bad "只认密文（历史行会读成空）"; fi
+# 解不开不能悄悄当空串：那会让病历看起来被清空了
+if grep -qF 'function crypt_dec_or' lib/crypt.php && grep -qF '密文无法解密' lib/crypt.php; then ok "解不开时有占位提示（不把密文当空病历）"; else bad "解不开时静默返回空（病历看起来被清空）"; fi
+# 哈希链按明文算：先加密再算哈希会让历史行全部判成篡改
+if grep -qF "hash('sha256', \$content . '|' . \$prevHash)" lib/emr.php && grep -qF 'crypt_enc($content)' lib/emr.php; then ok "链哈希按明文算、入库才加密（链口径不变）"; else bad "加密改变了链口径（历史行会判成篡改）"; fi
+if grep -qF 'crypt_dec((string)$r['"'"'content_md'"'"'])' lib/emr.php && grep -qF 'undecryptable' lib/emr.php; then ok "链校验先解密再算哈希（解不开单独计数）"; else bad "链校验没解密（加密行全判篡改）"; fi
+# 读侧漏一处，前端就看到一长串 enc:v1: 的 base64——所以读点必须逐处解密
+CNT=$(grep -c 'crypt_dec_or\|crypt_dec(' api.php)
+if [ "${CNT:-0}" -ge 4 ]; then ok "接口读点已逐处解密（${CNT} 处）"; else bad "接口读点解密不全（只有 ${CNT} 处，前端会看到 base64）"; fi
+if grep -qF 'crypt_enc($r)' api.php && grep -qF 'crypt_enc($md)' lib/emr.php; then ok "两路写入都加密（AI 生成 + 医生保存）"; else bad "有一路写入仍是明文"; fi
+if [ -f scripts/crypt_backfill.php ] && grep -qF "NOT LIKE 'enc:v1:%'" scripts/crypt_backfill.php; then ok "存量迁移脚本在位且只迁明文（幂等）"; else bad "缺存量迁移脚本"; fi
+if grep -qF "'crypt' => crypt_status" lib/sec.php && grep -qF '病历正文加密' sec.php; then ok "加密覆盖面在安全中心可见"; else bad "加密覆盖面不可见"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT (SELECT COUNT(*) FROM records WHERE content_md<>'' AND content_md NOT LIKE 'enc:v1:%') + (SELECT COUNT(*) FROM emr_records WHERE content_md<>'' AND content_md NOT LIKE 'enc:v1:%')" 2>/dev/null)
+    if [ "${PLAIN:-1}" = "0" ]; then ok "线上已无明文病历正文"; else bad "线上仍有 ${PLAIN} 条明文病历正文"; fi
+    if [ -f /www/backup/yyb_keys/data.key ]; then ok "服务器数据密钥在位"; else bad "服务器没有数据密钥"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

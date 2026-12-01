@@ -8,6 +8,8 @@
  * 本库把这三件补齐，并把「谁看了/谁改了/谁签了」记进 emr_access_logs（含被拒的那次）。
  * 业务错误抛 InvalidArgumentException，由调用方转 400 或页面提示。 */
 
+require_once __DIR__ . '/crypt.php';
+
 /* 版本动作字典：留痕与页面展示共用一份，避免一处写「签名」一处写「签署」 */
 function emr_action_map(): array {
     return ['view' => '查看', 'print' => '打印', 'export' => '导出', 'verify' => '链校验',
@@ -44,7 +46,8 @@ function emr_state(PDO $pdo, int $caseId): array {
     $signCnt = (int)$st->fetchColumn();
     return [
         'case_id' => $caseId,
-        'has_draft' => $rec && trim((string)($rec['content_md'] ?? '')) !== '',
+        /* 加密后不能直接 trim 密文：密文永远非空，空病历会被判成"有草稿"。先解密再判断 */
+        'has_draft' => $rec && trim((string)(crypt_dec((string)($rec['content_md'] ?? '')) ?? '')) !== '',
         'archived' => (bool)($rec['archived'] ?? 0),
         'signed' => (bool)($rec['is_signed'] ?? 0),
         'ver' => (int)($rec['ver'] ?? 0),
@@ -70,10 +73,12 @@ function emr_append_version(PDO $pdo, int $caseId, int $visitId, string $content
     $tail = $st->fetch() ?: [];
     $prevHash = (string)($tail['content_hash'] ?? '');
     if ($prevHash === '') $prevHash = emr_seed();
+    /* 哈希按**明文**算（链口径不变），入库的是密文——校验时先解密再算哈希，结果对得上。
+     * 顺序不能反过来：先加密再算哈希，历史行（明文算的）会全部判成"被篡改"。 */
     $hash = hash('sha256', $content . '|' . $prevHash);
     $pdo->prepare('INSERT INTO emr_records (case_id, visit_id, uid, uname, content_md, content_hash, prev_hash, kind, note, created_at)
         VALUES (?,?,?,?,?,?,?,?,?,NOW())')
-        ->execute([$caseId, $visitId, $uid, mb_substr($uname, 0, 50), $content, $hash, $prevHash,
+        ->execute([$caseId, $visitId, $uid, mb_substr($uname, 0, 50), crypt_enc($content), $hash, $prevHash,
             $kind, mb_substr($note, 0, 255)]);
     /* lastInsertId 必须紧接 INSERT 取，后面任何写操作都会重置它 */
     $id = (int)$pdo->lastInsertId();
@@ -106,7 +111,7 @@ function emr_save_draft(PDO $pdo, int $caseId, string $md, int $uid, string $una
     try {
         $res = emr_append_version($pdo, $caseId, emr_case_visit_id($pdo, $caseId), $md, 'draft', $uid, $uname, $note);
         $pdo->prepare('INSERT INTO records (case_id, content_md) VALUES (?,?) ON DUPLICATE KEY UPDATE content_md=VALUES(content_md)')
-            ->execute([$caseId, $md]);
+            ->execute([$caseId, crypt_enc($md)]);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -123,7 +128,7 @@ function emr_commit(PDO $pdo, int $caseId, int $uid, string $uname, string $note
     $st = $pdo->prepare('SELECT content_md, archived FROM records WHERE case_id=? LIMIT 1');
     $st->execute([$caseId]);
     $rec = $st->fetch() ?: [];
-    $content = trim((string)($rec['content_md'] ?? ''));
+    $content = trim((string)(crypt_dec((string)($rec['content_md'] ?? '')) ?? ''));
     if ($content === '') throw new InvalidArgumentException('尚无病历草稿可归档');
     if ((int)($rec['archived'] ?? 0) === 1) {
         emr_access($pdo, $caseId, 'reject', $uid, $uname, false, '已归档，重复归档被拒');
@@ -167,7 +172,7 @@ function emr_sign(PDO $pdo, int $caseId, int $uid, string $uname, string $signer
     $st = $pdo->prepare('SELECT content_md, is_signed FROM records WHERE case_id=? LIMIT 1');
     $st->execute([$caseId]);
     $rec = $st->fetch() ?: [];
-    $content = trim((string)($rec['content_md'] ?? ''));
+    $content = trim((string)(crypt_dec((string)($rec['content_md'] ?? '')) ?? ''));
     if ($content === '') throw new InvalidArgumentException('尚无病历内容可签名');
     if ((int)($rec['is_signed'] ?? 0) === 1) {
         emr_access($pdo, $caseId, 'reject', $uid, $uname, false, '已签名，重复签名被拒');
@@ -215,10 +220,17 @@ function emr_revoke_sign(PDO $pdo, int $caseId, int $uid, string $uname, string 
 }
 
 function emr_versions(PDO $pdo, int $caseId, int $limit = 100): array {    $limit = max(1, min(300, $limit));
-    $st = $pdo->prepare("SELECT id, kind, uid, uname, note, content_hash, prev_hash, created_at,
-        CHAR_LENGTH(content_md) AS len FROM emr_records WHERE case_id=? ORDER BY id DESC LIMIT $limit");
+    /* 长度不能用 CHAR_LENGTH(密文)（密文长度与明文无关），取出来解密后按明文算 */
+    $st = $pdo->prepare("SELECT id, kind, uid, uname, note, content_hash, prev_hash, created_at, content_md
+        FROM emr_records WHERE case_id=? ORDER BY id DESC LIMIT $limit");
     $st->execute([$caseId]);
-    return $st->fetchAll();
+    $rows = $st->fetchAll();
+    foreach ($rows as &$r) {
+        $md = crypt_dec((string)($r['content_md'] ?? ''));
+        $r['len'] = $md === null ? -1 : mb_strlen($md);   /* -1 = 解不开，页面据此提示而不是显示 0 */
+        unset($r['content_md']);
+    }
+    return $rows;
 }
 
 /* 使用留痕回看：监管最常问「这份病历谁看过、改过几次、有没有被拒」。只给最近 30 条，避免页面刷太长 */
@@ -248,18 +260,31 @@ function emr_verify_chain(PDO $pdo, int $caseId = 0): array {
     $rows = $st->fetchAll();
     $prev = emr_seed();
     $broken = 0; $reason = ''; $brokenCase = 0;
+    /* 解不开的版本（密钥丢了/数据损坏）单独计数：不能判成"内容被改"——那会误导人去查篡改，
+     * 实际问题在密钥。链的判定对解不开的行跳过内容比对，链接仍照常核。 */
+    $undecryptable = 0;
     foreach ($rows as $r) {
-        $calc = hash('sha256', (string)$r['content_md'] . '|' . (string)$r['prev_hash']);
+        $md = crypt_dec((string)$r['content_md']);
+        /* 解不开的行只核链接、不核内容哈希：拿空串去算哈希必然对不上，
+         * 会把它报成"内容被改"——误导人去查篡改，实际问题在密钥（实测踩过）。 */
+        if ($md === null) $undecryptable++;
         if ((string)$r['prev_hash'] !== $prev) {
             $broken = (int)$r['id']; $brokenCase = (int)$r['case_id']; $reason = '链接断：prev_hash 与上一条不接'; break;
         }
-        if ($calc !== (string)$r['content_hash']) {
-            $broken = (int)$r['id']; $brokenCase = (int)$r['case_id']; $reason = '内容被改：hash 与内容不符'; break;
+        if ($md !== null) {
+            $calc = hash('sha256', $md . '|' . (string)$r['prev_hash']);
+            if ($calc !== (string)$r['content_hash']) {
+                $broken = (int)$r['id']; $brokenCase = (int)$r['case_id']; $reason = '内容被改：hash 与内容不符'; break;
+            }
         }
         $prev = (string)$r['content_hash'];
     }
     $out = ['valid' => $broken === 0, 'broken_at' => $broken, 'broken_case' => $brokenCase,
-        'reason' => $reason, 'total' => count($rows), 'checked_at' => date('Y-m-d H:i:s')];
+        'reason' => $reason, 'total' => count($rows), 'undecryptable' => $undecryptable,
+        'checked_at' => date('Y-m-d H:i:s')];
+    if ($undecryptable > 0 && $broken === 0) {
+        $out['reason'] = '链完整，但有 ' . $undecryptable . ' 条版本解不开（密钥问题，不是篡改）';
+    }
     if ($caseId > 0) {
         $st = $pdo->prepare('SELECT id FROM emr_records WHERE case_id=? ORDER BY id');
         $st->execute([$caseId]);

@@ -162,6 +162,9 @@ function renderKpis(j){
     ['审计行签名', (j.audit_sig && j.audit_sig.key) ? ((j.audit_sig.key_swap) ? '换过密钥' : '生效中') : '无密钥',
       (j.audit_sig && j.audit_sig.key && !j.audit_sig.key_swap) ? 'good' : 'warn',
       (j.audit_sig ? ('已签 ' + money0(j.audit_sig.signed) + ' / 未签 ' + money0(j.audit_sig.unsigned) + (j.audit_sig.key_fp ? ('　指纹 ' + j.audit_sig.key_fp) : '')) : '—')],
+    ['病历正文加密', (j.crypt && j.crypt.key) ? (j.crypt.plain > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && j.crypt.plain === 0) ? 'good' : 'warn',
+      (j.crypt ? ('已加密 ' + money0(j.crypt.encrypted) + ' / 仍明文 ' + money0(j.crypt.plain)) : '—')],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
   ];
   var h = '';

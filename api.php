@@ -127,7 +127,7 @@ pre { white-space: pre-wrap; font: inherit; }
 <h2>患者信息</h2>
 <table><tr><th>姓名</th><td>' . $e($c['patient_name']) . '</td><th>性别</th><td>' . $e($c['gender']) . '</td><th>年龄</th><td>' . $e($c['age']) . '岁</td><th>就诊日期</th><td>' . $e($c['created_at']) . '</td></tr></table>
 <h2>病历全文</h2>
-<pre>' . $e($rec['content_md'] ?? '（无病历）') . '</pre>
+<pre>' . $e(crypt_dec_or((string)($rec['content_md'] ?? ''), '（密文无法解密）') ?: '（无病历）') . '</pre>
 <h2>处方一览</h2>
 <table><tr><th>#</th><th>药名</th><th>剂量</th><th>备注</th></tr>' . ($rxRows ?: '<tr><td colspan="4">无处方</td></tr>') . '</table>
 <h2>归档信息（防篡改哈希链）</h2>' . (!empty($emr)
@@ -844,6 +844,7 @@ case 'poll': {
     $imgs = $pdo->prepare('SELECT id, path, type, ai_result, created_at FROM images WHERE case_id=? AND id>? ORDER BY id');
     $imgs->execute([$cid, $lastImg]);
 
+    /* 病历正文是密文入库的，给前端之前必须解密——漏一处前端就会看到一长串 enc:v1: 的 base64 */
     $rec = $pdo->prepare('SELECT id, content_md, archived, UNIX_TIMESTAMP(updated_at) AS ver FROM records WHERE case_id=?');
     $rec->execute([$cid]);
     $recRow = $rec->fetch();
@@ -851,7 +852,8 @@ case 'poll': {
     ok([
         'messages' => $msgs->fetchAll(),
         'images'   => $imgs->fetchAll(),
-        'record'   => ($recRow && (int)$recRow['ver'] > $recVer) ? ['content_md' => $recRow['content_md'], 'ver' => (int)$recRow['ver'], 'archived' => (int)$recRow['archived']] : null,
+        /* 解不开时给占位提示而不是空串：空串会让医生以为病历被清空了 */
+        'record'   => ($recRow && (int)$recRow['ver'] > $recVer) ? ['content_md' => crypt_dec_or((string)$recRow['content_md']), 'ver' => (int)$recRow['ver'], 'archived' => (int)$recRow['archived']] : null,
         'preset'   => array_map('q_text', preset_list($cid)),
     ]);
 }
@@ -987,7 +989,7 @@ case 'record': {
     $r = llm_chat([['role' => 'user', 'content' => $prompt]], 240);
     if ($r === null) fail('AI 服务暂不可用（上游模型离线中，数据已保留；恢复后功能自动生效）', 502);
     $pdo->prepare('INSERT INTO records (case_id, content_md) VALUES (?,?) ON DUPLICATE KEY UPDATE content_md=VALUES(content_md)')
-        ->execute([$cid, $r]);
+        ->execute([$cid, crypt_enc($r)]);
     ok(['content_md' => $r]);
 }
 
@@ -1011,8 +1013,9 @@ case 'validate': {
     check_owner($cid);
     $st = $pdo->prepare('SELECT content_md, is_signed, archived FROM records WHERE case_id=?'); $st->execute([$cid]);
     $rec = $st->fetch();
-    if (!$rec || $rec['content_md'] === null || trim((string)$rec['content_md']) === '') fail('尚无病历草稿', 404);
-    $parsed = parse_record((string)$rec['content_md']);
+    $mdPlain = $rec ? (string)(crypt_dec((string)($rec['content_md'] ?? '')) ?? '') : '';
+    if (!$rec || trim($mdPlain) === '') fail('尚无病历草稿', 404);
+    $parsed = parse_record($mdPlain);
     $res = validate_record($parsed);
     ok([
         'parsed' => [
@@ -1084,7 +1087,7 @@ case 'emr_sign': {
     check_owner($cid);
     $u = current_user();
     $st = $pdo->prepare('SELECT content_md FROM records WHERE case_id=? LIMIT 1'); $st->execute([$cid]);
-    $md = (string)($st->fetchColumn() ?: '');
+    $md = crypt_dec_or((string)($st->fetchColumn() ?: ''), '');
     $parsed = parse_record($md);
     $chk = validate_record($parsed, !empty($parsed['pregnant']));
     $snapshot = ['errors' => $chk['errors'], 'warnings' => $chk['warnings'], 'at' => date('Y-m-d H:i:s')];
@@ -1646,7 +1649,7 @@ case 'export': {
     $rec = $st->fetch() ?: [];
     $emr = $pdo->prepare('SELECT * FROM emr_records WHERE case_id=? ORDER BY id DESC LIMIT 1');
     $emr->execute([$cid]); $emr = $emr->fetch() ?: [];
-    $parsed = parse_record((string)($rec['content_md'] ?? ''));
+    $parsed = parse_record(crypt_dec_or((string)($rec['content_md'] ?? ''), ''));
     $res = validate_record($parsed);
     /* 打印/导出也是"使用"，必须留痕——病历被谁导出过，监管和患者追问时都要能答 */
     $u = current_user();
@@ -1781,7 +1784,7 @@ case 'ask': {
     $q = trim($_POST['q'] ?? '');
     if ($q === '') fail('问题为空');
     $st = $pdo->prepare('SELECT content_md FROM records WHERE case_id=?'); $st->execute([$cid]);
-    $rec = $st->fetchColumn();
+    $rec = crypt_dec_or((string)($st->fetchColumn() ?: ''), '');
     $msgs = $pdo->prepare('SELECT role, content FROM messages WHERE case_id=? AND role<>"system" ORDER BY id DESC LIMIT 40');
     $msgs->execute([$cid]);
     $ctx = array_reverse($msgs->fetchAll());
