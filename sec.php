@@ -117,6 +117,12 @@ table.t tr:hover td { background:#fafcff; }
     <div class="body" style="padding:8px 12px" id="offsite"><div class="empty">加载中…</div></div>
     <div id="drillOut"></div>
   </div>
+
+  <div class="card">
+    <h3>端口暴露面与补丁 <span class="n" id="expSum"></span></h3>
+    <div class="body" style="padding:0" id="exposure"><div class="empty">加载中…</div></div>
+    <div class="body" style="padding:8px 12px" id="patch"><div class="empty">加载中…</div></div>
+  </div>
 </div>
 
 <script>
@@ -136,6 +142,7 @@ function loadAll(){
     renderPolicy(j.cfg);
     window._offsite = j.offsite || null;
     renderBackup(j.backup || []);
+    renderExposure(j.exposure || null, j.patch || null);
     $('roleChip').textContent = '当前：' + (ROLE_CN[j.me && j.me.role] || '');
   });
   fetch(A+'sec_selfcheck').then(function(r){return r.json();}).then(function(j){ renderSelfcheck(j); });
@@ -283,6 +290,43 @@ function renderBackup(list){
 
 /* 异地副本：本机（运营者电脑）每天拉一份走。回执是"本机自述"，所以页面上把三件事分开显示——
  * 拉过没有、拉的是不是当前这份、是不是过期。三者混成一句"已备份"等于没说。 */
+function renderExposure(e, p){
+  var box = $('exposure'); if (!box) return;
+  if (!e) { box.innerHTML = '<div class="empty">加载中…</div>'; }
+  else {
+    $('expSum').textContent = e.summary || '';
+    var h = '<table class="t mtcard"><thead><tr><th style="width:64px">端口</th><th style="width:150px">服务</th>'
+      + '<th style="width:110px">绑定</th><th style="width:92px">判定</th><th>说明</th></tr></thead><tbody>';
+    (e.ports||[]).forEach(function(x){
+      var tag = x.verdict === 'bad' ? '<span class="tag r">暴露不当</span>'
+        : (x.verdict === 'warn' ? '<span class="tag y">需知情</span>' : '<span class="tag g">正常</span>');
+      h += '<tr><td data-l="端口" class="mono">' + esc(x.port) + '</td>'
+        + '<td data-l="服务">' + esc(x.service) + '</td>'
+        + '<td data-l="绑定" class="mono">' + esc(x.bind) + '</td>'
+        + '<td data-l="判定">' + tag + '</td>'
+        + '<td data-l="说明" class="gap">' + esc(x.note||'—') + '</td></tr>';
+    });
+    h += '</tbody></table>';
+    box.innerHTML = h;
+  }
+  var pb = $('patch'); if (!pb) return;
+  if (!p || !p.scanned) {
+    pb.innerHTML = '<div class="hint">补丁状态：<span class="tag d">未采集</span> '
+      + esc((p && p.note) || '') + '　（cron 每日采集 <span class="mono">scripts/patch_scan.sh</span>）</div>';
+    return;
+  }
+  var tg = p.ok ? '<span class="tag g">无待更新</span>'
+    : (p.stale ? '<span class="tag y">结果已过期</span>' : '<span class="tag y">待更新 ' + esc(p.total) + ' 个</span>');
+  var t = '<div class="hint">补丁状态 ' + tg + '　采集于 ' + esc(p.at || '—')
+    + (p.os ? '　系统 ' + esc(p.os) : '') + '　' + esc(p.note || '') + '</div>';
+  if (p.samples && p.samples.length) {
+    t += '<div style="font-size:11.5px;color:#888;margin-top:4px">示例：' + esc(p.samples.join('、')) + '</div>';
+  }
+  t += '<div style="font-size:11.5px;color:#999;margin-top:4px">不自动安装：CentOS Stream 是滚动发行版，'
+    + '自动升级可能动到 PHP/MySQL，装不装由人定（<span class="mono">dnf upgrade</span>）</div>';
+  pb.innerHTML = t;
+}
+
 function renderOffsite(o){
   var box = $('offsite');
   if (!box) return;

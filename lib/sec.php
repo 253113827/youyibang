@@ -265,6 +265,21 @@ function sec_stats(PDO $pdo): array {
  * 每项：分组/条款/结论（满足/部分满足/未满足）/证据/差距。结论按代码与线上实况给，
  * 不按"应该做了"给。 */
 function sec_selfcheck(): array {
+    /* 端口这一条的证据必须用实时盘点，不能写死——写死的端口清单迟早跟实际脱节，
+     * 这正是本项发现的：实际还开着 8888/8443/2224，自评却只报 80/443/22。 */
+    $exp = sec_exposure();
+    $pat = sec_patch_status();
+    $expList = [];
+    foreach ($exp['ports'] as $p) {
+        $expList[] = $p['port'] . '/' . $p['service'] . ($p['bind'] === '0.0.0.0' || $p['bind'] === '::' ? '(公网)' : '(本机)');
+    }
+    $expEv = '监听面来自 cron 采集（scripts/port_scan.sh 每 10 分钟跑 ss -lntp 写状态文件，含真实进程名；不在 PHP 里读 /proc——站点 open_basedir 白名单不含 /proc，而那份配置归宝塔面板管，面板保存设置时会重写）：'
+        . '采集于 ' . ($exp['at'] !== '' ? $exp['at'] : '未采集') . '，共 ' . $exp['total'] . ' 个端口在听——'
+        . implode('、', $expList)
+        . '。判定口径写死在 sec_port_known()：必须公网的只有 80/443，SSH 22 需保留，数据库与内部服务应只绑本机。';
+    $expGap = $exp['bad'] > 0
+        ? $exp['summary'] . '；另 SSH 端口仍是 22（未改端口）、来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）'
+        : 'SSH 端口仍是 22（未改端口）；来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）';
     return [
         ['g' => '身份鉴别', 'k' => '口令复杂度与定期更换', 'st' => '满足',
          'ev' => 'lib/sec.php sec_pw_check()：长度/字符类/弱口令/含账号名/历史重复五道校验；sec_config 可配长度、类数、有效期',
@@ -293,12 +308,14 @@ function sec_selfcheck(): array {
         ['g' => '安全审计', 'k' => '留存不少于 6 个月', 'st' => '满足',
          'ev' => 'audit_keep_days 默认 180；sec_purge() 按留存期清理登录日志，业务审计不删',
          'gap' => '清理需 cron 触发，未自动跑时日志只增不减'],
-        ['g' => '入侵防范', 'k' => '最小化服务与端口', 'st' => '部分满足',
-         'ev' => '对外仅 80/443（nginx）+ 22（SSH）；SSH 已收敛到只认密钥：PasswordAuthentication no、PermitRootLogin prohibit-password、MaxAuthTries 3、LoginGraceTime 20（drop-in 10-youyibang.conf，实测密码登录被拒、密钥登录可用）',
-         'gap' => 'SSH 端口仍是 22（未改端口）；来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）；面板端口未收敛'],
-        ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => '部分满足',
-         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义',
-         'gap' => '无自动化补丁与漏洞扫描，靠人工升级'],
+        ['g' => '入侵防范', 'k' => '最小化服务与端口', 'st' => $exp['bad'] > 0 ? '部分满足' : '满足',
+         'ev' => $expEv . ' SSH 已收敛到只认密钥：PasswordAuthentication no、PermitRootLogin prohibit-password、MaxAuthTries 3、LoginGraceTime 20（drop-in 10-youyibang.conf，实测密码登录被拒、密钥登录可用）',
+         'gap' => $expGap],
+        ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => $pat['scanned'] && $pat['total'] === 0 ? '满足' : '部分满足',
+         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义；补丁状态由 cron 每日采集（dnf check-update 计数，采集时间 ' . ($pat['at'] !== '' ? $pat['at'] : '未采集') . '）：' . $pat['note'],
+         'gap' => $pat['scanned'] && $pat['total'] === 0
+             ? '无漏洞扫描器（靠发行版仓库自身的更新）'
+             : '待更新 ' . $pat['total'] . ' 个包，按需人工升级——CentOS Stream 是滚动发行版，自动升级可能动到 PHP/MySQL，故不自动装；无漏洞扫描器'],
         ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '满足',
          'ev' => 'HTTPS 已启用并强制跳转（http 301 → https）+ HSTS max-age=31536000; includeSubDomains（实测响应头下发；m./api. 子域原先解析到服务器却落到宝塔默认页、无证书，已加进 vhost 与证书 SAN，实测 m. 进移动端工作台、api. 进开放接口、五个域名证书链均通过）',
          'gap' => 'HSTS 未带 preload（首次访问仍可能明文一次）；preload 提交后撤销要等数月，故先观察不急着加'],
@@ -531,4 +548,128 @@ function sec_backup_now(): array {
     $latest = $st[0]['files'][0] ?? null;
     $fresh = $latest && (time() - $latest['mtime']) < 120;
     return ['ok' => $fresh, 'output' => $last, 'latest' => $latest, 'error' => $fresh ? '' : '备份未生成，请查看 /var/log/yyb_backup.log'];
+}
+
+/* ============ 端口暴露面 ============
+ * 数据源是 cron 采集的 port_state.json（scripts/port_scan.sh 每 10 分钟写一次），不是 PHP 现读现算。
+ * 为什么不在 PHP 里读 /proc/net/tcp：站点 open_basedir 白名单是
+ * /www/wwwroot/youyibang.com/:/tmp/:/www/backup/，不含 /proc——而那份配置归宝塔面板管，
+ * 面板保存站点设置时会重写它，手工把 /proc 加进去迟早被冲掉，不能当长期方案。
+ * 为什么不在 PHP 里跑 ss：www 用户下 ss -p 看不到进程名（进程信息要 root），等于白跑。
+ * cron 以 root 采集，能拿到"哪个进程占着这个端口"，页面就不用猜。 */
+function sec_port_state(): array {
+    $f = '/www/backup/yyb/port_state.json';
+    if (!is_file($f)) return ['scanned' => false, 'at' => '', 'ports' => [], 'stale' => true];
+    $j = json_decode((string)@file_get_contents($f), true);
+    if (!is_array($j)) return ['scanned' => false, 'at' => '', 'ports' => [], 'stale' => true];
+    $at = (string)($j['at'] ?? '');
+    /* 30 分钟没更新按过期处理：端口变了页面还报旧状态比不报更糟 */
+    $stale = $at === '' || (time() - strtotime($at)) > 1800;
+    return ['scanned' => true, 'at' => $at, 'ports' => (array)($j['ports'] ?? []), 'stale' => $stale];
+}
+
+function sec_port_known(): array {
+    /* 期望暴露范围：public=必须公网可达 / local=只应本机 / panel=公网可达但需知情
+     * 这份清单是按线上实际监听面逐项认出来的，不是照教科书抄的：888 是宝塔的 phpMyAdmin，
+     * 7000/7500/8080/8015/8443/2222/2223/2224/19170 都是 frps 穿透占的，
+     * 18770~18792 是 SSH 会话进程（sshd: root）开的临时端口——会话断开就消失，不算常驻服务。 */
+    return [
+        80    => ['nginx HTTP', 'public'],
+        443   => ['nginx HTTPS', 'public'],
+        22    => ['SSH', 'public'],
+        888   => ['宝塔 phpMyAdmin', 'panel'],
+        8888  => ['宝塔面板', 'panel'],
+        7000  => ['frps 穿透', 'panel'],
+        7500  => ['frps 穿透', 'panel'],
+        8080  => ['frps 穿透', 'panel'],
+        8015  => ['frps 穿透', 'panel'],
+        8443  => ['frps 穿透', 'panel'],
+        2222  => ['frps 穿透', 'panel'],
+        2223  => ['frps 穿透', 'panel'],
+        2224  => ['frps 穿透', 'panel'],
+        19170 => ['frps 穿透', 'panel'],
+        18770 => ['SSH 会话端口', 'public'],
+        18771 => ['SSH 会话端口', 'public'],
+        18781 => ['SSH 会话端口', 'public'],
+        18783 => ['SSH 会话端口', 'public'],
+        18792 => ['SSH 会话端口', 'public'],
+        3306  => ['MySQL', 'local'],
+        21    => ['FTP', 'local'],
+        25    => ['本地邮件', 'local'],
+        3210  => ['node 内部服务', 'local'],
+        18765 => ['python 内部服务', 'local'],
+        2375  => ['docker API', 'local'],
+        6379  => ['Redis', 'local'],
+        11211 => ['memcached', 'local'],
+    ];
+}
+
+/* 返回每个监听端口的暴露判定与汇总。判定口径写死在代码里，不让人凭记忆猜。 */
+function sec_exposure(): array {
+    $known = sec_port_known();
+    $st = sec_port_state();
+    $ports = [];
+    $bad = 0; $warn = 0; $okCnt = 0;
+    foreach ($st['ports'] as $r) {
+        $port = (int)($r['port'] ?? 0);
+        if ($port <= 0) continue;
+        $bind = (string)($r['bind'] ?? '?');
+        $proc = (string)($r['proc'] ?? '-');
+        $all = ($bind === '0.0.0.0' || $bind === '::' || $bind === '*');
+        /* 服务名优先用采集到的进程名（真实占用者），认不出来再用清单里的说明 */
+        $svc = ($proc !== '' && $proc !== '-') ? $proc : ($known[$port][0] ?? '未知服务');
+        $expect = $known[$port][1] ?? 'unknown';
+        $verdict = 'ok'; $note = '';
+        if ($expect === 'public') {
+            if ($all) { $note = '公网可达（应有）'; }
+            else { $verdict = 'warn'; $note = '只绑本机，外部访问不到'; }
+        } elseif ($expect === 'local') {
+            if ($all) { $verdict = 'bad'; $note = '应只绑本机，却对公网开放'; }
+            else { $note = '只绑本机（正确）'; }
+        } elseif ($expect === 'panel') {
+            if ($all) { $verdict = 'warn'; $note = '公网可达（管理面，需知情）'; }
+            else { $note = '只绑本机'; }
+        } else {
+            if ($all) { $verdict = 'warn'; $note = '未知服务对公网开放，需确认'; }
+            else { $note = '未知服务（内网）'; }
+        }
+        if ($verdict === 'bad') $bad++; elseif ($verdict === 'warn') $warn++; else $okCnt++;
+        $ports[] = ['port' => $port, 'bind' => $bind, 'proc' => $proc, 'service' => $svc,
+                    'expect' => $expect, 'verdict' => $verdict, 'note' => $note];
+    }
+    $public = 0;
+    foreach ($ports as $p) if ($p['bind'] === '0.0.0.0' || $p['bind'] === '::') $public++;
+    return ['ports' => $ports, 'bad' => $bad, 'warn' => $warn, 'ok' => $okCnt,
+            'public' => $public, 'total' => count($ports),
+            'scanned' => $st['scanned'], 'at' => $st['at'], 'stale' => $st['stale'],
+            'summary' => !$st['scanned'] ? '端口状态未采集（cron scripts/port_scan.sh）'
+                : ($st['stale'] ? '端口状态已过期（超过 30 分钟未采集）'
+                : ($bad > 0 ? $bad . ' 个端口暴露不当（应只本机却对公网开放）'
+                : ($warn > 0 ? '无暴露不当，' . $warn . ' 个需知情' : '监听面收敛正常')))];
+}
+
+
+/* ============ 补丁状态 ============
+ * web 模式下跑不了 dnf（exec 虽可用，但一条 check-update 要好几秒且要元数据），
+ * 所以由 cron 每日采集写入状态文件，页面只读文件。读不到就报"未采集"，不假装 0 个待更新。 */
+function sec_patch_status(): array {
+    $f = '/www/backup/yyb/patch_state.json';
+    if (!is_file($f)) {
+        return ['scanned' => false, 'at' => '', 'total' => 0, 'ok' => false,
+                'note' => '未采集（cron scripts/patch_scan.sh 每日跑一次）'];
+    }
+    $j = json_decode((string)@file_get_contents($f), true);
+    if (!is_array($j)) {
+        return ['scanned' => false, 'at' => '', 'total' => 0, 'ok' => false, 'note' => '状态文件损坏'];
+    }
+    $total = (int)($j['total'] ?? 0);
+    $at = (string)($j['at'] ?? '');
+    $stale = $at !== '' && (time() - strtotime($at)) > 86400 * 2;
+    return ['scanned' => true, 'at' => $at, 'total' => $total,
+            'ok' => $total === 0 && !$stale,
+            'stale' => $stale,
+            'samples' => array_slice((array)($j['samples'] ?? []), 0, 8),
+            'os' => (string)($j['os'] ?? ''),
+            'note' => $stale ? '采集结果已过期（超过 2 天未更新）'
+                    : ($total > 0 ? '有 ' . $total . ' 个包待更新（按需人工升级，不自动装）' : '无待更新包')];
 }

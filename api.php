@@ -3163,9 +3163,16 @@ case 'sec_stats': {
     $s['selfcheck'] = sec_check_summary(sec_selfcheck());
     $s['backup'] = sec_backup_status();
     $s['offsite'] = sec_offsite_status($pdo);
+    $s['exposure'] = sec_exposure();
+    $s['patch'] = sec_patch_status();
     $s['me_expired'] = sec_pw_expired($pdo, (int)current_user()['uid']);
     $s['me'] = current_user();
     ok($s);
+}
+case 'sec_exposure': {
+    /* 单独入口：盘点监听面与补丁状态（不掺在 sec_stats 的大对象里，便于直接核对） */
+    require_perm('sec_view');
+    ok(['exposure' => sec_exposure(), 'patch' => sec_patch_status()]);
 }
 case 'sec_selfcheck': {
     require_perm('sec_view');

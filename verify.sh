@@ -565,7 +565,56 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         fi
         if ssh -o BatchMode=yes -o PubkeyAuthentication=no -o PreferredAuthentications=password              -o StrictHostKeyChecking=no root@127.0.0.1 true 2>/dev/null; then bad "密码登录仍被接受（设置未真生效）"; else ok "密码登录实测被拒"; fi
     else bad "无 sshd 可查（跳过 SSH 收敛检查）"; fi
+
+    echo "== 24b. 端口暴露面（最小化服务与端口）=="
+    # 历史缺陷：数据库 3306 绑在 *（全接口），云安全组又放行全端口，等于把库门摆在公网上，
+    # 密码还是弱口令；FTP 一个账号都没有却占着明文协议端口开机自启；
+    # 自评里却写着"对外仅 80/443 + 22"，与实际（8888/8443/2224 等一堆）脱节。
+    L=$(ss -lnt 2>/dev/null | awk '{print $4}' | grep -E ':3306$' | head -1)
+    case "$L" in 127.0.0.1:3306|\[::1\]:3306) ok "MySQL 只绑本机（3306 不在公网）";; "") bad "查不到 3306 监听（MySQL 没起？）";; *) bad "MySQL 仍绑全接口（${L}），公网可直连数据库";; esac
+    if ss -lnt 2>/dev/null | awk '{print $4}' | grep -qE ':21$'; then
+        bad "FTP(21) 仍在监听——明文协议端口，无账号时应关掉"
+    else
+        ok "FTP(21) 已不监听（无账号、明文协议，关掉是对的）"
+    fi
+    # 采集与 cron：页面读的是采集文件，采集停了页面就会报"过期"——所以采集本身要能验
+    if [ -f /www/backup/yyb/port_state.json ]; then
+        age=$(( $(date +%s) - $(date -d "$(python3 -c 'import json;print(json.load(open("/www/backup/yyb/port_state.json"))["at"])')" +%s 2>/dev/null || echo 0) ))
+        if [ "$age" -lt 1800 ]; then ok "端口状态已采集（${age} 秒前）"; else bad "端口状态过期（${age} 秒未更新）"; fi
+    else bad "缺 port_state.json（端口采集没跑过）"; fi
+    cr=$(crontab -l 2>/dev/null | grep -c 'port_scan.sh' || true)
+    if [ "$cr" -ge 1 ]; then ok "端口采集已进 cron（每 10 分钟）"; else bad "端口采集未进 cron（页面数据会过期）"; fi
+    cr2=$(crontab -l 2>/dev/null | grep -c 'patch_scan.sh' || true)
+    if [ "$cr2" -ge 1 ]; then ok "补丁采集已进 cron（每日）"; else bad "补丁采集未进 cron"; fi
+    ex=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+         "https://youyibang.com/api.php?act=sec_exposure")
+    if echo "$ex" | grep -q '"scanned":true'; then ok "暴露面接口在位（返回已采集的端口清单）"; else bad "暴露面接口异常：$ex"; fi
+    if echo "$ex" | grep -q '"bad":0'; then ok "无「应只本机却对公网开放」的端口"; else bad "有端口暴露不当：$ex"; fi
 fi
+
+echo "== 25. 端口暴露面与补丁状态（实现单点）=="
+# 口径：数据由 cron 采集、页面只读文件——不在 PHP 里读 /proc（站点 open_basedir 不含 /proc，
+# 且那份配置归宝塔面板管，面板保存设置会重写），也不在 PHP 里跑 ss（www 用户看不到进程名）。
+if [ -f scripts/port_scan.sh ] && grep -qF 'ss -lntp' scripts/port_scan.sh; then ok "端口采集脚本在位（root 跑 ss，能拿进程名）"; else bad "缺 scripts/port_scan.sh"; fi
+if [ -f scripts/patch_scan.sh ] && grep -qF 'check-update' scripts/patch_scan.sh; then ok "补丁采集脚本在位（dnf check-update 计数）"; else bad "缺 scripts/patch_scan.sh"; fi
+if grep -qF 'function sec_port_state' lib/sec.php && grep -qF 'port_state.json' lib/sec.php; then ok "页面侧只读采集文件（不在 PHP 里读 /proc）"; else bad "页面侧数据源不是采集文件"; fi
+if grep -qF 'function sec_port_known' lib/sec.php && grep -qF 'function sec_exposure' lib/sec.php; then ok "暴露面判定口径单点（sec_port_known/sec_exposure）"; else bad "暴露面判定缺单一实现"; fi
+if grep -qF 'function sec_patch_status' lib/sec.php; then ok "补丁状态读取单点"; else bad "缺补丁状态读取"; fi
+# cron 的 PATH 只有 /usr/bin:/bin，而 ss 在 /usr/sbin——脚本必须自己补 PATH，
+# 否则"手工跑得好、cron 里报无 ss"（本项实测踩过：23:20 那次 cron 就这样失败）
+if grep -qF '/usr/sbin' scripts/port_scan.sh && grep -qF '/usr/sbin' scripts/patch_scan.sh; then ok "两个采集脚本都补了 PATH（cron 里能找到 ss/dnf）"; else bad "采集脚本没补 PATH（cron 里会找不到命令）"; fi
+# 采集失败不写假数据：读不到就报"未采集"，不能默默按 0 个待更新算
+if grep -qF "'scanned' => false" lib/sec.php; then ok "采集缺失时报「未采集」（不假装 0 个待更新）"; else bad "采集缺失会被当成正常"; fi
+# 端口判定必须区分「应只本机」与「管理面」：一刀切会把 8888 面板误判成异常，也会把 3306 放过
+if grep -qF "'local'" lib/sec.php && grep -qF "'panel'" lib/sec.php; then ok "判定分级（public/local/panel/unknown）"; else bad "端口判定没有分级"; fi
+if grep -qF "case 'sec_exposure'" api.php; then ok "暴露面接口在位（挂 sec_view）"; else bad "缺 sec_exposure 接口"; fi
+if grep -qF "renderExposure" sec.php; then ok "安全中心显示暴露面（做了要看得见）"; else bad "安全中心看不到暴露面"; fi
+# 自评那条原先把证据写死成"对外仅 80/443 + 22"，与实际脱节——必须改成用实时盘点生成
+if grep -qF '实时盘点监听面' lib/sec.php || grep -qF '监听面来自 cron 采集' lib/sec.php; then ok "自评条款用实时数据（不写死端口清单）"; else bad "自评仍写死端口清单（会与实际脱节）"; fi
+# 只看真实代码，注释里引用原文（"写死的对外仅 80/443 迟早脱节"）不算
+if grep -vE '^[[:space:]]*#' lib/sec.php | grep -qF '对外仅 80/443'; then bad "自评里还留着「对外仅 80/443」的死文案"; else ok "自评无「对外仅 80/443」死文案"; fi
+# 补丁只采集不自动装，理由要写在代码里（否则下一个人会以为漏了自动化）
+if grep -qF '不自动安装' sec.php && grep -qF '滚动发行版' scripts/patch_scan.sh; then ok "补丁口径写明「只采集不自动装」及原因"; else bad "补丁口径没写明"; fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
