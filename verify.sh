@@ -362,8 +362,26 @@ if grep -qF 'p.id=(' api.php && grep -qF 'FROM stock_moves WHERE drug_id=m.drug_
 if grep -qF "d.type <> 'chinese'" api.php; then ok "批次勾稽排除饮片（饮片期初批次与总账不同口径，不造假 FAIL）"; else bad "批次勾稽含饮片（会天天报假 FAIL）"; fi
 if grep -qF '勾稽自检' stock.php && grep -qF "api('stock_check')" stock.php; then ok "库存页有勾稽自检入口"; else bad "库存页无勾稽入口（查了也看不见）"; fi
 
+echo "== 20. 重复建档合并 =="
+# 历史缺陷：建档没有强约束（手写建档、历史导入、微信自助三条路都能落新档案），同一个人落成两份档案后，
+# 就诊记录被拆到两边——患者自己看到半截病史、医生翻到的是两个"陌生人"，重复用药与漏随访都在这里生根。
+# 合并要三件事同时成立：口径（不能按手机号合）、范围（哪些表改挂）、证据（审计链不能动）。
+if grep -qF "case 'patient_dup_scan'" api.php && grep -qF "case 'patient_merge'" api.php; then ok "重复建档扫描与合并接口在位"; else bad "缺重复建档接口"; fi
+if grep -qF 'function patient_dup_scan' lib/merge.php && grep -qF 'confidence' lib/merge.php; then ok "扫描按置信度分级（硬重复/待确认分开）"; else bad "扫描未分级（会把撞名的当成同一个人）"; fi
+# 手机号单独相同不算重复：线上 300 多个手机号里有几十个是一家人共用一个号，按号合会把一家人合成一个人
+if grep -qF 'HAVING pc>1' lib/merge.php && grep -qF 'name_phone' lib/merge.php; then ok "判定只用姓名+手机/身份证，手机号单独相同不算重复"; else bad "判定含手机号单独匹配（会把一家人合成一个人）"; fi
+# 审计日志的 patient_id 进了行哈希，改一下整条链就判错——合并必须绕开它
+if grep -qF '行哈希' lib/merge.php && grep -qF '审计日志原样不动' lib/merge.php; then ok "合并绕开审计日志（patient_id 在行哈希里，动不得）"; else bad "未说明审计日志为何不改"; fi
+if ! grep -qF "'audit_logs'" lib/merge.php; then ok "改挂清单不含 audit_logs"; else bad "改挂清单混进了 audit_logs（会破坏哈希链）"; fi
+# 唯一键冲突：会员卡/标签/家庭成员/营销目标都有患者维度唯一键，直接改挂会撞 1062
+if grep -qF 'function patient_uk_map' lib/merge.php && grep -qF 'DELETE s FROM' lib/merge.php; then ok "唯一键冲突先清重复行再改挂（防 1062）"; else bad "缺唯一键冲突处理"; fi
+if grep -qF 'sealed_card' lib/merge.php && grep -qF '余额相加会凭空造钱' lib/merge.php; then ok "两边都有会员卡时不合并卡（余额相加会凭空造钱）"; else bad "会员卡合并口径缺失"; fi
+if grep -qF 'beginTransaction' lib/merge.php && grep -qF 'rollBack' lib/merge.php; then ok "合并全程事务，出错整体回滚"; else bad "合并无事务（会留半合状态）"; fi
+if grep -qF "audit_write('patient_merge'" api.php; then ok "合并留审计痕迹（谁把哪份并到哪份）"; else bad "合并无审计留痕"; fi
+if grep -qF 'dupScan' patients.php && grep -qF '合并到所选档案' patients.php; then ok "患者页有重复档案入口（人工确认才合）"; else bad "患者页无重复档案入口（查了也看不见）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 20. 线上冒烟 =="
+    echo "== 21. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -462,7 +480,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         if echo "$sk" | grep -q '"ok":true'; then ok "库存勾稽自检（总账/流水连续性/批次/负数均无异常）"; else bad "库存勾稽有异常：$sk"; fi
     fi
 
-    echo "== 21. 子域落地与证书覆盖 =="
+    echo "== 22. 子域落地与证书覆盖 =="
     # 历史缺陷：m./api. 两个子域解析到本机，但 vhost 的 server_name 里没有它们——请求落到宝塔默认页
     # （回 200 却写着 404 Not Found，看着像活着其实是死的），证书 SAN 也只有 apex/www/a，
     # 于是这两个子域连 HTTPS 都建不起来。这类"解析了但没配"比没解析更难发现：DNS 正常、ping 通、
@@ -487,7 +505,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     mh=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --resolve "m.youyibang.com:80:127.0.0.1" "http://m.youyibang.com/")
     case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（$mh）";; esac
 
-    echo "== 22. SSH 收敛 =="
+    echo "== 23. SSH 收敛 =="
     # 历史缺陷：PermitRootLogin yes + PasswordAuthentication yes，等于把 root 交给公网字典攻击。
     # 收敛到「只认密钥」之后，暴力破解试密码全部落空（攻击者绝大多数只试密码）。
     # 这里连「设置对不对」和「实际效果」都验：只看 sshd -T 会被 drop-in 加载顺序骗到——

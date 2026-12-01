@@ -31,7 +31,8 @@ require_once __DIR__ . '/lib/mkt.php';
 require_once __DIR__ . '/lib/comm.php';
 require_once __DIR__ . '/lib/wx.php';
 require_once __DIR__ . '/lib/sec.php';
-require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成的
+require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成但状态没跟上的 */
+require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -2635,6 +2636,35 @@ case 'patient_restore': {
     if ($pid <= 0) fail('缺少患者 ID');
     $pdo->prepare('UPDATE patients SET is_deleted = 0 WHERE id = ?')->execute([$pid]);
     ok(['restored' => $pid]);
+}
+
+/* ===== 患者重复建档：扫描候选 / 合并 =====
+ * 建档没有强约束（手写建档、历史导入、微信自助三条路都能落新档案），同一个人落成两份档案后，
+ * 就诊记录被拆到两边：患者自己在微诊所看到半截病史，医生翻到的是两个"陌生人"。
+ * 口径见 lib/merge.php 文件头——手机号不能单独作判据（一家人共用一个号），所以只给候选不自动合。 */
+case 'patient_dup_scan': {
+    require_perm('patient_view');
+    $limit = max(1, min(500, (int)($_GET['limit'] ?? 200)));
+    try { ok(patient_dup_scan($pdo, $limit)); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+}
+case 'patient_merge': {
+    require_perm('patient_edit');
+    $keep = (int)($_POST['keep_id'] ?? 0);
+    $src  = (int)($_POST['merge_id'] ?? 0);
+    try { $r = patient_merge($pdo, $keep, $src); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    catch (Throwable $e) { fail('合并失败，已整体回滚：' . $e->getMessage()); }
+    $mv = [];
+    foreach ($r['moved'] as $t => $n) $mv[] = $t . ' ' . $n;
+    audit_write('patient_merge', 'patient', (string)$keep, [
+        'patient_id' => $keep,
+        'summary' => '合并重复档案：#'.$src.' 并入 #'.$keep
+            . '（改挂 ' . ($mv ? implode('、', $mv) : '无业务记录') . '；源档案已软删除'
+            . ($r['sealed_card'] ? '；源会员卡封存，余额 ' . $r['sealed_card']['balance'] . ' 未相加' : '') . '）',
+        'before' => $r['before'], 'after' => $r['after'],
+    ]);
+    ok($r);
 }
 
 /* 医案更新（index.php 编辑） */

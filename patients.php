@@ -55,6 +55,17 @@ body { background:#f5f6f7; }
   .ptable td::before { content:attr(data-l); color:#99a1ad; font-size:12px; flex:none; margin-right:10px; }
   .mgrid { grid-template-columns:1fr; }
 }
+.dgrp { border:1px solid #e6e9ee; border-radius:10px; padding:10px 12px; margin-bottom:10px; background:#fff; }
+.dgrp .gh { font-size:13px; font-weight:600; color:#1f2d3d; margin-bottom:4px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.dgrp .cf-high { background:#e8f7ee; color:#1f6f43; padding:1px 7px; border-radius:8px; font-size:11px; font-weight:600; }
+.dgrp .cf-mid { background:#fff4e0; color:#a86800; padding:1px 7px; border-radius:8px; font-size:11px; font-weight:600; }
+.dgrp .gn { font-size:12px; color:#66707a; margin-bottom:8px; }
+.dgrp table { width:100%; border-collapse:collapse; font-size:12px; }
+.dgrp td { padding:5px 6px; border-bottom:1px solid #f2f4f6; }
+.dgrp tr:last-child td { border-bottom:0; }
+.dgrp .keep { color:#1f6f43; font-weight:600; }
+.mbox.wide { width:min(880px,96vw); }
+.duptip { font-size:12px; color:#66707a; background:#f7f9fa; border-radius:8px; padding:8px 10px; margin-bottom:12px; line-height:1.6; }
 </style>
 <link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
@@ -67,6 +78,7 @@ body { background:#f5f6f7; }
     <input type="search" id="q" placeholder="搜索姓名/电话/身份证/建档号/拼音简拼" title="支持拼音简拼，如 lcx 可搜到「李晨曦」" oninput="clearTimeout(window._qt);window._qt=setTimeout(load,300)">
     <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="showDel" onchange="load()" style="width:auto">含已删除</label>
     <button class="btn primary sm" onclick="openEdit(0)">＋ 新增患者</button>
+    <button class="btn sm" onclick="dupScan()">🔍 重复档案</button>
   </div>
   <div class="stats" id="stats"></div>
   <div class="filters">
@@ -102,6 +114,17 @@ body { background:#f5f6f7; }
     <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
       <button class="btn gray sm" onclick="closeEdit()">取消</button>
       <button class="btn primary sm" onclick="save()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="mDup">
+  <div class="mbox wide">
+    <h3>🔍 重复档案</h3>
+    <div class="duptip" id="dupTip">扫描中…</div>
+    <div id="dupList"></div>
+    <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
+      <button class="btn gray sm" onclick="closeDup()">关闭</button>
     </div>
   </div>
 </div>
@@ -182,7 +205,79 @@ async function restore(id) {
   await fetch(A + 'patient_restore', { method: 'POST', body: fd });
   load();
 }
+/* ---- 重复档案：扫描候选 + 人工确认后合并 ----
+ * 不自动合：手机号在线上大量被一家人共用，只按号合会把一家人合成一个人。
+ * 所以每组的保留对象由人点选，点错了还能靠源档案的软删除 + 审计记录追回来。 */
+async function dupScan() {
+  $('mDup').classList.add('show');
+  $('dupTip').textContent = '扫描中…';
+  $('dupList').innerHTML = '';
+  const r = await fetch(A + 'patient_dup_scan'); const j = await r.json();
+  if (!j.ok) { $('dupTip').textContent = '扫描失败：' + (j.error || ''); return; }
+  const st = j.stats || {};
+  $('dupTip').innerHTML = `共 ${st.total || 0} 份档案、${st.phones || 0} 个手机号。`
+    + `其中 <b>${st.shared_phone || 0}</b> 个手机号下挂了不止一个姓名（一家人共用号）——`
+    + `所以合并只按「姓名+手机」或「身份证」判定，手机号单独相同不算重复。`
+    + ` 本次找到硬重复 <b>${st.hard || 0}</b> 组、待确认 <b>${st.soft || 0}</b> 组。`;
+  if (!(j.groups || []).length) {
+    $('dupList').innerHTML = '<div style="color:#99a1ad;font-size:13px;padding:10px 0">没有发现重复档案。</div>';
+    return;
+  }
+  $('dupList').innerHTML = (j.groups || []).map((g, gi) => {
+    const cf = g.confidence === 'high'
+      ? '<span class="cf-high">硬重复</span>' : '<span class="cf-mid">待确认</span>';
+    const rows = (g.patients || []).map((p, pi) => `<tr>
+      <td><input type="radio" name="kp${gi}" value="${p.id}" ${pi === 0 ? 'checked' : ''} style="width:auto"></td>
+      <td>#${p.id}</td>
+      <td><b>${esc(p.name)}</b> ${esc(p.gender || '')} ${esc(p.age || '-')}岁</td>
+      <td>${esc(p.phone || '-')}</td>
+      <td>${esc(p.id_card || '-')}</td>
+      <td>${esc(p.archive_no || '-')}</td>
+      <td>${p.visit_cnt || 0} 次就诊</td>
+      <td>${esc((p.created_at || '').slice(0, 10))}</td>
+    </tr>`).join('');
+    return `<div class="dgrp">
+      <div class="gh">${cf} <span>${esc(g.key)}</span></div>
+      <div class="gn">${esc(g.note)}　·　勾选要<b>保留</b>的那份档案，其余并入它</div>
+      <table>
+        <thead><tr><th style="width:28px">保留</th><th>档案号</th><th>姓名/性别/年龄</th><th>电话</th><th>身份证</th><th>建档号</th><th>就诊</th><th>建档日期</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div style="margin-top:8px;text-align:right">
+        <button class="btn primary sm" onclick="dupMerge(${gi})">合并到所选档案</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+function closeDup() { $('mDup').classList.remove('show'); }
+async function dupMerge(gi) {
+  const sel = document.querySelector('input[name="kp' + gi + '"]:checked');
+  if (!sel) return alert('请先勾选要保留的档案');
+  const keep = parseInt(sel.value, 10);
+  const ids = Array.from(document.querySelectorAll('input[name="kp' + gi + '"]')).map(e => parseInt(e.value, 10));
+  const others = ids.filter(x => x !== keep);
+  if (!others.length) return;
+  if (!confirm('把 ' + others.map(x => '#' + x).join('、') + ' 并入 #' + keep + '？\n'
+    + '就诊/收费/随访等业务记录会改挂到保留档案，被并档案随后软删除（可恢复）。\n'
+    + '审计日志不改写——它记的是当时针对哪份档案，改一下整条哈希链就验不过了。')) return;
+  for (const src of others) {
+    const fd = new FormData();
+    fd.append('keep_id', keep); fd.append('merge_id', src);
+    const r = await fetch(A + 'patient_merge', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) { alert('合并 #' + src + ' 失败：' + (j.error || '') + '\n已完成的会保留，未完成的不动。'); break; }
+    const mv = Object.entries(j.moved || {}).map(([t, n]) => t + ' ' + n).join('、') || '无业务记录';
+    if (j.sealed_card) {
+      alert('提示：# 的会员卡有余额 ¥' + j.sealed_card.balance + '，两边都有卡时不合并卡，'
+        + '源卡（' + j.sealed_card.card_no + '）随源档案封存，需要人工处置。');
+    }
+    console.log('merged', src, '->', keep, mv);
+  }
+  dupScan(); load();
+}
 load();
+/* 深链接：patients.php?dup=1 直接打开重复档案面板（便于把"去查重复"发给人） */
+if (new URLSearchParams(location.search).get('dup') === '1') dupScan();
 </script>
 </body>
 </html>

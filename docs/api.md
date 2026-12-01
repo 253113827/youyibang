@@ -2366,3 +2366,46 @@ php scripts/repair_fee.php --apply    # 写库
 
 - 就诊本身挂起（挂号日期已过、就诊仍未完成，实测 23 条）只报不修——是患者没看完还是没人点完成，得人看。
 - 存量旧数据的修复靠「同手机号 + 日期 + 已完成就诊」推断，没有原始凭据；一条就诊最多认领一条预约。
+
+## 患者重复建档合并（2026-12-01 晚）
+
+### 接口
+
+| act | 方法 | 权限 | 参数 | 返回 |
+| --- | --- | --- | --- | --- |
+| `patient_dup_scan` | GET | `patient_view` | `limit`（默认 200，上限 500） | `groups[]`（`key_type`/`key`/`confidence`/`ids`/`patients[]`/`note`）+ `stats` + `ref_tables` |
+| `patient_merge` | POST | `patient_edit` | `keep_id`（保留）、`merge_id`（被并） | `keep_id`/`src_id`/`moved{表:条数}`/`conflicts{表:条数}`/`filled[]`/`allergy_appended`/`sealed_card`/`before`/`after` |
+
+`confidence` 只有两档：`high`（姓名+手机完全相同，或身份证相同）与 `mid`（同名异号）。同号异名不进候选——线上 337 个手机号里有 39 个是一家人共用的，按号合会把一家人合成一个人。
+
+### 合并口径
+
+- 改挂 22 张带 `patient_id` 的业务表（清单单一实现在 `lib/merge.php` 的 `patient_ref_tables()`）。
+- **审计日志不改写**：`audit_logs.patient_id` 进了行哈希（`audit_row_hash`），改一下整条链就判错。合并另写一条 `action=patient_merge` 审计，前后值 + 改了哪些表。
+- 唯一键冲突（`member_cards`/`mkt_targets`/`patient_family`/`patient_tag_links`）先删源档案里"目标已有"的行再改挂；会员卡两边都有时不合并卡，源卡封存并在 `sealed_card` 报出来。
+- 档案资料只做"目标为空才补"；过敏史两边都有内容且不同时两份都留。首末就诊时间取并集。
+- 源档案软删除、note 写「已并入 #目标ID」——已软删的不能再并一次（幂等闸门）。
+- 全程一个事务，出错整体回滚。
+
+### 错误返回
+
+`缺少档案 ID` / `保留档案与被并档案是同一个，不用合并` / `保留档案 #X 不存在` / `被并档案 #X 不存在` / `被并档案 #X 已软删除，先恢复再合并`。
+
+### 页面入口
+
+`patients.php` 的「🔍 重复档案」按钮；深链接 `patients.php?dup=1` 直接打开面板。每组勾选保留哪份后点「合并到所选档案」，确认框写明改挂范围与"审计日志不动"的理由。
+
+### 实测（线上）
+
+- 扫描：硬重复 1 组（身份证相同、姓名不同）、待确认 4 组（同名异号），与直接查库结果一致。
+- 合并：`moved={visits:1,followup_tasks:1,patient_tag_links:1}`、`conflicts={patient_tag_links:1}`；过敏史追加；`sealed_card=null`；二次合并被拒。
+- 审计链 `ok=true broken=0`；清理后 37 号就诊数回到 60，测试档案 0 残留。
+- `verify.sh` 第 20 组十项静态检查，在线组顺延为 21/22/23。本地与线上均 `RESULT: PASS（0 项失败）`。
+
+### 已知边界
+
+- 不自动合并：硬重复在真实数据里是 0，"看起来一样"不等于"是同一个人"；同名异号到底是换号还是撞名，程序判断不了。
+- 姓名错字、换号没留旧号、身份证为空的人找不出来，只能人工搜。
+- 新增带 `patient_id` 的表必须同步 `patient_ref_tables()`，否则那张表的记录会留在被并档案上。
+- 审计不改写，所以按 `patient_id` 查审计时合并前的记录仍挂在被并档案 id 上，查"这个人全部审计"要查两个 id。
+- 恢复源档案只适用于"合错了要拆回来"，拆回来需要手工改挂，没有自动反向合并。
