@@ -278,6 +278,13 @@ if grep -q "UNIQUE KEY \`uk_name\`" sql/migrate_acupoints.sql && grep -q "INSERT
 if grep -qF "case 'acupoint_list'" api.php && grep -qF "require_perm('therapy_view');" api.php; then ok "选穴字典接口在位且挂 therapy_view（各角色可读）"; else bad "选穴字典接口缺失或权限过窄"; fi
 if grep -qF 'list="acupointDl"' reception.php && grep -qF "_loadAcupoints" reception.php; then ok "接诊页外治穴位有标准提示（仍允许自由填写）"; else bad "接诊页外治穴位无提示"; fi
 if grep -qF "\$isExt" api.php && grep -qF "<th>穴位/部位</th>" api.php; then ok "处方笺外治单列（印穴位与手法，不再套西药列头）"; else bad "处方笺外治仍套西药列头（穴位没印）"; fi
+# 穴位图：光印名字患者看不懂「足三里」在哪儿，得给一张人体示意图。
+# 坐标是示意性的（归一化百分比），图只负责"大致部位"，精确取穴仍按定位文字——所以图上必须带这句话，
+# 不能让人把示意图当成解剖定位。定位不到的穴位（阿是穴等）要明写"未在图上标注"，不许静默漏掉。
+if grep -qF "\`map_pos\` varchar(16)" db.sql && [ -f sql/migrate_acupoint_map.sql ] && grep -qF "\`map_pos\`" sql/migrate_acupoint_map.sql; then ok "穴位字典有示意图坐标列（db.sql + 迁移幂等加列）"; else bad "缺穴位示意图坐标列（db.sql 或迁移）"; fi
+if [ "$(grep -c 'SET `map_pos`' sql/seed_acupoint_map.sql)" -ge 50 ]; then ok "坐标种子覆盖常见穴位（按 name 定位、复跑覆盖不新增行）"; else bad "坐标种子覆盖不全（少于 50 条）"; fi
+if grep -qF "FROM acupoints WHERE name IN" api.php && grep -qF "map_pos<>''" api.php && grep -qF 'r="1.7"' api.php; then ok "处方笺按字典坐标画穴位图（正/背面两栏）"; else bad "处方笺未按坐标画穴位图"; fi
+if grep -qF "未在图上标注" api.php && grep -qF "精确取穴以定位文字为准" api.php; then ok "图上标明示意性与未定位穴位（不静默漏穴）"; else bad "穴位图未说明示意性/漏穴未点名"; fi
 
 echo "== 17. 外治处方到理疗排期 =="
 # 历史缺陷：医生开了外治处方，理疗排期那边看不到——前台不知道有人要扎针，患者得自己提。

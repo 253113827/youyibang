@@ -504,6 +504,7 @@ CREATE TABLE IF NOT EXISTS `acupoints` (
   `location` varchar(255) NOT NULL DEFAULT '' COMMENT '定位',
   `indication` varchar(255) NOT NULL DEFAULT '' COMMENT '主治要点',
   `method` varchar(40) NOT NULL DEFAULT '' COMMENT '常用手法（针/灸/刺络/推拿等）',
+  `map_pos` varchar(16) NOT NULL DEFAULT '' COMMENT '人体示意图坐标：F/B:横%,纵%（F 正面，B 背面；空=不画）',
   `is_extra` tinyint(1) NOT NULL DEFAULT '0' COMMENT '经外奇穴/阿是穴',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),

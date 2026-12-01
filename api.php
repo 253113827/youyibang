@@ -6352,6 +6352,95 @@ case 'print_opd': {
                     : '<tr><th>#</th><th>药品/项目</th><th>用法</th><th>频次</th><th>剂量/天数</th><th>数量</th><th>金额</th></tr>'))
             . $rows . '</table>';
     }
+    /* 穴位示意图：处方笺上只有文字穴位，患者看不懂「足三里」在哪儿，医生口头说一遍回家就忘。
+     * 只画字典里配了坐标的穴位；坐标是示意性的（归一化百分比），精确取穴仍按定位文字。
+     * 双侧穴只标一侧——图上不画对称点，免得让人以为左右都得扎。 */
+    $acuHtml = '';
+    $acuNames = [];
+    foreach ($rx as $r) {
+        if ($r['type'] !== 'external') continue;
+        foreach (json_decode((string)$r['items'], true) ?: [] as $it) {
+            foreach (preg_split('/[、,，;；\/\s]+/u', (string)($it['point'] ?? '')) as $nm) {
+                $nm = trim($nm);
+                if ($nm !== '') $acuNames[$nm] = true;
+            }
+        }
+    }
+    if ($acuNames) {
+        $in = array_keys($acuNames);
+        $ast = $pdo->prepare('SELECT name, code, location, map_pos FROM acupoints WHERE name IN ('
+            . implode(',', array_fill(0, count($in), '?')) . ") AND map_pos<>'' ORDER BY id");
+        $ast->execute($in);
+        $pts = $ast->fetchAll();
+        $miss = array_values(array_diff($in, array_map(fn($x) => (string)$x['name'], $pts)));
+        $seq = 0; $front = ''; $back = ''; $legend = '';
+        foreach ($pts as $x) {
+            $mp = explode(':', (string)$x['map_pos']);
+            if (count($mp) !== 2) continue;
+            $xy = explode(',', (string)$mp[1]);
+            if (count($xy) !== 2) continue;
+            $seq++;
+            $ox = $mp[0] === 'B' ? 110 : 0;
+            $cx = round($ox + (float)$xy[0], 1);
+            $cy = round((float)$xy[1] * 1.8, 1);
+            /* 标签放到穴位外侧：右半侧的穴标签摆左边，免得挤出人体轮廓外 */
+            $lx = $cx + 3.2; $anchor = 'start';
+            if ((float)$xy[0] > 50) { $lx = $cx - 3.2; $anchor = 'end'; }
+            $dot = '<circle cx="' . $cx . '" cy="' . $cy . '" r="1.7" fill="#c0392b"/>'
+                . '<text x="' . round($lx, 1) . '" y="' . round($cy + 1.2, 1) . '" font-size="3.4" fill="#c0392b"'
+                . ' text-anchor="' . $anchor . '" font-family="sans-serif" font-weight="bold">' . $seq . '</text>';
+            if ($mp[0] === 'B') $back .= $dot; else $front .= $dot;
+            $legend .= '<li>' . $seq . '. ' . $e($x['name']) . ($x['code'] !== '' ? '（' . $e($x['code']) . '）' : '')
+                . '　' . $e($x['location']) . '</li>';
+        }
+        if ($seq > 0) {
+            /* 人体轮廓用描线拼，不画解剖细节：示意即可，细节越多越容易让人当成"就是这个位置"。
+             * 纵向按 1.8 拉伸，成品是 7.5 头身——早期版本腿只占 22%，看着像卡通，患者会怀疑图不准。 */
+            $fig = function ($ox) {
+                $X = function ($p) use ($ox) { return round($ox + $p, 1); };
+                $Y = function ($p) { return round($p * 1.8, 1); };
+                $s = '<g fill="#f4f1ea" stroke="#9a9a9a" stroke-width="0.6" stroke-linejoin="round">';
+                $s .= '<circle cx="' . $X(50) . '" cy="' . $Y(5.5) . '" r="5.3"/>';
+                $s .= '<path d="M' . $X(47) . ',' . $Y(10.5) . ' L' . $X(47) . ',' . $Y(13) . ' L' . $X(53) . ',' . $Y(13) . ' L' . $X(53) . ',' . $Y(10.5) . ' Z"/>';
+                $s .= '<path d="M' . $X(34) . ',' . $Y(13) . ' L' . $X(66) . ',' . $Y(13) . ' L' . $X(60) . ',' . $Y(24) . ' L' . $X(63) . ',' . $Y(40) . ' L' . $X(37) . ',' . $Y(40) . ' L' . $X(40) . ',' . $Y(24) . ' Z"/>';
+                /* 背面加一条脊柱虚线：否则正背面两张图一模一样，患者分不清哪张是哪面 */
+                if ($ox > 0) {
+                    $s .= '<line x1="' . $X(50) . '" y1="' . $Y(13) . '" x2="' . $X(50) . '" y2="' . $Y(40) . '" stroke="#c2b9a8" stroke-width="1" stroke-dasharray="2 2"/>';
+                }
+                $s .= '<g fill="none" stroke="#9a9a9a" stroke-width="4.6" stroke-linecap="round">';
+                $s .= '<polyline points="' . $X(34) . ',' . $Y(13) . ' ' . $X(29) . ',' . $Y(26) . ' ' . $X(28) . ',' . $Y(38) . ' ' . $X(26.5) . ',' . $Y(44) . '"/>';
+                $s .= '<polyline points="' . $X(66) . ',' . $Y(13) . ' ' . $X(71) . ',' . $Y(26) . ' ' . $X(72) . ',' . $Y(38) . ' ' . $X(73.5) . ',' . $Y(44) . '"/>';
+                $s .= '</g>';
+                /* 手和脚要画出来：不画的话手臂末端悬在半空，看着像断肢，患者会以为图没画完 */
+                $s .= '<g fill="#f4f1ea" stroke="#9a9a9a" stroke-width="0.6">';
+                $s .= '<ellipse cx="' . $X(26) . '" cy="' . $Y(45.5) . '" rx="2.6" ry="3.4"/>';
+                $s .= '<ellipse cx="' . $X(74) . '" cy="' . $Y(45.5) . '" rx="2.6" ry="3.4"/>';
+                $s .= '<ellipse cx="' . $X(40) . '" cy="' . $Y(78.6) . '" rx="2.8" ry="1.9"/>';
+                $s .= '<ellipse cx="' . $X(60) . '" cy="' . $Y(78.6) . '" rx="2.8" ry="1.9"/>';
+                $s .= '</g>';
+                $s .= '<g fill="none" stroke="#9a9a9a" stroke-width="6.4" stroke-linecap="round">';
+                $s .= '<polyline points="' . $X(44) . ',' . $Y(40) . ' ' . $X(43) . ',' . $Y(57) . ' ' . $X(42) . ',' . $Y(76) . '"/>';
+                $s .= '<polyline points="' . $X(56) . ',' . $Y(40) . ' ' . $X(57) . ',' . $Y(57) . ' ' . $X(58) . ',' . $Y(76) . '"/>';
+                $s .= '</g>';
+                $s .= '<g fill="none" stroke="#9a9a9a" stroke-width="3.2" stroke-linecap="round">';
+                $s .= '<line x1="' . $X(42) . '" y1="' . $Y(76) . '" x2="' . $X(38) . '" y2="' . $Y(78.5) . '"/>';
+                $s .= '<line x1="' . $X(58) . '" y1="' . $Y(76) . '" x2="' . $X(62) . '" y2="' . $Y(78.5) . '"/>';
+                $s .= '</g>';
+                return $s . '</g>';
+            };
+            $acuHtml = '<h2>穴位示意图</h2><div class="acumap">'
+                . '<svg viewBox="0 0 210 160" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="本次处方穴位示意图">'
+                . '<g>' . $fig(0) . '</g><g>' . $fig(110) . '</g>' . $front . $back
+                . '<text x="50" y="155" font-size="4" text-anchor="middle" fill="#555" font-family="sans-serif">正面</text>'
+                . '<text x="160" y="155" font-size="4" text-anchor="middle" fill="#555" font-family="sans-serif">背面</text>'
+                . '</svg>'
+                . '<ul class="aculegend">' . $legend . '</ul>'
+                . '<p class="acunote">红点为本次处方穴位；双侧穴只标一侧示意，另一侧按同法取穴。'
+                . '示意位置仅供辨认大致部位，精确取穴以定位文字为准。'
+                . ($miss ? '未在图上标注：' . $e(implode('、', $miss)) . '（无固定位置或按部位取穴）。' : '')
+                . '</p></div>';
+        }
+    }
     $aux = json_decode($rec['auxiliary_exam'] ?? '[]', true) ?: [];
     $trt = json_decode($rec['treatments'] ?? '[]', true) ?: [];
     $auxSum = 0.0; $trtSum = 0.0;
@@ -6442,6 +6531,11 @@ pre { white-space: pre-wrap; font: inherit; }
 .dchart td.hit { border-width: 2px; }
 .dchart th.qh { width: 8%; font-size: 8.5pt; }
 .dlegend { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
+.acumap { margin: 4px 0 6px; page-break-inside: avoid; }
+.acumap svg { width: 100%; max-height: 74mm; }
+.aculegend { list-style: none; margin: 2px 0 0; padding: 0; font-size: 8.5pt; line-height: 1.5;
+  columns: 2; column-gap: 8mm; }
+.acunote { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
 </style></head><body>
 <div class="noprint"><button onclick="window.print()">🖨 打印 / 另存为 PDF</button></div>
 <h1>有医帮 · 门诊病历及处方</h1>
@@ -6452,7 +6546,7 @@ pre { white-space: pre-wrap; font: inherit; }
 <h2>病历</h2><pre>主诉：' . $e(strip_ai_note($rec['chief_complaint'] ?? '无')) . "\n现病史：" . $e(strip_ai_note($rec['present_illness'] ?? '无')) . "\n过敏史：" . $e(strip_ai_note($rec['allergy_history'] ?? '无')) . "\n体格检查：" . $e(strip_ai_note($rec['physical_exam'] ?? '无')) . ($insLine ? "\n望诊：" . $e($insLine) : '') . "\n诊断：" . $e(strip_ai_note($rec['diagnosis'] ?? '无')) . '</pre>' . $dentalHtml . '
 ' . ($auxHtml ? '<h2>辅助检查</h2><p>' . $auxHtml . '</p>' : '') . '
 ' . ($trtHtml ? '<h2>治疗项目</h2><p>' . $trtHtml . '</p>' : '') . '
-' . $rxHtml . '
+' . $rxHtml . $acuHtml . '
 <p class="total">分项小计：药品 ¥' . number_format($grand - $auxSum - $trtSum, 2) . '｜辅助检查 ¥' . number_format($auxSum, 2) . '｜治疗项目 ¥' . number_format($trtSum, 2) . '</p>
 <p class="total">合计金额：¥' . number_format($grand, 2) . '</p>
 <p style="margin-top:30px">接诊医生：' . $e(labels_doctor((int)($p['doctor_id'] ?? 0), labels_doctor_map($pdo))) . '　医师签名：____________　　日期：' . $e(date('Y-m-d')) . '</p>

@@ -42,6 +42,13 @@ function fee_line_amount(array $it, string $type = '', int $doses = 1): float {
     if ($type === '') $type = (string)($it['type'] ?? 'western');
     $price = (float)($it['price'] ?? 0);
     $qty = (float)($it['qty'] ?? 0);
+    /* 外治的计量是「次数」不是「数量」：前端虽然把 qty 与 times 同步写，但历史数据/手工补录的条目
+     * 只有 times 没有 qty，直接按 qty 算会算出 0 元（金额一致性自检就会报错，患者拿到 0 元的单子）。
+     * 缺 qty 时回退 times；两者都没有才按 1 次。 */
+    if ($type === 'external' && $qty <= 0) {
+        $t = (float)($it['times'] ?? 0);
+        $qty = $t > 0 ? $t : 1;
+    }
     if ($price <= 0 || $qty <= 0) return 0.0;
     $d = $type === 'chinese' ? max(1, $doses) : 1;
     return round($price * $qty * $d, 2);
