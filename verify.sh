@@ -279,8 +279,18 @@ if grep -qF "case 'acupoint_list'" api.php && grep -qF "require_perm('therapy_vi
 if grep -qF 'list="acupointDl"' reception.php && grep -qF "_loadAcupoints" reception.php; then ok "接诊页外治穴位有标准提示（仍允许自由填写）"; else bad "接诊页外治穴位无提示"; fi
 if grep -qF "\$isExt" api.php && grep -qF "<th>穴位/部位</th>" api.php; then ok "处方笺外治单列（印穴位与手法，不再套西药列头）"; else bad "处方笺外治仍套西药列头（穴位没印）"; fi
 
+echo "== 17. 外治处方到理疗排期 =="
+# 历史缺陷：医生开了外治处方，理疗排期那边看不到——前台不知道有人要扎针，患者得自己提。
+# 这条链断了没人报错，只有"患者等半天"这种软故障。现在给出「待排期」清单并把患者/项目带进排期弹窗；
+# 时间与执行人由人定（脚本不猜），项目按名称包含关系匹配，对不上的标「未匹配项目」由前台手动选。
+if grep -qF "case 'therapy_opd_pending'" api.php && grep -qF "require_perm('therapy_view');" api.php; then ok "待排期接口在位（挂 therapy_view）"; else bad "缺待排期接口"; fi
+if grep -qF "p.type='external'" api.php && grep -qF "therapy_appointments" api.php; then ok "待排期按外治处方与理疗预约比对（已排期的不再出现）"; else bad "待排期未与理疗预约比对"; fi
+if grep -qF "procedure_name LIKE ?" api.php; then ok "项目按名称匹配字典（含包含关系）"; else bad "项目匹配缺失（无法预选项目）"; fi
+if grep -qF "openOpdPending" therapy.php && grep -qF "pickOpdPending" therapy.php; then ok "理疗页有「待排期的外治处方」入口并带入排期"; else bad "理疗页无待排期入口"; fi
+if grep -qF "preset" therapy.php; then ok "排期弹窗支持预填（患者/项目/备注）"; else bad "排期弹窗不支持预填"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 17. 线上冒烟 =="
+    echo "== 18. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true

@@ -145,7 +145,8 @@ $today = date('Y-m-d');
 
   <div class="card" id="tabAppt">
     <h3>📅 预约排期<span class="sp"></span>
-      <?php if ($canEdit): ?><button class="btn sm" onclick="openApptDlg(0)">＋ 新增预约</button><?php endif; ?>
+      <?php if ($canEdit): ?><button class="btn sm" onclick="openApptDlg(0)">＋ 新增预约</button>
+      <button class="btn sm ghost" onclick="openOpdPending()">🩺 待排期的外治处方</button><?php endif; ?>
     </h3>
     <div id="apptBox"><div class="empty">加载中…</div></div>
   </div>
@@ -355,7 +356,32 @@ function bindPick(inputId, listId, onPick) {
 }
 
 let PICK_PID = 0;
-async function openApptDlg(id) {
+/* 待排期的外治处方：医生开了外治但排期这边没预约，前台看不到就没人排。列出来点一条带入
+   排期弹窗——患者与项目预填，时间与执行人由前台定（脚本不猜时间）。 */
+async function openOpdPending() {
+  const j = await api('therapy_opd_pending');
+  if (!j.ok) return msg(j.error || '取待排期失败', false);
+  const rows = j.list || [];
+  if (!rows.length) return msg('近 30 天没有待排期的外治处方', true);
+  window._opdPending = rows;
+  const box = 'max-height:300px;overflow:auto;border:1px solid #dfe6e2;border-radius:6px';
+  const row = 'padding:8px 10px;font-size:13px;cursor:pointer;border-bottom:1px solid #f4f6f5';
+  showDlg('<h4>待排期的外治处方（' + rows.length + '）</h4>'
+    + '<div class="hint">医生已开外治处方、但理疗排期这边还没有对应预约。点一条带入排期：项目能按名称对上就预选，对不上由你选；时间与执行人由你定。</div>'
+    + '<div style="' + box + '">' + rows.map((r, i) => '<div style="' + row + '" onclick="pickOpdPending(' + i + ')">'
+      + esc(r.name) + ' · ' + esc(r.patient_name) + ' · ' + esc(r.point || '—') + ' ' + esc(r.method || '') + ' ×' + r.times
+      + ' <span style="color:#8a939b;font-size:12px">（就诊 ' + esc(r.visit_date) + (r.procedure_id ? '' : ' · 未匹配项目') + '）</span></div>').join('')
+    + '</div><div class="foot"><button class="btn ghost" onclick="closeDlg()">关闭</button></div>');
+}
+function pickOpdPending(i) {
+  const r = (window._opdPending || [])[i];
+  if (!r) return;
+  closeDlg();
+  openApptDlg(0, { patient_id: r.patient_id, patient_name: r.patient_name,
+    procedure_id: r.procedure_id || (DICT[0] ? DICT[0].id : 0),
+    note: (r.name + (r.point ? ' ' + r.point : '') + (r.method ? ' ' + r.method : '')).slice(0, 200) });
+}
+async function openApptDlg(id, preset) {
   PICK_PID = 0;
   let a = { patient_id: 0, procedure_id: DICT[0] ? DICT[0].id : 0, appt_date: DAY, appt_time: '09:00', therapist: '', note: '', patient_name: '' };
   if (id) {
@@ -363,6 +389,7 @@ async function openApptDlg(id) {
     if (cur) a = cur;
     PICK_PID = a.patient_id;
   }
+  if (preset) { a = Object.assign({}, a, preset); PICK_PID = preset.patient_id || 0; }
   showDlg('<h4>' + (id ? '预约改期 #' + esc(id) : '新增理疗预约') + '</h4>'
     + '<div class="hint">按项目时长自动算出结束时间；同一执行人在重叠时段已有预约会被拒（排期冲突检测）。</div>'
     + '<div class="row"><label>患者</label><div class="pick" style="flex:1">'

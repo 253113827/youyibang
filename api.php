@@ -5796,6 +5796,44 @@ case 'acupoint_list': {
     $st->execute($args);
     ok(['list' => $st->fetchAll(), 'q' => $q]);
 }
+/* 待排期的外治处方：医生开了外治（针灸/艾灸/拔罐…）但理疗排期那边还没有对应预约，
+ * 前台看不到就等于没人排。这里把近 30 天有外治处方、且按「同患者 + 就诊日期之后 + 项目名
+ * 包含关系」找不到预约的条目列出来，点一条带入排期弹窗——时间与执行人由人定，脚本不猜。
+ * 匹配是提示性的：项目名靠包含关系对（"针灸"对"针灸治疗"），对不上的由前台手动选项目。 */
+case 'therapy_opd_pending': {
+    require_perm('therapy_view');
+    $st = $pdo->prepare("SELECT p.id AS rx_id, p.visit_id, p.items, v.patient_id, v.registered_at, pt.name AS patient_name
+        FROM prescriptions p
+        JOIN visits v ON v.id = p.visit_id
+        JOIN patients pt ON pt.id = v.patient_id
+        WHERE p.type='external' AND v.registered_at >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+        ORDER BY v.registered_at DESC LIMIT 200");
+    $st->execute();
+    $procs = $pdo->query('SELECT id, name FROM procedure_dict ORDER BY id')->fetchAll();
+    $hasAppt = $pdo->prepare("SELECT COUNT(*) FROM therapy_appointments
+        WHERE patient_id=? AND appt_date >= DATE(?) AND appt_date <= DATE_ADD(DATE(?), INTERVAL 7 DAY)
+          AND status <> 'cancelled' AND (procedure_name LIKE ? OR ? LIKE CONCAT('%', procedure_name, '%'))");
+    $out = [];
+    foreach ($st->fetchAll() as $r) {
+        foreach (json_decode((string)$r['items'], true) ?: [] as $it) {
+            $nm = trim((string)($it['name'] ?? ''));
+            if ($nm === '') continue;
+            $hasAppt->execute([(int)$r['patient_id'], (string)$r['registered_at'], (string)$r['registered_at'], "%$nm%", $nm]);
+            if ((int)$hasAppt->fetchColumn() > 0) continue;
+            $pid = 0;
+            foreach ($procs as $pc) {
+                if ($pc['name'] === $nm || strpos((string)$pc['name'], $nm) !== false || strpos($nm, (string)$pc['name']) !== false) { $pid = (int)$pc['id']; break; }
+            }
+            $out[] = [
+                'visit_id' => (int)$r['visit_id'], 'patient_id' => (int)$r['patient_id'], 'patient_name' => (string)$r['patient_name'],
+                'name' => $nm, 'point' => (string)($it['point'] ?? ''), 'method' => (string)($it['method'] ?? ''),
+                'times' => (int)($it['times'] ?? 1), 'price' => (float)($it['price'] ?? 0),
+                'visit_date' => substr((string)$r['registered_at'], 0, 10), 'procedure_id' => $pid,
+            ];
+        }
+    }
+    ok(['list' => $out, 'n' => count($out)]);
+}
 case 'therapy_stats': {
     require_perm('therapy_view');
     $date = trim((string)($_GET['date'] ?? date('Y-m-d')));

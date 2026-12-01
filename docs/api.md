@@ -1091,6 +1091,7 @@ session_revalidate():
 | `therapy_dict` | `therapy_view` | 可开单项目（含时长/价格）与预约状态表 |
 | `acupoint_list` | `therapy_view` | 穴位字典（标准穴位：归经/定位/主治要点/常用手法，含经外奇穴与阿是穴）；可选 `q` 按名称/代码/归经模糊查。外治处方选穴提示用，**仍允许自由填写** |
 | `therapy_stats` | `therapy_view` | KPI：已预约/已到店/理疗中/今日完成/今日划扣次数/生效执行单/剩≤2 次待续 |
+| `therapy_opd_pending` | `therapy_view` | 待排期的外治处方（近 30 天 `type='external'` 处方逐条目与理疗预约比对，已排期的不列出；按 `procedure_dict` 名称包含关系预选 `procedure_id`，**仅提示**，时间与执行人由人定） |
 | `therapy_appt_list` | `therapy_view` | 按天排期（含状态中文与可用下一步） |
 | `therapy_appt_save` | `therapy_edit` | 新增预约 / 改期（含冲突检测），写审计 |
 | `therapy_appt_set_status` | `therapy_edit` | 预约状态流转，写审计 |
