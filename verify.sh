@@ -318,8 +318,20 @@ if grep -qF "preset" therapy.php; then ok "排期弹窗支持预填（患者/项
 if grep -qF "case 'therapy_slot_suggest'" api.php && grep -qF "status<>'cancelled'" api.php; then ok "时段建议接口在位（按当天已排期找空档，排除已取消）"; else bad "缺时段建议接口"; fi
 if grep -qF "suggestSlots" therapy.php && grep -qF "function pickSlot" therapy.php && grep -qF "只是建议" therapy.php; then ok "排期弹窗有建议入口（点了才填、可改）"; else bad "排期弹窗缺建议入口"; fi
 
+echo "== 18. 安全管理制度 =="
+# 等保「制度与记录」这一层原先只有零散文档，测评要一份能交出去的制度文件。
+# 制度不能只是口号：每条必须能指出"在系统哪个位置生效"，否则测评一问就露馅。
+SP=docs/security-policy.md
+if [ -f "$SP" ]; then
+    N=$(grep -c '^## ' "$SP")
+    if [ "$N" -ge 6 ]; then ok "制度文件在位且覆盖六章（总纲/人员/建设/运维/个人信息/检查考核）"; else bad "制度文件章节不足（$N 章）"; fi
+    if grep -q '^### 4.4' "$SP" && grep -q '^### 4.5' "$SP" && grep -q '^### 4.6' "$SP"; then ok "运维章含备份恢复/事件处置/应急预案（测评必查三项）"; else bad "运维章缺备份恢复/事件处置/应急预案"; fi
+    if grep -qF '制度与系统机制的对应表' "$SP"; then ok "制度附「制度—机制—举证位置」对照表（测评可举证）"; else bad "制度缺举证对照表（只有口号无法举证）"; fi
+    if grep -qF '异地链锚' "$SP" && grep -qF 'backup_pull.sh' "$SP"; then ok "制度写明异地副本与链锚（不写等于没做）"; else bad "制度未提异地副本/链锚"; fi
+else bad "缺 $SP"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 18. 线上冒烟 =="
+    echo "== 19. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
