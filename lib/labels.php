@@ -165,3 +165,37 @@ function labels_doctor(int $uid, array $map): string {
     if (isset($map[$uid]) && (string)$map[$uid] !== '') return (string)$map[$uid];
     return '医生#' . $uid;
 }
+
+/* 医生姓名快照：写入记录那一刻把「当时的名字」冻住。
+ * 为什么需要：姓名是实时解析的（真名→账号名→医生#id），医生改名后历史打印件跟着变——患者手上
+ * 那份纸质病历写着旧名，系统重打却是新名，两边对不上；审计上也没法证明「当时是谁接诊」。
+ * 快照不是缓存，是凭证：记的是记录发生那一刻的名字，之后不随改名。
+ * 取不到名字时返回空串（不是「医生#id」）：空串让打印侧回退实时解析，等真名补上后仍能正确显示；
+ * 存「医生#id」反而会把编号冻死，补了真名也不改。 */
+function labels_doctor_now(PDO $pdo, int $uid): string {
+    if ($uid <= 0) return '';
+    try {
+        $st = $pdo->prepare('SELECT username, real_name FROM users WHERE id=?');
+        $st->execute([$uid]);
+        $r = $st->fetch();
+        if ($r) {
+            $n = trim((string)($r['real_name'] ?? ''));
+            if ($n === '') $n = trim((string)($r['username'] ?? ''));
+            if ($n !== '') return $n;
+        }
+    } catch (Throwable $e) {
+        return '';
+    }
+    /* 内置管理员不在 users 表：只有它是已知常量时才有名字可取，否则留空给实时解析兜 */
+    if ($uid === 1 && defined('ADMIN_USER') && (string)ADMIN_USER !== '') return (string)ADMIN_USER;
+    return '';
+}
+
+/* 打印/历史取医生名：优先用记录上的姓名快照（当时是谁），没有快照才回退实时解析。
+ * 加列之前的历史行没有快照，回退是唯一选择；新行有快照，改名不再改写已出的单据。 */
+function labels_doctor_row(array $row, array $map): string {
+    $snap = trim((string)($row['doctor_name_snap'] ?? ''));
+    if ($snap !== '') return $snap;
+    $uid = (int)($row['doctor_id'] ?? $row['uid'] ?? 0);
+    return labels_doctor($uid, $map);
+}

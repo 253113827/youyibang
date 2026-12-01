@@ -152,6 +152,13 @@ if grep -q "接诊医生：" api.php; then ok "打印件带接诊医生姓名"; 
 # 接诊页历史必须由接口下发 doctor_name，而不是前端拼编号
 if grep -q "\$h\['doctor_name'\]" api.php && grep -q "v.doctor_name" reception.php; then
     ok "接诊页历史显示姓名（接口下发 doctor_name）"
+# 姓名快照：解析是实时的，医生改名后历史打印件会跟着变——患者手上那份是旧名、系统重打是新名，
+# 两边对不上，审计也证明不了「当时是谁」。快照要写入时冻结，打印/历史取用时优先快照。
+if grep -qF "function labels_doctor_now" lib/labels.php && grep -qF "function labels_doctor_row" lib/labels.php; then ok "姓名快照写入/取用单点在位（lib/labels.php）"; else bad "缺姓名快照单点"; fi
+if [ "$(grep -c 'doctor_name_snap) VALUES' api.php)" -ge 3 ]; then ok "三处就诊写入都带姓名快照（挂号/接诊/预约到诊）"; else bad "有就诊写入路径没带姓名快照"; fi
+if grep -qF "labels_doctor_row(\$v," api.php && grep -qF "labels_doctor_row(\$p," api.php; then ok "打印件优先取快照（改名不改写已出单据）"; else bad "打印件仍按实时名解析（改名会改写历史单据）"; fi
+if grep -qF 'doctor_name_snap' sql/migrate_visit_doctor_snap.sql && grep -qF 'doctor_name_snap' db.sql && [ -f scripts/backfill_doctor_snap.php ]; then ok "快照列有迁移脚本与回填脚本（幂等，回填走同一口径）"; else bad "缺快照迁移/回填"; fi
+if grep -qF 'doctor_name_snap' lib/importer.php && grep -qF 'doctor_name_snap' scripts/import_his.php; then ok "导入通道也写快照（口径不分裂）"; else bad "导入通道未写快照"; fi
 else
     bad "接诊页历史仍拼编号"
 fi

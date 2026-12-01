@@ -1747,7 +1747,7 @@ case 'export_ofd': {
     /* 签名区与归档信息 */
     $hashSrc = json_encode([$rec, $p['id'] ?? 0, $vid], JSON_UNESCAPED_UNICODE);
     $contentHash = hash('sha256', (string)$hashSrc);
-    $lines[] = ['text' => '接诊医生：' . labels_doctor((int)($v['doctor_id'] ?? 0), labels_doctor_map($pdo))
+    $lines[] = ['text' => '接诊医生：' . labels_doctor_row($v, labels_doctor_map($pdo))
         . '　　归档时间：' . date('Y-m-d H:i:s'), 'size' => 4];
     $lines[] = ['text' => '内容哈希（SHA-256 前 16 位）：' . substr($contentHash, 0, 16), 'size' => 3.2];
     $lines[] = ['text' => '国密签名：待接入（SM2/SM3 预留位）', 'size' => 3.2];
@@ -1831,8 +1831,9 @@ case 'create_patient': {
     $pid = (int)$pdo->lastInsertId();
     $arc = archive_assign($pdo, $pid); /* 建档号生成单点（三处导入共用同一规则） */
     $regFee = (float)($_POST['reg_fee'] ?? 10);
-    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id) VALUES (?,?,?,?,?)')
-        ->execute([$pid, $uid, 'waiting', $regFee, $cid]);
+    /* 姓名快照：此刻谁接诊就冻在记录上，医生日后改名不改写已出单据（见 lib/labels.php） */
+    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?)')
+        ->execute([$pid, $uid, 'waiting', $regFee, $cid, labels_doctor_now($pdo, (int)$uid)]);
     $vid = (int)$pdo->lastInsertId();
     $pdo->commit();
     /* 旁路事件：第三方（短信/CRM）靠这条建档通知做欢迎与随访 */
@@ -1856,8 +1857,8 @@ case 'visit_start': {
         $vt = ((int)$cnt->fetchColumn() > 0) ? '复诊' : '初诊';
         $regFee = (float)($_POST['reg_fee'] ?? 10);
         if ($regFee <= 0) $regFee = 10;
-        $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type, clinic_id) VALUES (?,?,?,?,?,?)')
-            ->execute([$pid, $uid, 'waiting', $regFee, $vt, chain_current_id($pdo)]);
+        $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?,?)')
+            ->execute([$pid, $uid, 'waiting', $regFee, $vt, chain_current_id($pdo), labels_doctor_now($pdo, (int)$uid)]);
         $vid = (int)$pdo->lastInsertId();
         $created = true;
     }
@@ -2196,8 +2197,8 @@ case 'appt_walkin': {
         $pid = (int)$pdo->lastInsertId();
         $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $pid]);
     }
-    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id) VALUES (?,?,?,?,?)')
-        ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10)), chain_current_id($pdo)]); /* 沿用预约上的挂号费 */
+    $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?)')
+        ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10)), chain_current_id($pdo), labels_doctor_now($pdo, (int)$uid)]); /* 沿用预约上的挂号费 */
     $vid = (int)$pdo->lastInsertId();
     /* 写回 visit_id：面板「完成」据此走 finish_visit，避免只改预约留下悬空 waiting 就诊 */
     $pdo->prepare("UPDATE appointments SET status='in_visit', visit_id=? WHERE id=?")->execute([$vid, $id]);
@@ -2663,7 +2664,7 @@ case 'queue': {
         WHERE v.doctor_id = ? AND DATE(v.registered_at) = CURDATE() AND p.is_deleted = 0 AND v.clinic_id = ?
         ORDER BY FIELD(v.status,'waiting','in_visit','done'), v.id DESC");
     $today->execute([$uid, $cid]);
-    $hist = $pdo->prepare("SELECT v.id, v.finished_at, r.diagnosis, p.name, v.doctor_id AS uid
+    $hist = $pdo->prepare("SELECT v.id, v.finished_at, r.diagnosis, p.name, v.doctor_id AS uid, v.doctor_name_snap
         FROM visits v JOIN patients p ON p.id = v.patient_id
         LEFT JOIN opd_records r ON r.visit_id = v.id
         WHERE v.doctor_id = ? AND v.status = 'done' AND DATE(v.registered_at) < CURDATE() AND p.is_deleted = 0 AND v.clinic_id = ?
@@ -2674,7 +2675,7 @@ case 'queue': {
     $histRows = $hist->fetchAll();
     $dn = labels_doctor_map($pdo);
     foreach ($histRows as &$h) {
-        $h['doctor_name'] = labels_doctor((int)$h['uid'], $dn);
+        $h['doctor_name'] = labels_doctor_row($h, $dn);
     }
     unset($h);
     $apt = $pdo->query("SELECT id, name, phone, time_period, time_slot, queue_no, status
@@ -6353,7 +6354,7 @@ case 'print_batch_list': {
 case 'print_opd': {
     $vid = (int)($_GET['visit_id'] ?? 0);
     check_visit($vid);
-    $st = $pdo->prepare('SELECT p.*, v.reg_fee, v.registered_at, v.doctor_id, v.id AS vid FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id=?');
+    $st = $pdo->prepare('SELECT p.*, v.reg_fee, v.registered_at, v.doctor_id, v.doctor_name_snap, v.id AS vid FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id=?');
     $st->execute([$vid]);
     $p = $st->fetch();
     $st = $pdo->prepare('SELECT * FROM opd_records WHERE visit_id=?'); $st->execute([$vid]);
@@ -6598,7 +6599,7 @@ pre { white-space: pre-wrap; font: inherit; }
 ' . $rxHtml . $acuHtml . '
 <p class="total">分项小计：药品 ¥' . number_format($grand - $auxSum - $trtSum, 2) . '｜辅助检查 ¥' . number_format($auxSum, 2) . '｜治疗项目 ¥' . number_format($trtSum, 2) . '</p>
 <p class="total">合计金额：¥' . number_format($grand, 2) . '</p>
-<p style="margin-top:30px">接诊医生：' . $e(labels_doctor((int)($p['doctor_id'] ?? 0), labels_doctor_map($pdo))) . '　医师签名：____________　　日期：' . $e(date('Y-m-d')) . '</p>
+<p style="margin-top:30px">接诊医生：' . $e(labels_doctor_row($p, labels_doctor_map($pdo))) . '　医师签名：____________　　日期：' . $e(date('Y-m-d')) . '</p>
 <div style="border-top:1px solid #999;margin-top:14px;padding-top:6px;font-size:8.5pt;color:#666">免责声明：本单据由有医帮系统辅助生成，仅供参考，不构成诊疗指令。youyibang.com</div>
 ' . $attachPage . '
 </body></html>';

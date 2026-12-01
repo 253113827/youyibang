@@ -785,6 +785,7 @@ CREATE TABLE IF NOT EXISTS `visits` (
   `patient_id` int(11) NOT NULL,
   `case_id` int(11) DEFAULT NULL,
   `doctor_id` int(11) NOT NULL DEFAULT '1',
+  `doctor_name_snap` varchar(32) NOT NULL DEFAULT '' COMMENT '接诊医生姓名快照（写入时的名字，不随改名变化）',
   `status` enum('waiting','in_visit','done') NOT NULL DEFAULT 'waiting',
   `reg_fee` decimal(8,2) NOT NULL DEFAULT '0.00',
   `registered_at` datetime DEFAULT CURRENT_TIMESTAMP,
