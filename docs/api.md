@@ -2309,7 +2309,10 @@ php scripts/repair_fee.php --apply    # 写库
 ```
 {"total":100,"broken_cnt":0,"broken_rows":[],"tampered_cnt":0,"tampered_rows":[],
  "empty_hash":0,"empty_rows":[],"head_trimmed":false,
- "tail_torn":false,"anchor_last_id":124,"tail_id":124,"anchor_stale":false,"ok":true}
+ "tail_torn":false,"anchor_last_id":124,"tail_id":124,"anchor_stale":false,
+ "sig_ok":100,"sig_bad_cnt":0,"sig_bad_rows":[],"sig_legacy":0,
+ "sig_key":true,"sig_key_fp":"0e745a1b","sig_key_fp_saved":"0e745a1b","sig_key_swap":false,
+ "ok":true}
 ```
 
 - `broken_cnt/broken_rows`：断链（`prev_hash` 与上一条行哈希不接，或指向不存在的哈希），明细给 `id/expect_prev/stored_prev`
@@ -2319,17 +2322,23 @@ php scripts/repair_fee.php --apply    # 写库
 - `tail_torn`：尾部被截断（锚比实际链尾更靠后）——哈希链本身查不出删最后一行，靠链尾锚发现
 - `anchor_last_id`/`tail_id`：锚记录的链尾与实际链尾，用于核对截断范围
 - `anchor_stale`：锚未对齐（锚为 0 或落后于链尾）=保护降级，不算数据损坏，不影响 `ok`
-- `ok`：断链、篡改、空哈希、尾部截断四项全 0 才为真
+- `sig_ok`/`sig_bad_cnt`/`sig_bad_rows`：行签名（HMAC-SHA256，密钥在库外文件）核验通过/不符的行数，不符明细给 `id/created_at/action`
+- `sig_legacy`：签名功能上线前的老行（无签名，合法，不当篡改）
+- `sig_key`/`sig_key_fp`/`sig_key_fp_saved`：当前密钥指纹与建档时指纹（8 位），用于区分「换钥」与「被改」
+- `sig_key_swap`：换过密钥（签名不符占全部已签名行，或指纹与建档不符）
+- `ok`：断链、篡改、空哈希、尾部截断、**签名不符**五项全 0 才为真（`sig_legacy` 与 `sig_key_swap` 不影响 `ok`，但 `sig_key_swap` 会让 `sig_bad` 计数上升）
 
 ### 写入侧
 
-`audit_write()` 写 `prev_hash`/`row_hash` 双哈希，口径为 `sha256('v1|uid|username|role|action|target_type|target_id|visit_id|patient_id|summary|before_json|after_json|diff_json|ip|created_at' . '|' . prevHash)`，首条以 `sha256(EMR_SEED.':audit-chain')` 起链。唯一实现 `lib/audit.php`。
+`audit_write()` 写 `prev_hash`/`row_hash` 双哈希 + `row_sig` 行签名（HMAC-SHA256，密钥来自 `/www/backup/yyb_keys/audit.key`，站点根之外、0640 + 属组 www；取不到密钥时 `row_sig` 留空=降级为未签名行，不挡业务）。口径为 `sha256('v1|uid|username|role|action|target_type|target_id|visit_id|patient_id|summary|before_json|after_json|diff_json|ip|created_at' . '|' . prevHash)`，首条以 `sha256(EMR_SEED.':audit-chain')` 起链。唯一实现 `lib/audit.php`。
 
 ### 脚本
 
 - `sql/migrate_audit_chain.sql`：加两列与索引，`information_schema` 判断 + `PREPARE/EXECUTE` 幂等。**先跑迁移再部署带链代码**。
 - `sql/migrate_audit_anchor.sql`：建链尾锚表 `audit_chain_anchor`（单行），幂等。
 - `scripts/backfill_audit_chain.php`：存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错，复跑补 0 条；无论是否需要回填都会把锚对齐到当前链尾。
+- `sql/migrate_audit_sig.sql`：加 `row_sig` 列与密钥指纹表 `audit_key_meta`，`information_schema` 判断幂等。
+- `scripts/audit_sign_backfill.php`：存量行补签，默认 dry-run，`--apply` 才写；只补空不重签（重签会把「改了行但没改签名」悄悄抹平）。
 
 ### 实测
 
@@ -2338,7 +2347,8 @@ php scripts/repair_fee.php --apply    # 写库
 ### 已知边界
 
 - 删掉**最后一行**已由链尾锚覆盖（`tail_torn`）；残留风险只剩「连锚一起改」——锚与审计表在同一台库，有库权限者可同时改两者，要防得靠异地备份比对。
-- 不防有库权限的人把整段历史行哈希重算一遍（链仍自洽），要防得靠异地备份比对。
+- 不防有库权限的人把整段历史行哈希重算一遍（链仍自洽）——这一层由行签名补上：密钥在库外，重算哈希也签不出对得上的 `row_sig`（实测改行并重算哈希：链 `tampered=0`，签名 `sig_bad=1 ok=false`）。
+- 签名防的是「改库的人」，不防「拿到 root 的人」（root 能读密钥文件）；也不防删行（删行靠 `broken` 与链尾锚）。密钥丢了老行签不上，自检报 `sig_legacy` 而不是篡改。
 - 自检只报不改：断链/篡改是事实陈述，修不修、怎么修由人定。
 
 ## 预约与就诊联动（2026-12-01）
