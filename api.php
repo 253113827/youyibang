@@ -18,6 +18,7 @@ require __DIR__ . '/lib/trace.php';
 require __DIR__ . '/lib/insurance.php';
 require __DIR__ . '/lib/rxcheck.php';
 require __DIR__ . '/lib/emr.php';
+require __DIR__ . '/lib/audit.php'; /* 审计哈希链：audit_write 写双哈希、audit_chain_check 查三类篡改 */
 require __DIR__ . '/lib/reg.php';
 require __DIR__ . '/lib/kb.php';
 require __DIR__ . '/lib/chain.php';
@@ -242,17 +243,40 @@ function audit_write(string $action, string $targetType, string $targetId, array
         $before = $opt['before'] ?? null;
         $after = $opt['after'] ?? null;
         $diff = (is_array($before) && is_array($after)) ? audit_diff($before, $after) : null;
-        $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            ->execute([
-                $u['uid'], $u['username'], $u['role'], $action, $targetType, (string)$targetId,
-                (int)($opt['visit_id'] ?? 0), (int)($opt['patient_id'] ?? 0),
-                mb_substr((string)($opt['summary'] ?? ''), 0, 250),
-                is_array($before) ? json_encode($before, JSON_UNESCAPED_UNICODE) : null,
-                is_array($after) ? json_encode($after, JSON_UNESCAPED_UNICODE) : null,
-                $diff !== null ? json_encode($diff, JSON_UNESCAPED_UNICODE) : null,
-                mb_substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45),
-            ]);
+        $f = [
+            'uid' => (int)$u['uid'], 'username' => (string)$u['username'], 'role' => (string)$u['role'],
+            'action' => $action, 'target_type' => $targetType, 'target_id' => (string)$targetId,
+            'visit_id' => (int)($opt['visit_id'] ?? 0), 'patient_id' => (int)($opt['patient_id'] ?? 0),
+            'summary' => mb_substr((string)($opt['summary'] ?? ''), 0, 250),
+            'before_json' => is_array($before) ? json_encode($before, JSON_UNESCAPED_UNICODE) : '',
+            'after_json' => is_array($after) ? json_encode($after, JSON_UNESCAPED_UNICODE) : '',
+            'diff_json' => $diff !== null ? json_encode($diff, JSON_UNESCAPED_UNICODE) : '',
+            'ip' => mb_substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45),
+            /* created_at 自己算并写死：行哈希里含这个字段，交给库默认值就拿不到准确值，事后永远验不过 */
+            'created_at' => date('Y-m-d H:i:s'),
+        ];
+        /* 取链尾与插入必须串行，否则并发请求会取到同一个链尾，后一条 prev_hash 与上一条行哈希不接，
+         * 自检里就成了"假断链"。这里用 MySQL 用户级锁而不是事务：调用方已有 10 处自带事务，
+         * 再开事务会直接抛错；GET_LOCK 与事务互不干扰，拿不到锁就等 3 秒。 */
+        $locked = false;
+        try { $locked = ((int)$pdo->query("SELECT GET_LOCK('audit_chain_write',3)")->fetchColumn()) === 1; } catch (Throwable $e) {}
+        try {
+            [, $prev] = audit_chain_tail($pdo);
+            $f['prev_hash'] = $prev;
+            $f['row_hash'] = audit_row_hash($f, $prev);
+            $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+                ->execute([
+                    $f['uid'], $f['username'], $f['role'], $f['action'], $f['target_type'], $f['target_id'],
+                    $f['visit_id'], $f['patient_id'], $f['summary'],
+                    $f['before_json'] !== '' ? $f['before_json'] : null,
+                    $f['after_json'] !== '' ? $f['after_json'] : null,
+                    $f['diff_json'] !== '' ? $f['diff_json'] : null,
+                    $f['ip'], $f['created_at'], $f['prev_hash'], $f['row_hash'],
+                ]);
+        } finally {
+            if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
+        }
     } catch (Throwable $e) { /* 审计失败不阻断业务 */ }
 }
 
@@ -3163,6 +3187,13 @@ case 'clock_check': {
 case 'charge_check': {
     require_perm('report_view');
     ok(charge_check($pdo, 20));
+}
+/* 审计链自检：审计表是"谁在什么时候改了什么"的唯一凭据。此前它是普通表——直接 UPDATE 一行改掉摘要、
+ * 或删掉中间一行，谁也看不出来。加链后三类篡改分别报：改内容=篡改(tampered)、删中间行=断链(broken)、
+ * 改链接=断链。链头被 sec_purge 按留存期清理属于合法操作，报 head_trimmed 但不算错。 */
+case 'audit_chain_check': {
+    require_perm('sec_view');
+    ok(audit_chain_check($pdo, 20));
 }
 /* 安全响应头自检：读本次响应真正发出的头（headers_list），逐条比对期望口径。
  * 头被删、CSP 被放宽成 *、XFO 被改成 ALLOWALL，都会让 ok 变 false。 */

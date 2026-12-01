@@ -66,13 +66,16 @@ CREATE TABLE IF NOT EXISTS `audit_logs` (
   `diff_json` mediumtext,
   `ip` varchar(45) NOT NULL DEFAULT '',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `prev_hash` char(64) NOT NULL DEFAULT '',
+  `row_hash` char(64) NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `idx_created` (`created_at`),
   KEY `idx_uid` (`uid`,`created_at`),
   KEY `idx_action` (`action`),
   KEY `idx_target` (`target_type`,`target_id`),
   KEY `idx_visit` (`visit_id`),
-  KEY `idx_patient` (`patient_id`)
+  KEY `idx_patient` (`patient_id`),
+  KEY `idx_chain` (`row_hash`)
 ) ENGINE=InnoDB AUTO_INCREMENT=54 DEFAULT CHARSET=utf8mb4;
 
 -- ---------- cases ----------

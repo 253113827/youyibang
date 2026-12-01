@@ -410,3 +410,24 @@
 边界：`probe_schema.php` 是在现有库上幂等执行 DDL（全部 `CREATE TABLE IF NOT EXISTS`）来验证，不建临时库——因为建库账号没有 `CREATE DATABASE` 权限。等价性成立：38 条 DDL 全部执行成功且关键列齐备，就说明从零建也一样能成。
 
 截至 2026-12-01，基线随迭代扩到 **75 张表**（新增舌诊/检验字典与结果、营销触达三表、业绩提成三表、患者微信端凭证表、等保的登录审计/安全基线/历史口令三表，`users` 并补 `password_changed_at`），`verify.sh` 阈值已同步上调到 75 并把 `comm_stats`/`wx_stats`/`sec_stats` 等新接口纳入线上冒烟——每加一项功能就回填基线、同步阈值，避免再次出现"仓库建不出可跑的库"。
+
+## 审计日志防篡改（2026-12-01）
+
+`audit_logs` 此前是普通表：任何人（包括有库权限的自己）`UPDATE` 一行改掉摘要、或删掉中间一行，事后谁也看不出来。审计记录是「谁在什么时候改了什么」的唯一凭据——改得动就等于没有凭据，事后追责时「审计说改过」这句话没有分量。
+
+现在按 EMR 病历链同一套口径（`sha256(payload|prevHash)` + 种子起链）给审计表加了哈希链：
+
+| 产出 | 说明 |
+|---|---|
+| `lib/audit.php` | 唯一实现：`audit_seed_hash`/`audit_row_hash`/`audit_chain_tail`/`audit_chain_check` |
+| `sql/migrate_audit_chain.sql` | 加 `prev_hash`/`row_hash` 两列与索引，`information_schema` 判断幂等；**先跑迁移再部署带链代码** |
+| `scripts/backfill_audit_chain.php` | 存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错 |
+| `api.php?act=audit_chain_check` | 自检：断链/篡改/空哈希三项计数与明细 |
+
+三类篡改都能被抓出来：改内容 → 行哈希重算对不上；删中间一行 → 后继 `prev_hash` 指向不存在的哈希；改链接 → 与上一条不接。**链头被留存期清理是合法操作**，报 `head_trimmed` 但不影响 `ok`（否则清理一次就永久 false，自检没人看）。
+
+写入侧用 `GET_LOCK('audit_chain_write',3)` 把「取链尾+插入」串起来，而不是事务——`audit_write` 调用方已有 10 处自带事务，再开事务会直接抛错。
+
+实测：迁移幂等（复跑无重复列）；回填 98 行后 `ok=true`、复跑「无需回填」；真实写入新行 `prev_hash` 接上上一条 `row_hash`；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接/迁移幂等/回填 dry-run/`db.sql` 自带两列）+ 线上冒烟「审计链完整性自检」。
+
+边界（诚实说明）：**删掉最后一行检测不到**——尾部没有后继行指认它，需另存链尾哈希才能覆盖；**不防有库权限的人把整段历史行哈希重算一遍**（链仍自洽），那要靠异地备份比对。

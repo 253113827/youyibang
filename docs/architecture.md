@@ -381,3 +381,59 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 - **单价 0 未回填**：迁移脚本不猜价格。模板里的药价要医生重存一次（走药品字典取价），否则套用模板后金额为 0。
 - **只迁处方，不迁病历要点**：旧表本来就没有主诉/现病史/检查/治疗，这几栏在新模板里是空的——不是漏迁，是源数据没有。
 - **不删旧表**：留着作来源凭证；等确认新版模板被用起来（`use_cnt>0`）后再考虑清理，属后续动作。
+
+## 二十、审计日志哈希链防篡改（2026-12-01）
+
+等保「审计记录应防止未预期的删除、修改或覆盖」这条此前只落实了一半：`audit_logs` 是普通表，任何人（包括有库权限的自己）`UPDATE` 一行改掉摘要、或删掉中间一行，事后谁也看不出来。审计记录是「谁在什么时候改了什么」的唯一凭据——改得动就等于没有凭据。
+
+### 口径
+
+与 EMR 病历链同一套做法（`lib/emr.php` 的 `sha256(content|prevHash)` + 种子起链），不另立门户：
+
+- 种子由 `EMR_SEED` 派生（`sha256(EMR_SEED . ':audit-chain')`），不新增常量——种子只留一个来源，避免两处口径各写一份。
+- 行哈希 `audit_row_hash()`：`v1` 版本前缀 + 15 个字段定序拼接（uid/username/role/action/target_type/target_id/visit_id/patient_id/summary/before_json/after_json/diff_json/ip/created_at）+ `|` + 上一条行哈希，再做 sha256。字段顺序写死在单点里，不接受调用方自己拼——改顺序等于改口径，会让全部历史行判错。
+- `created_at` 由 PHP 算好写死，不交给库默认值：哈希里含这个字段，拿不到准确值就永远验不过。
+
+### 三类篡改如何被发现
+
+| 篡改方式 | 表现 |
+|---|---|
+| 改任一字段内容 | 行哈希重算对不上 → `tampered_cnt` |
+| 删掉中间一行 | 后继行的 `prev_hash` 指向一个不存在的哈希 → `broken_cnt` |
+| 改 `prev_hash` 链接 | 与上一条行哈希不接 → `broken_cnt` |
+
+`audit_chain_check` 返回 `total/broken_cnt/broken_rows/tampered_cnt/tampered_rows/empty_hash/empty_rows/head_trimmed/ok`。`ok` 要求断链、篡改、空哈希三项全为 0。
+
+**链头被清理是合法操作**：按留存期删掉最前面一段旧日志属正常运维，此时首条 `prev_hash` 指向已不存在的行，报 `head_trimmed=true` 但**不影响 `ok`**——只允许「最前面一段」被删；中间删行会让后继指向不存在的哈希，那是断链。若把链头清理也判成错，清理一次就永久 `ok=false`，这个自检就没人看了。
+
+**未回填行不参与链接判定**：`row_hash=''` 的历史行当「未回填」跳过，不把它后面的行连带判错，否则回填前满屏假断链。
+
+### 写入侧
+
+`audit_write()` 先取链尾（`audit_chain_tail`）再写双哈希。取链尾与插入必须串行，否则并发请求会取到同一个链尾，后一条 `prev_hash` 与上一条行哈希不接，自检里就成了假断链。这里用 MySQL 用户级锁 `GET_LOCK('audit_chain_write',3)` 而不是事务：`audit_write` 的调用方已有 10 处自带事务，再开事务会直接抛错；`GET_LOCK` 与事务互不干扰。拿不到锁时等 3 秒，最坏情况退化成并发写（分叉会被自检报出来，不会静默放过）。
+
+### 存量回填
+
+`scripts/backfill_audit_chain.php`：默认 dry-run 只读（打印要补多少行、前 5 行预览），`--apply` 才写。口径与线上写入共用同一套函数，不另写一份——否则回填出来的链和以后新增的行接不上。
+
+**只补空，不修错**：已带哈希的行一律跳过，不重算。重算会改变它的 `row_hash`，让后继行的 `prev_hash` 全部失效。真要修错得整段重算，那是另一件事，不在这个脚本里悄悄做。
+
+### 迁移
+
+`sql/migrate_audit_chain.sql`：给 `audit_logs` 加 `prev_hash`/`row_hash` 两列与 `idx_chain` 索引。MySQL 5.7 没有 `ADD COLUMN IF NOT EXISTS`，全部走 `information_schema` 判断 + `PREPARE/EXECUTE`，可重复执行。**先跑迁移再部署带链的代码**，否则 INSERT 会因缺列失败。`db.sql` 同步补上这两列，新建库不会漏。
+
+### 验收（线上实测）
+
+- 迁移：两列与索引落地；复跑一遍无重复列（幂等）。
+- 回填：`98 行全部无哈希` → `--apply` 回填 98 行 → 自检 `total=98 断链=0 篡改=0 空哈希=0 ok=true`；复跑输出「无需回填」（幂等）。
+- 真实写入接链：触发一次 `ai_cache_purge`，新行 id=123 的 `prev_hash` 等于 id=118 的 `row_hash`，链接接上；自检仍 `ok=true`。
+- 反证一（改内容）：`UPDATE audit_logs SET summary='被偷偷改过' WHERE id=123` → `tampered_cnt=1, ok=false`，篡改行精确指到 id=123；恢复原摘要后回 `ok=true`。
+- 反证二（删中间行）：删掉 id=50 → `broken_cnt=1, ok=false`，断链行指向 id=51（`expect_prev` 与 `stored_prev` 不符）；放回后回 `ok=true`。
+- 反证三（删链头）：删掉 id=1 → `head_trimmed=true` 且 `ok=true`（合法清理不误判）；放回后 `head_trimmed=false`。
+- `verify.sh` 新增第 11 组静态检查（唯一实现/写入侧真落双哈希/无第二份拼接实现/迁移幂等/回填默认 dry-run/db.sql 自带两列）与线上冒烟「审计链完整性自检」。
+
+### 已知边界
+
+- **尾部删行检测不到**：删掉最后一行，链尾前移，自检仍 `ok=true`。这是链式结构的固有限制——尾部没有后继行来「指认」它。要覆盖尾部需另存链尾哈希（如写进配置或另一张单行表），属后续动作。
+- **不防有库权限的人整段重算**：如果有人改了历史行并把后面全部行哈希重算一遍，链依然自洽。哈希链防的是「悄悄改一行」，不防「有预谋地重写整段」——后者要靠异地备份比对。
+- **并发分叉**：`GET_LOCK` 拿不到锁的极端情况下可能出现分叉，会被自检报成断链，不会静默。

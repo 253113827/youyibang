@@ -2278,3 +2278,39 @@ php scripts/repair_fee.php --apply    # 写库
 实测：八个导出（`export_visits`/`export_rx_items`/`export_patients`/`export_charge`/`export_audit`/`sec_login_export`/`comm_export`/`mkt_export`）均为 UTF-8 BOM 开头、逐格引号格式一致；正文含逗号时仍被完整引号包裹；危险开头值全部带前缀、数字未被误判成文本（全通道扫描「引号内单引号+数字」为 0 处）。
 
 已知边界：导出未做 Excel 公式注入防护（单元格以 `=`/`+`/`-` 开头会被当公式），要加需在 `csv_cell_line()` 里统一加前缀。
+
+## 审计日志哈希链（2026-12-01）
+
+### 接口
+
+`api.php?act=audit_chain_check`（权限 `sec_view`）返回审计链完整性：
+
+```
+{"total":99,"broken_cnt":0,"broken_rows":[],"tampered_cnt":0,"tampered_rows":[],
+ "empty_hash":0,"empty_rows":[],"head_trimmed":false,"ok":true}
+```
+
+- `broken_cnt/broken_rows`：断链（`prev_hash` 与上一条行哈希不接，或指向不存在的哈希），明细给 `id/expect_prev/stored_prev`
+- `tampered_cnt/tampered_rows`：内容被改（行哈希重算对不上），明细给 `id/created_at/action`
+- `empty_hash/empty_rows`：未回填哈希的行
+- `head_trimmed`：链头被留存期清理（合法，不影响 `ok`）
+- `ok`：断链、篡改、空哈希三项全 0 才为真
+
+### 写入侧
+
+`audit_write()` 写 `prev_hash`/`row_hash` 双哈希，口径为 `sha256('v1|uid|username|role|action|target_type|target_id|visit_id|patient_id|summary|before_json|after_json|diff_json|ip|created_at' . '|' . prevHash)`，首条以 `sha256(EMR_SEED.':audit-chain')` 起链。唯一实现 `lib/audit.php`。
+
+### 脚本
+
+- `sql/migrate_audit_chain.sql`：加两列与索引，`information_schema` 判断 + `PREPARE/EXECUTE` 幂等。**先跑迁移再部署带链代码**。
+- `scripts/backfill_audit_chain.php`：存量回填，默认 dry-run 只读，`--apply` 才写；只补空不修错，复跑补 0 条。
+
+### 实测
+
+回填 98 行后 `ok=true`；真实写入新行 `prev_hash` 接上上一条 `row_hash`；反证改内容报 `tampered_cnt=1`、删中间行报 `broken_cnt=1`、删链头报 `head_trimmed=true` 且 `ok` 不变，各自恢复后回 `ok=true`。`verify.sh` 第 11 组静态检查 + 线上冒烟「审计链完整性自检」。
+
+### 已知边界
+
+- 删掉**最后一行**检测不到（尾部没有后继行指认），需另存链尾哈希才能覆盖，属后续动作。
+- 不防有库权限的人把整段历史行哈希重算一遍（链仍自洽），要防得靠异地备份比对。
+- 自检只报不改：断链/篡改是事实陈述，修不修、怎么修由人定。

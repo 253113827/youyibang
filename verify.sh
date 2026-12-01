@@ -156,8 +156,47 @@ else
     bad "接诊页历史仍拼编号"
 fi
 
+echo "== 11. 审计日志哈希链 =="
+# 历史缺陷：audit_logs 是普通表——直接 UPDATE 一行改掉摘要、或删掉中间一行，谁也看不出来。
+# 审计记录是「谁在什么时候改了什么」的唯一凭据，改得动就等于没有凭据。
+if grep -q "function audit_row_hash" lib/audit.php && grep -q "function audit_chain_check" lib/audit.php; then
+    ok "lib/audit.php 存在唯一实现（行哈希/链自检）"
+else
+    bad "缺审计哈希链唯一实现"
+fi
+# 写入侧必须真的落双哈希，只加列不写等于没加
+if grep -q "prev_hash, row_hash" api.php && grep -q "audit_row_hash(\$f, \$prev)" api.php; then
+    ok "audit_write 写入 prev_hash/row_hash"
+else
+    bad "audit_write 未写哈希（只加列不写哈希等于没加）"
+fi
+# 拼串口径只许有一份：认「链尾拼接」这个标记（payload 后面接上一条哈希），
+# 而不是任何 implode('|')——导入去重的行键拼串是另一件事，不该算进来。
+# 备份目录（_bak*/）里是历史副本，不算「第二份实现」，否则每次备份都会被误判。
+HASHIMPL=$(grep -rn "'|' . \$prev" --include=*.php . | grep -v "^./lib/audit.php" | grep -v "^./lib/emr.php" | grep -v "/_bak" | wc -l | tr -d ' ')
+if [ "$HASHIMPL" = "0" ]; then ok "哈希链拼接无第二份实现"; else bad "$HASHIMPL 处另写了哈希链拼接"; fi
+# 迁移必须幂等（MySQL 5.7 无 ADD COLUMN IF NOT EXISTS，只能走 information_schema 判断）
+if [ -f sql/migrate_audit_chain.sql ] && grep -q "information_schema.COLUMNS" sql/migrate_audit_chain.sql; then
+    ok "迁移脚本存在且幂等判断"
+else
+    bad "缺幂等的 sql/migrate_audit_chain.sql"
+fi
+# 回填脚本必须默认只读：跑一次就写库的脚本没人敢跑
+if [ -f scripts/backfill_audit_chain.php ] && grep -q "in_array('--apply', \$argv, true)" scripts/backfill_audit_chain.php; then
+    ok "回填脚本默认 dry-run（--apply 才写）"
+else
+    bad "缺回填脚本或未做 dry-run 默认"
+fi
+
+# 新建库脚本必须自带这两列，否则 clone 下来建的新库一跑审计就因缺列失败
+if grep -q '`prev_hash`' db.sql && grep -q '`row_hash`' db.sql; then
+    ok "db.sql 自带 prev_hash/row_hash"
+else
+    bad "db.sql 缺哈希列（新库跑审计会缺列报错）"
+fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 11. 线上冒烟 =="
+    echo "== 12. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -222,6 +261,14 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
             if [ "$UNMIG" = "0" ]; then ok "旧处方模板已全部迁到 opd_templates"; else bad "还有 $UNMIG 条旧模板未迁移"; fi
         else
             bad "缺 scripts/migrate_rx_templates.php"
+        fi
+        # 审计链：三类篡改（改内容/删中间行/改链接）都必须报出来，链头被清理不算错
+        ac2=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=audit_chain_check")
+        if echo "$ac2" | grep -q '"ok":true'; then
+            ok "审计链完整性自检（无断链/无篡改/无空哈希行）"
+        else
+            bad "审计链有问题：$ac2"
         fi
     fi
 fi
