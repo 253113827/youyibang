@@ -5,6 +5,8 @@ declare(strict_types=1);
 session_start();
 date_default_timezone_set('Asia/Shanghai');
 require_once __DIR__ . '/lib/clock.php'; /* 时钟源单一口径（见 lib/clock.php） */
+require_once __DIR__ . '/lib/sec_headers.php'; /* 应用层安全响应头（见 lib/sec_headers.php） */
+sec_headers(); /* 每个响应都下发：防点击劫持/MIME 嗅探/Referer 泄漏 */
 mb_internal_encoding('UTF-8');
 
 // MySQL（PDO 预处理防注入）

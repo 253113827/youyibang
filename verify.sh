@@ -123,8 +123,21 @@ for f in *.php; do
 done
 if [ -z "$NOLINK" ]; then ok "无孤立页面（都在导航或被页面链接）"; else bad "以下页面既不在导航也没被链接:$NOLINK"; fi
 
+echo "== 9. 应用层安全响应头（PHP 侧唯一实现）=="
+# 历史缺陷：全站只有 nginx 一条 HSTS，PHP 侧一个安全头都没有——页面可被任意站点 iframe 嵌入、
+# 浏览器按内容猜 MIME、Referer 把患者 ID 顺着外链泄出去，三件都不报错。
+if grep -q "function sec_headers" lib/sec_headers.php; then ok "lib/sec_headers.php 存在实现"; else bad "缺 lib/sec_headers.php"; fi
+if grep -q "require_once __DIR__ . '/lib/sec_headers.php';" config.example.php && grep -q "^sec_headers();" config.example.php; then
+    ok "config.example.php 已接入（新环境不会漏下发）"
+else
+    bad "config.example.php 未接入安全头（新环境会漏）"
+fi
+# 口径退化检测：CSP 里出现通配 * 就等于没防；XFO 允许任意来源等于没防
+if grep -q "default-src 'self'" lib/sec_headers.php && ! grep -q "default-src \*" lib/sec_headers.php; then ok "CSP 默认源限定 self（无通配）"; else bad "CSP 口径被放宽"; fi
+if grep -q "X-Frame-Options: SAMEORIGIN" lib/sec_headers.php; then ok "X-Frame-Options 限定同源"; else bad "X-Frame-Options 缺失或被放宽"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 9. 线上冒烟 =="
+    echo "== 10. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -167,6 +180,18 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         cc=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=charge_check")
         if echo "$cc" | grep -q '"ok":true'; then ok "收费单快照自检（应收=明细合计、明细=单价×数量、实收-找零=应收）"; else bad "收费单快照不自洽：$cc"; fi
+        # 安全响应头：本次响应必须真的带齐（读 headers_list 而不是看代码）
+        sh=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=sec_headers_check")
+        if echo "$sh" | grep -q '"ok":true'; then ok "安全响应头自检（nosniff/SAMEORIGIN/same-origin/CSP 全在）"; else bad "安全响应头缺失：$sh"; fi
+        # 页面响应同样要带（接口带了不代表页面带了，两条路径都得查）
+        hd=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt -D - -o /dev/null \
+             "https://youyibang.com/patients.php")
+        if echo "$hd" | grep -qi 'x-frame-options' && echo "$hd" | grep -qi 'content-security-policy'; then
+            ok "页面响应带安全头（XFO + CSP）"
+        else
+            bad "页面响应缺安全头"
+        fi
     fi
 fi
 

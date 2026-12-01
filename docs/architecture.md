@@ -292,3 +292,35 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 - **不比对历史快照与当前业务金额**：收费单是收款当时的冻结快照，接诊后来被修改属于正常（患者已按原价付过），拿它跟当前 `total_fee` 比会造出一堆假报警。要比的只是快照**自身**自洽。
 - **找零口径按 `paid − change_amt = total`**：医保等先记账后结算的支付方式若存在部分支付，会被判不一致；当前只有现金/微信/支付宝全额收款，未触及。
 - **无明细裸单未区分「免收费」**：应收 > 0 才算，应收 0 的免单不报。
+
+## 十七、应用层安全响应头（2026-12-01）
+
+等保自评里"部分满足"的环境项中，有一条一直没有落地：**全站只有 nginx 加的一条 HSTS，PHP 侧一个安全响应头都没有**。这条不像金额错账那样会算错钱，但它造成的三件事都真实存在，且都不报错：
+
+- **没有 `X-Frame-Options` / `frame-ancestors`**：任意站点可以把本系统嵌进 iframe。患者在假冒页面里点"确认收费"，点的其实是真系统的按钮（点击劫持）。
+- **没有 `X-Content-Type-Options: nosniff`**：浏览器按内容猜 MIME。上传的病历图片、导出的文件若被当脚本解析，就是一次 XSS 入口。
+- **没有 `Referrer-Policy`**：从本系统点出去的外链会把完整 URL（含 `visit_id`/`patient_id`）交给第三方，患者信息顺着 Referer 外泄。
+
+改法：`lib/sec_headers.php` 一份实现（`sec_headers()`），在 `config.php` 引导段调用，所有页面/接口/打印页随响应下发。口径：
+
+| 头 | 值 | 作用 |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | 禁止按内容猜 MIME |
+| `X-Frame-Options` | `SAMEORIGIN` | 防点击劫持（与 CSP `frame-ancestors 'self'` 双写，兼容老浏览器） |
+| `Referrer-Policy` | `same-origin` | 外链不带 Referer |
+| `Permissions-Policy` | `camera/microphone/geolocation=(self)` | 语音录入与舌象拍照要用，按 self 放行 |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'unsafe-inline'; …` | 资源全限同源 |
+
+关于 `'unsafe-inline'`：全站页面里大量内联 `<script>` 与 style 属性，要收紧到 nonce 得改几十个页面，收益不抵风险；真正的防护价值在 `default-src 'self'` 与 `object-src 'none'`（拦外部脚本注入与插件）。全站无外部 CDN（脚本/样式/字体/图片全是本地的），所以这条不牺牲任何功能。
+
+关于 HSTS：**故意没加 `includeSubDomains`/`preload`**。证书只覆盖 `youyibang.com`/`www`/`a.` 三个名字，`m.youyibang.com` 与 `api.youyibang.com` 的 HTTPS 握手是失败的（实测 `https=000`、`http=200`，且 HTTP 侧没有跳转）。一旦声明 `includeSubDomains`，浏览器会把访问这两个子域的请求强制升到 HTTPS，直接打不开。等证书补齐覆盖范围后再加。
+
+分工：HSTS 留在 nginx（要覆盖静态文件与 30x 跳转，PHP 管不到那些响应），其余头放 PHP（随每个应用响应下发）。两处职责不重叠，不是同一件事写两份。
+
+验收（线上实测）：`patients.php` 等页面响应已带齐五个头；`sec_headers_check` 自检返回 4 项全通过、`sent_count=9`、`ok=true`。反证：把 `sec_headers()` 调用临时摘掉后，自检立刻 `通过=false`、`实际=""`，恢复后回到全通过。CSP 兼容性：对接诊页、收费页、打印页、舌诊页、工作台、移动端、日报等 8 个页面逐个截图并采集控制台日志，**无一条 CSP 违规**（只有一条既有的 404 资源告警与一条移动端 meta 弃用提示，与本次改动无关）。
+
+已知边界：
+- **未做 CSP nonce/哈希**：仍是 `'unsafe-inline'`，对"注入的内联脚本"没有防护，只防外部源。
+- **HSTS 未含子域**：见上（等证书覆盖补齐）。
+- **未加 `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy`**：当前无跨源场景，加了徒增风险。
+- **自检只查四个关键头**：`Permissions-Policy` 与 `frame-ancestors` 未纳入判定，因为前者随功能演进会调整、后者已由 XFO 兜住。

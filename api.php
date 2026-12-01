@@ -3162,6 +3162,24 @@ case 'charge_check': {
     require_perm('report_view');
     ok(charge_check($pdo, 20));
 }
+/* 安全响应头自检：读本次响应真正发出的头（headers_list），逐条比对期望口径。
+ * 头被删、CSP 被放宽成 *、XFO 被改成 ALLOWALL，都会让 ok 变 false。 */
+case 'sec_headers_check': {
+    require_perm('sec_view');
+    $have = [];
+    foreach (headers_list() as $h) {
+        $p = strpos($h, ':');
+        if ($p !== false) $have[strtolower(substr($h, 0, $p))] = trim(substr($h, $p + 1));
+    }
+    $rows = []; $allOk = true;
+    foreach (sec_headers_expect() as $k => $needle) {
+        $got = (string)($have[$k] ?? '');
+        $hit = $got !== '' && stripos($got, $needle) !== false;
+        if (!$hit) $allOk = false;
+        $rows[] = ['头' => $k, '期望含' => $needle, '实际' => $got, '通过' => $hit];
+    }
+    ok(['headers' => $rows, 'sent_count' => count($have), 'ok' => $allOk]);
+}
 /* CSV 防护自检：把「哪些首字符该加前缀、哪些必须原样保留」变成可复核的固定样本，
  * 同时扫一遍库里真实存在的危险开头值（说明暴露面到底有多大）。
  * 判定标准是策略本身——前缀规则被改动、或把数字误判成文本，都会让 ok 变 false。 */

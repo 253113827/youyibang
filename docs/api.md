@@ -2185,6 +2185,7 @@ ABC 的移动端是按角色给「手机上最常干的那几件事」。本项�
 |---|---|---|
 | `fee_selfcheck` | `report_view` | 库内金额一致性自检：就诊合计与费用构成不符的行数（`visit_mismatch`）、处方表金额与「单价×数量×剂数」重算不符的行数（`rx_mismatch`），附前 20 条明细；`ok` 为真表示无错账 |
 | `charge_check` | `report_view` | 收费单快照自检（收款侧）：应收≠明细合计的收费单数（`order_mismatch`，含 `no_items` 标记的无明细裸单）、明细金额≠单价×数量的行数（`item_mismatch`）、已收单 `paid−change_amt≠total` 的行数（`paid_mismatch`），各附前 20 条明细；未收单不查第三项；`ok` 为真表示快照自洽 |
+| `sec_headers_check` | `sec_view` | 安全响应头自检：读本次响应真正发出的头（`headers_list`），逐条比对 `nosniff`/`SAMEORIGIN`/`same-origin`/CSP `default-src 'self'` 的期望口径，返回每组样本的期望/实际/通过与 `sent_count`；`ok` 为真表示四个头都在且口径未退化 |
 
 返回示例（修复后）：
 
