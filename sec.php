@@ -159,6 +159,9 @@ function renderKpis(j){
       (j.ip_lock && j.ip_lock.blocked) ? ('本来源失败 ' + j.ip_lock.fails + ' 次，剩 ' + Math.ceil(j.ip_lock.left_sec/60) + ' 分钟') : ('阈值 ' + (j.cfg?j.cfg.login_ip_fail_max:0) + ' 次（0=不限）')],
     ['口令过期账号', j.pw_expired, j.pw_expired > 0 ? 'warn' : 'good', '按 ' + (j.cfg?j.cfg.pw_expire_days:0) + ' 天策略'],
     ['登录审计存量', money0(j.login_cnt), 'ok', j.oldest_login ? ('最早 ' + j.oldest_login) : '暂无记录'],
+    ['审计行签名', (j.audit_sig && j.audit_sig.key) ? ((j.audit_sig.key_swap) ? '换过密钥' : '生效中') : '无密钥',
+      (j.audit_sig && j.audit_sig.key && !j.audit_sig.key_swap) ? 'good' : 'warn',
+      (j.audit_sig ? ('已签 ' + money0(j.audit_sig.signed) + ' / 未签 ' + money0(j.audit_sig.unsigned) + (j.audit_sig.key_fp ? ('　指纹 ' + j.audit_sig.key_fp) : '')) : '—')],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
   ];
   var h = '';

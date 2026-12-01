@@ -676,5 +676,44 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "$CRON" -ge 1 ]; then ok "清理已进 cron（每日自动跑）"; else bad "清理没进 cron（留存期形同虚设）"; fi
 fi
 
+echo "== 28. 审计行签名（密钥不在库里，改库的人签不出来）=="
+# 历史缺口：哈希链是「自己算自己的」——拿到库的人改一行、把后面整段重算，链照样验得过。
+# 补法是把密钥挪出库做 HMAC：算法在库里，密钥在库外，改行的人算不出对得上的签名。
+if grep -qF "hash_hmac('sha256'" lib/audit.php && grep -qF 'function audit_row_sig' lib/audit.php; then ok "行签名用 HMAC（不是再算一遍 sha256）"; else bad "缺行签名或没用 HMAC"; fi
+# 密钥必须在站点根之外：放站内等于放库里，改库的人一样能读
+if grep -qF "/www/backup/yyb_keys/audit.key" lib/audit.php; then ok "密钥文件在站点根之外（open_basedir 白名单内）"; else bad "密钥路径不在站点根之外"; fi
+# 密钥必须不对「其他用户」开放，同时 web 进程要能读（0600 只有属主可读 → 网页读不到，签名静默降级）
+if grep -qF 'chmod($path, 0640)' lib/audit.php && grep -qF "posix_getgrnam('www')" lib/audit.php; then ok "密钥生成即 0640 且属组给 web（其他用户不可读）"; else bad "密钥权限口径不对（0600 会让网页读不到）"; fi
+# 写入路径必须真的带签名，只加列不签等于没加
+if grep -qF "row_sig" lib/audit.php && grep -qF 'audit_row_sig($f, $prev)' lib/audit.php; then ok "写入路径落 row_sig"; else bad "写入路径没落签名（只加列不签等于没加）"; fi
+# 新行 id 必须在任何其他写库动作之前抓：签名指纹表的 INSERT 会把 lastInsertId 冲掉，
+# 锚被写成 0 → 自检报「锚未对齐」，而且不报错、只静默降级保护（实测踩过）
+if grep -qF '$newId = (int)$pdo->lastInsertId();' lib/audit.php && grep -qF 'audit_anchor_set($pdo, $newId' lib/audit.php; then ok "链尾锚用抓下来的新行 id（不被后续写库冲掉）"; else bad "锚用了被冲掉的 lastInsertId（会写成 0）"; fi
+# 自检必须核验签名，且签名不符要让 ok 变 false——否则「重算哈希不改签名」的篡改查不出来
+if grep -qF 'audit_row_sig($r, $pv)' lib/audit.php && grep -qF '$sigBad === 0' lib/audit.php; then ok "自检核验签名且签名不符判不通过"; else bad "自检没核验签名（重算哈希的篡改查不出）"; fi
+# 未签名行与签名不符要分开报：前者是签名上线前的老行（合法），后者才是问题
+if grep -qF 'sig_legacy' lib/audit.php && grep -qF 'sig_bad_cnt' lib/audit.php; then ok "未签名行与签名不符分开报（不把老行判成篡改）"; else bad "未签名行与签名不符混报"; fi
+# 换钥识别：密钥换过会让全部签名不符，得说清是换钥不是每行都被改
+if grep -qF 'sig_key_swap' lib/audit.php && grep -qF 'audit_key_meta_get' lib/audit.php; then ok "换钥可识别（密钥指纹存档）"; else bad "换钥与篡改分不清"; fi
+if grep -q '`row_sig`' db.sql && [ -f sql/migrate_audit_sig.sql ]; then ok "建库脚本与迁移脚本都有 row_sig"; else bad "缺 row_sig 列或迁移脚本"; fi
+if grep -q '`audit_key_meta`' db.sql && grep -qF 'audit_key_meta' sql/migrate_audit_sig.sql; then ok "密钥指纹表在建库与迁移脚本里"; else bad "缺密钥指纹表"; fi
+# 补签脚本只补空、不重签：重签会把「改了行但没改签名」的情况悄悄抹平
+if [ -f scripts/audit_sign_backfill.php ] && grep -qF "WHERE row_sig=''" scripts/audit_sign_backfill.php; then ok "补签脚本在位且只补空（不重签已签行）"; else bad "缺补签脚本或会重签已签行"; fi
+# 签名状态要看得见：「装了签名」与「签名真在签」是两件事
+if grep -qF "'audit_sig' => audit_sig_status" lib/sec.php && grep -qF '审计行签名' sec.php; then ok "签名覆盖与密钥指纹在安全中心可见"; else bad "签名状态不可见"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    if [ -f /www/backup/yyb_keys/audit.key ]; then
+        # 权限：不能是「其他用户可读」。600（只有属主）/640（属主 + www 组，web 进程要读）都算合格；
+        # 640 是当前口径——web 要核验签名，但不该能改写密钥（写是 root/CLI 的事）。
+        PERM=$(stat -c '%a' /www/backup/yyb_keys/audit.key)
+        case "$PERM" in
+            *0) ok "服务器密钥文件不对其他用户开放（权限 ${PERM}）" ;;
+            *) bad "服务器密钥文件权限 ${PERM}（末位应为 0：不对其他用户开放）" ;;
+        esac
+    else bad "服务器没有签名密钥文件"; fi
+    SIGNED=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM audit_logs WHERE row_sig<>''" 2>/dev/null)
+    if [ "${SIGNED:-0}" -ge 1 ]; then ok "线上已有签名行（${SIGNED} 条）"; else bad "线上一条签名行都没有（签名没生效）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

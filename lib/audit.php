@@ -23,10 +23,95 @@ function audit_seed_hash(): string {
     return hash('sha256', $base . ':audit-chain');
 }
 
-/* 一条审计记录的行哈希。$f 是入库字段数组，$prev 是上一条行哈希（首条传种子）。
- * 字段顺序写死：改顺序等于改口径，会让全部历史行判错，所以这里不接受调用方自己拼。 */
-function audit_row_hash(array $f, string $prev): string {
-    $payload = implode('|', [
+/* ---------------- 行签名（HMAC，密钥不在库里） ----------------
+ * 为什么链之外还要签名：哈希链是「自己算自己的」，谁拿到库谁就能改一行、把后面整段重算，
+ * 链照样验得过。DBA 或拿到 MySQL 口令的人改库，链拦不住——因为算法和输入都在库里。
+ * HMAC 把密钥挪出库（放 open_basedir 内、站点根之外的文件，0600），改行的人不知道密钥，
+ * 就算把 row_hash 整段重算，也签不出对得上的 row_sig。这是链之外的一层独立凭据。
+ * 诚实边界：密钥文件在服务器上，root 能读——它防的是「改库的人」，不防「拿到 root 的人」。
+ * 那层要靠异地副本回执比对（链锚行哈希）与异地留档。 */
+function audit_key_path(): string {
+    if (defined('AUDIT_KEY_FILE') && (string)AUDIT_KEY_FILE !== '') return (string)AUDIT_KEY_FILE;
+    /* 默认放在站点根之外、open_basedir 白名单之内：/www/backup/ 已在白名单里，
+     * 单独开一个 yyb_keys 子目录，避免和备份文件的清理/轮转混在一起（备份脚本按 *.sql.gz 清理）。 */
+    return '/www/backup/yyb_keys/audit.key';
+}
+
+/* 取签名密钥。文件不存在则生成（random_bytes 32 字节，0600）。
+ * 取不到就返回空串——签名降级而不是报错：审计写入不能因为密钥问题挡住业务。 */
+function audit_key(): string {
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    $path = audit_key_path();
+    if (is_file($path)) {
+        $k = @file_get_contents($path);
+        $cached = ($k === false) ? '' : trim($k);
+        if ($cached !== '') return $cached;
+    }
+    $dir = dirname($path);
+    if (!is_dir($dir)) @mkdir($dir, 0700, true);
+    try { $k = bin2hex(random_bytes(32)); } catch (Throwable $e) { $cached = ''; return $cached; }
+    if (@file_put_contents($path, $k) === false) { $cached = ''; return $cached; }
+    /* 权限口径：0640 + 属组给 web 进程（www）。0600 只有属主能读——密钥是 root/CLI 建的，
+     * 网页进程就读不到，签名会静默降级成"未签名行"（实测踩过：页面上报 130 行签名不符）。
+     * 640 让 web 能核验、但不该能改写（写密钥是 CLI 的事）；其他用户一位不给。 */
+    @chmod($path, 0640);
+    if (function_exists('posix_getgrnam')) {
+        $g = @posix_getgrnam('www');
+        if ($g && isset($g['gid'])) @chgrp($path, (int)$g['gid']);
+    }
+    $cached = $k;
+    return $cached;
+}
+
+/* 密钥指纹（8 位）：只用于判断「密钥有没有被换过」，不泄露密钥本身。
+ * 换过密钥 → 老行全部签不出对得上的签名，自检要能说清是换钥而不是被改。 */
+function audit_key_fp(): string {
+    $k = audit_key();
+    return $k === '' ? '' : substr(hash('sha256', $k), 0, 8);
+}
+
+/* 一条审计记录的行签名。payload 与行哈希同一份口径（字段顺序写死），再加 prev。 */
+function audit_row_sig(array $f, string $prev): string {
+    $k = audit_key();
+    if ($k === '') return '';
+    return hash_hmac('sha256', audit_row_payload($f) . '|' . $prev, $k);
+}
+
+/* 签名密钥建档指纹：首次签名时把指纹记下来，日后自检能判断「密钥被换过」。 */
+function audit_key_meta_get(PDO $pdo): array {
+    try {
+        $r = $pdo->query('SELECT key_fp, created_at FROM audit_key_meta WHERE id=1')->fetch();
+    } catch (Throwable $e) { return ['key_fp' => '', 'created_at' => '']; }
+    return ['key_fp' => (string)($r['key_fp'] ?? ''), 'created_at' => (string)($r['created_at'] ?? '')];
+}
+
+function audit_key_meta_set(PDO $pdo, string $fp): void {
+    if ($fp === '') return;
+    try {
+        $pdo->prepare('INSERT INTO audit_key_meta (id, key_fp, created_at) VALUES (1,?,?)
+            ON DUPLICATE KEY UPDATE key_fp=VALUES(key_fp)')->execute([$fp, date('Y-m-d H:i:s')]);
+    } catch (Throwable $e) {}
+}
+
+/* 列是否存在：老库在迁移前没有 row_sig 列，写入路径要能在没有该列时不报错地降级
+ * （否则 INSERT 抛错 → 审计整行写不进去，比"没有签名"严重得多）。 */
+function audit_has_col(PDO $pdo, string $table, string $col): bool {
+    static $cache = [];
+    $k = $table . '.' . $col;
+    if (isset($cache[$k])) return $cache[$k];
+    try {
+        $st = $pdo->prepare('SHOW COLUMNS FROM `' . $table . '` LIKE ?');
+        $st->execute([$col]);
+        $cache[$k] = (bool)$st->fetch();
+    } catch (Throwable $e) { $cache[$k] = false; }
+    return $cache[$k];
+}
+
+/* 一条审计记录的规范化 payload。抽出来是为了让行哈希与行签名共用同一份字段顺序——
+ * 两处各写一遍字段列表，迟早有一处漏字段，签出来的东西和哈希覆盖的内容就不是同一件事。 */
+function audit_row_payload(array $f): string {
+    return implode('|', [
         'v1',
         (string)($f['uid'] ?? 0),
         (string)($f['username'] ?? ''),
@@ -43,7 +128,12 @@ function audit_row_hash(array $f, string $prev): string {
         (string)($f['ip'] ?? ''),
         (string)($f['created_at'] ?? ''),
     ]);
-    return hash('sha256', $payload . '|' . $prev);
+}
+
+/* 一条审计记录的行哈希。$f 是入库字段数组，$prev 是上一条行哈希（首条传种子）。
+ * 字段顺序写死：改顺序等于改口径，会让全部历史行判错，所以这里不接受调用方自己拼。 */
+function audit_row_hash(array $f, string $prev): string {
+    return hash('sha256', audit_row_payload($f) . '|' . $prev);
 }
 
 /* 取链尾：返回 [id, row_hash]。空表返回 [0, 种子]。 */
@@ -71,22 +161,34 @@ function audit_log_insert(PDO $pdo, array $f): int {
             [, $prev] = audit_chain_tail($pdo);
             $f['prev_hash'] = $prev;
             $f['row_hash'] = audit_row_hash($f, $prev);
-            $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-                ->execute([
-                    (int)($f['uid'] ?? 0), (string)($f['username'] ?? ''), (string)($f['role'] ?? ''),
-                    (string)($f['action'] ?? ''), (string)($f['target_type'] ?? ''), (string)($f['target_id'] ?? ''),
-                    (int)($f['visit_id'] ?? 0), (int)($f['patient_id'] ?? 0),
-                    mb_substr((string)($f['summary'] ?? ''), 0, 250),
-                    ((string)($f['before_json'] ?? '')) !== '' ? (string)$f['before_json'] : null,
-                    ((string)($f['after_json'] ?? '')) !== '' ? (string)$f['after_json'] : null,
-                    ((string)($f['diff_json'] ?? '')) !== '' ? (string)$f['diff_json'] : null,
-                    mb_substr((string)($f['ip'] ?? ''), 0, 45), (string)($f['created_at'] ?? date('Y-m-d H:i:s')),
-                    $f['prev_hash'], $f['row_hash'],
-                ]);
+            /* 签名与哈希同口径：同一份 payload，密钥来自库外文件。
+             * 密钥取不到时 row_sig 留空（降级为"未签名行"，自检会报出来，不当成篡改）。 */
+            $sig = audit_row_sig($f, $prev);
+            $hasSig = audit_has_col($pdo, 'audit_logs', 'row_sig');
+            $cols = 'uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash';
+            $vals = [
+                (int)($f['uid'] ?? 0), (string)($f['username'] ?? ''), (string)($f['role'] ?? ''),
+                (string)($f['action'] ?? ''), (string)($f['target_type'] ?? ''), (string)($f['target_id'] ?? ''),
+                (int)($f['visit_id'] ?? 0), (int)($f['patient_id'] ?? 0),
+                mb_substr((string)($f['summary'] ?? ''), 0, 250),
+                ((string)($f['before_json'] ?? '')) !== '' ? (string)$f['before_json'] : null,
+                ((string)($f['after_json'] ?? '')) !== '' ? (string)$f['after_json'] : null,
+                ((string)($f['diff_json'] ?? '')) !== '' ? (string)$f['diff_json'] : null,
+                mb_substr((string)($f['ip'] ?? ''), 0, 45), (string)($f['created_at'] ?? date('Y-m-d H:i:s')),
+                $f['prev_hash'], $f['row_hash'],
+            ];
+            if ($hasSig) { $cols .= ', row_sig'; $vals[] = $sig; }
+            $pdo->prepare('INSERT INTO audit_logs (' . $cols . ') VALUES (' . implode(',', array_fill(0, count($vals), '?')) . ')')
+                ->execute($vals);
+            /* 先把新行 id 取出来：下面 audit_key_meta_set 也会写库（INSERT ... ON DUPLICATE KEY UPDATE），
+             * 它会把 lastInsertId 冲掉——实测踩过：锚被写成 last_id=0，自检报「锚未对齐」。
+             * 顺序错了不会报错，只会静默降级保护，所以 id 必须在任何其他写库动作之前抓。 */
+            $newId = (int)$pdo->lastInsertId();
+            /* 首次签名时记下密钥指纹：日后换过密钥，自检能说清是换钥而不是被改 */
+            if ($hasSig && $sig !== '') audit_key_meta_set($pdo, audit_key_fp());
             /* 同步链尾锚：哈希链查不出「删掉最后一行」，锚比链尾靠后就能发现 */
-            audit_anchor_set($pdo, (int)$pdo->lastInsertId(), $f['row_hash']);
-            return (int)$pdo->lastInsertId();
+            audit_anchor_set($pdo, $newId, $f['row_hash']);
+            return $newId;
         } finally {
             if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
         }
@@ -132,14 +234,17 @@ function audit_anchor_sync(PDO $pdo): array {
  */
 function audit_chain_check(PDO $pdo, int $limit = 20): array {
     $limit = max(1, $limit);
+    $hasSig = audit_has_col($pdo, 'audit_logs', 'row_sig');
     $rows = $pdo->query('SELECT id, uid, username, role, action, target_type, target_id, visit_id, patient_id,
-        summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash
+        summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash'
+        . ($hasSig ? ', row_sig' : ", '' AS row_sig") . '
         FROM audit_logs ORDER BY id')->fetchAll();
     $hashes = [];
     foreach ($rows as $r) $hashes[(string)$r['row_hash']] = true;
 
     $broken = 0; $tampered = 0; $emptyHash = 0; $trimmed = false;
-    $brokenRows = []; $tamperedRows = []; $emptyRows = [];
+    $sigBad = 0; $sigLegacy = 0; $sigOk = 0;
+    $brokenRows = []; $tamperedRows = []; $emptyRows = []; $sigRows = [];
     $prev = null; $first = true; $lastHashId = 0;
     foreach ($rows as $r) {
         $stored = (string)$r['row_hash'];
@@ -167,6 +272,18 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
             $tampered++;
             if (count($tamperedRows) < $limit) $tamperedRows[] = ['id' => (int)$r['id'], 'created_at' => (string)$r['created_at'], 'action' => (string)$r['action']];
         }
+        /* 行签名核验：密钥在库外，改行的人算不出来。三种情况分开报——
+         * 空签名=签名功能上线前的老行（合法，不当篡改）；签名不符=行被改过或密钥被换；
+         * 相符=没问题。签名不符但行哈希全对，说明改的人是"重算了哈希但签不出 HMAC"。 */
+        $sig = (string)($r['row_sig'] ?? '');
+        if ($sig === '') {
+            $sigLegacy++;
+        } elseif (audit_row_sig($r, $pv) === $sig) {
+            $sigOk++;
+        } else {
+            $sigBad++;
+            if (count($sigRows) < $limit) $sigRows[] = ['id' => (int)$r['id'], 'created_at' => (string)$r['created_at'], 'action' => (string)$r['action']];
+        }
         $prev = $stored;
         $first = false;
     }
@@ -177,6 +294,14 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
     $tailTorn = $anchor['last_id'] > $lastHashId;
     $anchorStale = !$tailTorn && $anchor['last_id'] !== $lastHashId;
 
+    /* 换钥识别：签名不符的行占全部已签名行的大头，那更像是密钥被换过（而不是每行都被改）。
+     * 换钥不等于篡改，但旧行从此只能靠哈希链与异地回执，得说清楚。 */
+    $signedTotal = $sigOk + $sigBad;
+    $keySwap = $sigBad > 0 && $signedTotal > 0 && $sigBad === $signedTotal;
+    $meta = audit_key_meta_get($pdo);
+    $fpNow = audit_key_fp();
+    $keyFpMismatch = $meta['key_fp'] !== '' && $fpNow !== '' && $meta['key_fp'] !== $fpNow;
+
     return [
         'total' => count($rows),
         'broken_cnt' => $broken, 'broken_rows' => $brokenRows,
@@ -186,6 +311,34 @@ function audit_chain_check(PDO $pdo, int $limit = 20): array {
         'tail_torn' => $tailTorn,
         'anchor_last_id' => $anchor['last_id'], 'tail_id' => $lastHashId,
         'anchor_stale' => $anchorStale,
-        'ok' => $broken === 0 && $tampered === 0 && $emptyHash === 0 && !$tailTorn,
+        'sig_ok' => $sigOk, 'sig_bad_cnt' => $sigBad, 'sig_bad_rows' => $sigRows,
+        'sig_legacy' => $sigLegacy,
+        'sig_key' => $fpNow !== '', 'sig_key_fp' => $fpNow, 'sig_key_fp_saved' => $meta['key_fp'],
+        'sig_key_swap' => $keySwap || $keyFpMismatch,
+        /* 签名不符要让 ok 变 false：只重算哈希不改签名的篡改，链是看不出来的 */
+        'ok' => $broken === 0 && $tampered === 0 && $emptyHash === 0 && !$tailTorn && $sigBad === 0,
+    ];
+}
+
+/* 签名覆盖情况（给安全中心 KPI 用，不做全表核验——那是自检的事）。
+ * 返回签名行数/未签名行数/密钥指纹/是否换过钥，用于回答"签名到底生效了没有"。 */
+function audit_sig_status(PDO $pdo): array {
+    $total = 0; $signed = 0;
+    try {
+        $total = (int)$pdo->query('SELECT COUNT(*) FROM audit_logs')->fetchColumn();
+        if (audit_has_col($pdo, 'audit_logs', 'row_sig')) {
+            $signed = (int)$pdo->query("SELECT COUNT(*) FROM audit_logs WHERE row_sig<>''")->fetchColumn();
+        }
+    } catch (Throwable $e) {}
+    $fp = audit_key_fp();
+    $meta = audit_key_meta_get($pdo);
+    return [
+        'key' => $fp !== '',
+        'key_fp' => $fp,
+        'key_fp_saved' => $meta['key_fp'],
+        'key_swap' => $meta['key_fp'] !== '' && $fp !== '' && $meta['key_fp'] !== $fp,
+        'signed' => $signed,
+        'unsigned' => max(0, $total - $signed),
+        'total' => $total,
     ];
 }

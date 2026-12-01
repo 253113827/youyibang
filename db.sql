@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS `audit_logs` (
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `prev_hash` char(64) NOT NULL DEFAULT '',
   `row_hash` char(64) NOT NULL DEFAULT '',
+  `row_sig` char(64) NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `idx_created` (`created_at`),
   KEY `idx_uid` (`uid`,`created_at`),
@@ -87,7 +88,13 @@ CREATE TABLE IF NOT EXISTS `audit_chain_anchor` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- ---------- cases ----------
+-- ---------- audit_key_meta（审计行签名密钥指纹：判断密钥有没有被换过）----------
+CREATE TABLE IF NOT EXISTS `audit_key_meta` (
+  `id` tinyint(3) unsigned NOT NULL DEFAULT '1',
+  `key_fp` char(8) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS `cases` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `user_id` int(11) NOT NULL DEFAULT '1',
