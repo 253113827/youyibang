@@ -358,10 +358,11 @@ function sec_selfcheck(): array {
          'ev' => $expEv . ' SSH 已收敛到只认密钥：PasswordAuthentication no、PermitRootLogin prohibit-password、MaxAuthTries 3、LoginGraceTime 20（drop-in 10-youyibang.conf，实测密码登录被拒、密钥登录可用）',
          'gap' => $expGap],
         ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => $pat['scanned'] && $pat['total'] === 0 ? '满足' : '部分满足',
-         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义；补丁状态由 cron 每日采集（dnf check-update 计数，采集时间 ' . ($pat['at'] !== '' ? $pat['at'] : '未采集') . '）：' . $pat['note'],
+         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义；补丁状态由 cron 每日采集（dnf check-update 计数，采集时间 ' . ($pat['at'] !== '' ? $pat['at'] : '未采集') . '）：' . $pat['note']
+             . '；核心组件（PHP/MySQL/nginx/内核/SSH/glibc 等）单列——' . ($pat['core_total'] >= 0 ? ($pat['core_total'] > 0 ? '当前 ' . $pat['core_total'] . ' 个待更新，' . implode('、', array_slice((array)$pat['core'], 0, 6)) : '当前无待更新') : '未统计（采集脚本未升级）'),
          'gap' => $pat['scanned'] && $pat['total'] === 0
              ? '无漏洞扫描器（靠发行版仓库自身的更新）'
-             : '待更新 ' . $pat['total'] . ' 个包，按需人工升级——CentOS Stream 是滚动发行版，自动升级可能动到 PHP/MySQL，故不自动装；无漏洞扫描器'],
+             : '待更新 ' . $pat['total'] . ' 个包（核心 ' . ($pat['core_total'] >= 0 ? $pat['core_total'] : '?') . ' 个），按需人工升级——CentOS Stream 是滚动发行版，自动升级可能动到 PHP/MySQL，故不自动装；无漏洞扫描器，核心组件靠包名前缀判定、不做依赖分析'],
         ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '满足',
          'ev' => 'HTTPS 已启用并强制跳转（http 301 → https）+ HSTS max-age=31536000; includeSubDomains（实测响应头下发；m./api. 子域原先解析到服务器却落到宝塔默认页、无证书，已加进 vhost 与证书 SAN，实测 m. 进移动端工作台、api. 进开放接口、五个域名证书链均通过）',
          'gap' => 'HSTS 未带 preload（首次访问仍可能明文一次）；preload 提交后撤销要等数月，故先观察不急着加'],
@@ -710,12 +711,18 @@ function sec_patch_status(): array {
     }
     $total = (int)($j['total'] ?? 0);
     $at = (string)($j['at'] ?? '');
+    /* 核心组件数：老状态文件没有这个字段（采集脚本升级前写的），给 -1 表示"没统计"，
+     * 不能默认 0——0 会被读成"核心组件没有待更新"，那是另一句话。 */
+    $coreTotal = array_key_exists('core_total', $j) ? (int)$j['core_total'] : -1;
+    $core = array_slice((array)($j['core'] ?? []), 0, 12);
     $stale = $at !== '' && (time() - strtotime($at)) > 86400 * 2;
     return ['scanned' => true, 'at' => $at, 'total' => $total,
             'ok' => $total === 0 && !$stale,
             'stale' => $stale,
             'samples' => array_slice((array)($j['samples'] ?? []), 0, 8),
             'os' => (string)($j['os'] ?? ''),
+            'core_total' => $coreTotal, 'core' => $core,
             'note' => $stale ? '采集结果已过期（超过 2 天未更新）'
-                    : ($total > 0 ? '有 ' . $total . ' 个包待更新（按需人工升级，不自动装）' : '无待更新包')];
+                    : ($total > 0 ? ('有 ' . $total . ' 个包待更新' . ($coreTotal > 0 ? ('，其中核心组件 ' . $coreTotal . ' 个') : '') . '（按需人工升级，不自动装）')
+                        : '无待更新包')];
 }

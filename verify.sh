@@ -740,5 +740,18 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ -f /www/backup/yyb_keys/data.key ]; then ok "服务器数据密钥在位"; else bad "服务器没有数据密钥"; fi
 fi
 
+echo "== 30. 补丁状态分类（216 个这个数字没有可操作性）=="
+# 历史缺陷：只报"有 216 个包待更新"。运维看到这个数字没法判断"今天要不要动"——
+# 真正会动到门诊系统的是 PHP/MySQL/nginx/内核/SSH/glibc 那几个，得单列。
+if grep -qF "CORE_PAT=" scripts/patch_scan.sh && grep -qF 'kernel' scripts/patch_scan.sh && grep -qF 'nginx' scripts/patch_scan.sh; then ok "采集脚本有核心组件前缀清单"; else bad "采集脚本没区分核心组件"; fi
+if grep -qF '"core_total":%s' scripts/patch_scan.sh && grep -qF '"core":%s' scripts/patch_scan.sh; then ok "状态文件写核心组件数与清单"; else bad "状态文件没写核心组件"; fi
+# 老状态文件没有 core_total：给 -1 表示"未统计"，不能默认 0（0 会被读成"核心组件无需更新"）
+if grep -qF "array_key_exists('core_total'" lib/sec.php && grep -qF '未统计' lib/sec.php; then ok "缺字段时报未统计（不假报 0）"; else bad "缺字段时当成 0（假报无需更新）"; fi
+if grep -qF '核心组件' sec.php && grep -qF "'核心组件补丁'" sec.php; then ok "页面有核心组件补丁 KPI 与清单"; else bad "页面看不到核心组件"; fi
+if grep -qF '核心组件' lib/sec.php; then ok "自评证据写明核心组件单列"; else bad "自评没提核心组件"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    if grep -qF '"core_total"' /www/backup/yyb/patch_state.json; then ok "线上状态文件已含核心组件分类"; else bad "线上状态文件仍是旧格式（重跑 scripts/patch_scan.sh）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

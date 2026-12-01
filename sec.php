@@ -162,6 +162,11 @@ function renderKpis(j){
     ['审计行签名', (j.audit_sig && j.audit_sig.key) ? ((j.audit_sig.key_swap) ? '换过密钥' : '生效中') : '无密钥',
       (j.audit_sig && j.audit_sig.key && !j.audit_sig.key_swap) ? 'good' : 'warn',
       (j.audit_sig ? ('已签 ' + money0(j.audit_sig.signed) + ' / 未签 ' + money0(j.audit_sig.unsigned) + (j.audit_sig.key_fp ? ('　指纹 ' + j.audit_sig.key_fp) : '')) : '—')],
+    ['核心组件补丁', (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? ('待更新 ' + j.patch.core_total) : '无') : '未统计',
+      (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? 'warn' : 'good') : 'ok',
+      (j.patch && typeof j.patch.core_total === 'number')
+        ? (j.patch.core_total > 0 ? ('核心组件里要动的：' + (j.patch.core || []).slice(0, 3).join('、')) : ('全库待更新 ' + money0(j.patch.total || 0) + ' 个，核心组件无需动'))
+        : '采集脚本未升级'],
     ['病历正文加密', (j.crypt && j.crypt.key) ? (j.crypt.plain > 0 ? '部分明文' : '全密文') : '无密钥',
       (j.crypt && j.crypt.key && j.crypt.plain === 0) ? 'good' : 'warn',
       (j.crypt ? ('已加密 ' + money0(j.crypt.encrypted) + ' / 仍明文 ' + money0(j.crypt.plain)) : '—')],
@@ -328,6 +333,16 @@ function renderExposure(e, p){
     : (p.stale ? '<span class="tag y">结果已过期</span>' : '<span class="tag y">待更新 ' + esc(p.total) + ' 个</span>');
   var t = '<div class="hint">补丁状态 ' + tg + '　采集于 ' + esc(p.at || '—')
     + (p.os ? '　系统 ' + esc(p.os) : '') + '　' + esc(p.note || '') + '</div>';
+  /* 核心组件单列：216 这个数字没有可操作性，运维真正要判断的是"核心组件里有没有要动的" */
+  if (typeof p.core_total === 'number') {
+    t += '<div style="font-size:12px;margin-top:4px">核心组件：'
+      + (p.core_total > 0
+          ? '<span class="tag r">待更新 ' + p.core_total + ' 个</span> <span class="mono">' + esc((p.core || []).join('、')) + '</span>'
+          : '<span class="tag g">无待更新</span>')
+      + '<span style="color:#999">（PHP/MySQL/nginx/内核/SSH/glibc 等，按包名前缀判定，不做依赖分析）</span></div>';
+  } else {
+    t += '<div style="font-size:11.5px;color:#999;margin-top:4px">核心组件未统计（采集脚本未升级到含核心分类的版本）</div>';
+  }
   if (p.samples && p.samples.length) {
     t += '<div style="font-size:11.5px;color:#888;margin-top:4px">示例：' + esc(p.samples.join('、')) + '</div>';
   }

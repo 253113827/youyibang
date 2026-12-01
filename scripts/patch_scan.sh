@@ -36,6 +36,19 @@ fi
 PKGS=$(printf '%s\n' "$RAW" | awk 'NF>=3 && $1 !~ /^[[:space:]]/ && $1 ~ /\./ {print $1}' | sort -u)
 TOTAL=$(printf '%s\n' "$PKGS" | grep -c . || true)
 SAMPLES=$(printf '%s\n' "$PKGS" | head -8)
+
+# 核心组件单列：216 个待更新这个数字本身没有可操作性——真正会动到门诊系统的只有那几个
+# （PHP/MySQL/nginx/内核/SSH/glibc）。把它们挑出来单独报，运维才知道"该不该今天动"。
+# 口径是包名前缀匹配（去掉 .架构后缀），不猜依赖关系——猜依赖会漏掉真正被拉动的底层库。
+CORE_PAT='^(php|php-fpm|php-cli|php-common|mysql|mysql-server|mysql-community|nginx|kernel|glibc|openssl|openssh|systemd|bash|curl|libcurl|ca-certificates|cronie|rsyslog|logrotate|mariadb)([-.]|$)'
+CORE=$(printf '%s\n' "$PKGS" | sed 's/\.\(x86_64\|i686\|noarch\|aarch64\)$//' | grep -E "$CORE_PAT" | sort -u || true)
+CORE_TOTAL=$(printf '%s\n' "$CORE" | grep -c . || true)
+# 清单排序：把"直接跑业务"的那几个（PHP/nginx/MySQL）排最前，其余（内核/glibc/curl…）排后。
+# 不排序的话按字母序 head 会只留下 ca-certificates/glibc/kernel 一串，恰好把 PHP 挤掉了——
+# 而 PHP 才是门诊系统最该盯的那个（实测踩过）。
+WEB=$(printf '%s\n' "$CORE" | grep -E '^(php|php-fpm|php-cli|php-common|nginx|mysql|mysql-server|mariadb)' | sort -u || true)
+OTHER=$(printf '%s\n' "$CORE" | grep -vE '^(php|php-fpm|php-cli|php-common|nginx|mysql|mysql-server|mariadb)' | sort -u || true)
+CORE_LIST=$(printf '%s\n%s\n' "$WEB" "$OTHER" | grep . | head -12)
 OS=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d'"' -f2)
 if [ -z "$OS" ]; then
     # 精简版 os-release 可能没有 PRETTY_NAME（线上这台就是），回退到 NAME + VERSION_ID
@@ -59,9 +72,9 @@ json_list() {
 
 TMP="${OUT}.tmp"
 {
-    printf '{"at":"%s","total":%s,"samples":%s,"os":"%s","rc":%s}\n' \
-        "$(date '+%F %T')" "$TOTAL" "$(json_list "$SAMPLES")" "$OS" "$RC"
+    printf '{"at":"%s","total":%s,"samples":%s,"os":"%s","rc":%s,"core_total":%s,"core":%s}\n' \
+        "$(date '+%F %T')" "$TOTAL" "$(json_list "$SAMPLES")" "$OS" "$RC" "$CORE_TOTAL" "$(json_list "$CORE_LIST")"
 } >"$TMP" && mv -f "$TMP" "$OUT" || { log "FAIL 写状态文件失败"; exit 1; }
 
-log "OK total=${TOTAL} os=${OS}"
+log "OK total=${TOTAL} core=${CORE_TOTAL} os=${OS}"
 exit 0
