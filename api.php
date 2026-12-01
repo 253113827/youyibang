@@ -5108,6 +5108,55 @@ case 'stock_list': {
     ok(['rows' => $rows, 'cnt' => $cnt]);
 }
 
+/* 库存勾稽自检：库存是「只能由流水驱动」的设计，但没有自检就证明不了它没被绕过。
+ * 三类分开查，口径各自说明：
+ * ① 总账勾稽：drug_dict.stock 必须等于该药流水 qty 合计（期初也是流水，所以从 0 起算）。
+ *    不等 = 有人绕过 stock_op 直接改了 stock。
+ * ② 流水连续性：每条流水的 before_stock 必须等于同药上一条的 after_stock。断档 = 手改库存后
+ *    补了一条流水但 before 是编的。这条比 ① 更硬：它连「改完再补一条金额对得上的流水」也抓。
+ * ③ 批次勾稽：只对非饮片（type<>'chinese'）查 remain 合计与总账是否一致。饮片按克计价、
+ *    期初批次与总账本来就不是同一口径（实测 11 味饮片 remain 大于总账），算进来会天天报假 FAIL。
+ * ④ 负库存/负批次：不该出现，出现就是数据坏了。
+ * MySQL 5.7 没有窗口函数（LAG 是 8.0 才有），连续性用相关子查询取上一条。
+ */
+case 'stock_check': {
+    require_perm('stock_edit');
+    $out = ['ok' => true, 'ledger' => [], 'chain' => [], 'batch' => [], 'neg' => [],
+        'cnt' => ['ledger' => 0, 'chain' => 0, 'batch' => 0, 'neg' => 0]];
+    /* ① 总账 */
+    $led = $pdo->query("SELECT d.id, d.name, d.stock, ROUND(COALESCE(m.s,0),2) move_sum
+        FROM drug_dict d LEFT JOIN (SELECT drug_id, SUM(qty) s FROM stock_moves GROUP BY drug_id) m ON m.drug_id=d.id
+        WHERE ROUND(d.stock,2) <> ROUND(COALESCE(m.s,0),2) ORDER BY d.id LIMIT 30")->fetchAll();
+    $out['ledger'] = $led;
+    $out['cnt']['ledger'] = count($led);
+    /* ② 流水连续性 */
+    $ch = $pdo->query("SELECT m.id, m.drug_id, d.name, m.type, m.qty, m.before_stock,
+            p.after_stock AS prev_after, p.id AS prev_id
+        FROM stock_moves m JOIN drug_dict d ON d.id=m.drug_id
+        JOIN stock_moves p ON p.drug_id=m.drug_id AND p.id=(
+            SELECT MAX(id) FROM stock_moves WHERE drug_id=m.drug_id AND id<m.id)
+        WHERE ROUND(m.before_stock,2) <> ROUND(p.after_stock,2) ORDER BY m.id LIMIT 30")->fetchAll();
+    $out['chain'] = $ch;
+    $out['cnt']['chain'] = count($ch);
+    /* ③ 批次（非饮片） */
+    $bt = $pdo->query("SELECT d.id, d.name, d.type, d.stock, ROUND(COALESCE(b.s,0),2) batch_remain
+        FROM drug_dict d LEFT JOIN (SELECT drug_id, SUM(remain) s FROM stock_batches GROUP BY drug_id) b ON b.drug_id=d.id
+        WHERE d.type <> 'chinese' AND ROUND(d.stock,2) <> ROUND(COALESCE(b.s,0),2) ORDER BY d.id LIMIT 30")->fetchAll();
+    $out['batch'] = $bt;
+    $out['cnt']['batch'] = count($bt);
+    /* ④ 负数 */
+    $neg = $pdo->query("SELECT id, name, stock FROM drug_dict WHERE stock < 0
+        UNION ALL
+        SELECT d.id, CONCAT(d.name,'（批次）'), b.remain FROM stock_batches b JOIN drug_dict d ON d.id=b.drug_id WHERE b.remain < 0
+        LIMIT 30")->fetchAll();
+    $out['neg'] = $neg;
+    $out['cnt']['neg'] = count($neg);
+    $out['ok'] = ($out['cnt']['ledger'] + $out['cnt']['chain'] + $out['cnt']['batch'] + $out['cnt']['neg']) === 0;
+    /* 口径写进返回：页面照抄，不让人自己猜「饮片为什么不算」 */
+    $out['scope'] = '① 总账=流水合计（期初也是流水）② 流水 before/after 首尾相接 ③ 批次勾稽只含非饮片（饮片期初批次与总账不同口径）④ 负数不该出现';
+    ok($out);
+}
+
 /* 药品主数据维护：新增/编辑名称、规格、单位、价格、低库存阈值（库存不在此改，只走流水） */
 case 'stock_drug_save': {
     $id = (int)($_POST['id'] ?? 0);

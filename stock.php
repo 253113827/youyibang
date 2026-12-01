@@ -108,6 +108,12 @@ table.t td.r, table.t th.r { text-align:right; }
     <div class="card albox">
       <h3>库存预警</h3>
       <div class="body" id="alerts"><div class="empty">加载中…</div></div>
+      <!-- 勾稽自检：库存是「只能由流水驱动」的设计，得有个东西证明它没被绕过。
+           总账/流水连续性/批次/负数四类分开报，口径在结果里照抄，不让人猜。 -->
+      <div class="body" style="border-top:1px solid #f0f0f0">
+        <button class="btn sm" onclick="stockChk()">勾稽自检</button>
+        <div id="chkOut" class="hint" style="margin-top:6px"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -295,6 +301,26 @@ function saveDrug(){
     if(r.error){toast(r.error,1);return;}
     toast(id?'已保存':'已新增');closeDrugModal();
     S.drugId=id||r.id;loadList();
+  });
+}
+
+/* 勾稽自检：四类分开报，异常就点名。不合并成一句「库存正常」——合并之后没人知道查了什么。 */
+function stockChk(){
+  var box=document.getElementById('chkOut');
+  box.innerHTML='<span class="mono">检查中…</span>';
+  api('stock_check').then(function(r){
+    if(r.error){box.innerHTML='<span style="color:#c0392b">'+esc(r.error)+'</span>';return;}
+    var c=r.cnt||{};
+    var h=r.ok?'<span class="tag g">勾稽通过</span>':'<span class="tag r">有异常</span>';
+    h+=' 总账 '+c.ledger+' · 流水断档 '+c.chain+' · 批次 '+c.batch+' · 负数 '+c.neg;
+    var det=[];
+    (r.ledger||[]).forEach(function(x){det.push('总账 '+esc(x.name)+'：库存 '+x.stock+' ≠ 流水合计 '+x.move_sum);});
+    (r.chain||[]).forEach(function(x){det.push('断档 '+esc(x.name)+' 第'+x.id+'条：before '+x.before_stock+' ≠ 上一条 after '+x.prev_after);});
+    (r.batch||[]).forEach(function(x){det.push('批次 '+esc(x.name)+'：库存 '+x.stock+' ≠ 批次余量 '+x.batch_remain);});
+    (r.neg||[]).forEach(function(x){det.push('负数 '+esc(x.name)+'：'+x.stock);});
+    if(det.length) h+='<br>'+det.slice(0,8).map(esc).join('<br>');
+    h+='<br><span style="color:#888">'+esc(r.scope||'')+'</span>';
+    box.innerHTML=h;
   });
 }
 

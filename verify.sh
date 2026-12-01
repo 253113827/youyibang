@@ -352,8 +352,18 @@ if [ -f "$SP" ]; then
     if grep -qF '异地链锚' "$SP" && grep -qF 'backup_pull.sh' "$SP"; then ok "制度写明异地副本与链锚（不写等于没做）"; else bad "制度未提异地副本/链锚"; fi
 else bad "缺 $SP"; fi
 
+echo "== 19. 库存勾稽（库存只能由流水驱动，得有东西证明它没被绕过）=="
+# 历史缺陷：库存设计成「只能由流水驱动」，但没有自检证明它真没被绕过——手改 drug_dict.stock、
+# 补一条对不上的流水、批次余量与总账脱节，全都不报错。勾稽要四类分开查，口径也得分开说明。
+if grep -qF "case 'stock_check'" api.php && grep -qF "require_perm('stock_edit')" api.php; then ok "库存勾稽接口在位（挂 stock_edit）"; else bad "缺库存勾稽接口"; fi
+if grep -qF 'ROUND(d.stock,2) <> ROUND(COALESCE(m.s,0),2)' api.php; then ok "总账勾稽（库存 vs 流水合计，期初也算流水）"; else bad "总账未勾稽（手改库存查不出）"; fi
+# MySQL 5.7 没有 LAG，连续性只能靠相关子查询取上一条——写成窗口函数会在 5.7 上直接语法错
+if grep -qF 'p.id=(' api.php && grep -qF 'FROM stock_moves WHERE drug_id=m.drug_id AND id<m.id' api.php; then ok "流水连续性用相关子查询（5.7 无窗口函数）"; else bad "流水连续性写法在 5.7 上跑不了"; fi
+if grep -qF "d.type <> 'chinese'" api.php; then ok "批次勾稽排除饮片（饮片期初批次与总账不同口径，不造假 FAIL）"; else bad "批次勾稽含饮片（会天天报假 FAIL）"; fi
+if grep -qF '勾稽自检' stock.php && grep -qF "api('stock_check')" stock.php; then ok "库存页有勾稽自检入口"; else bad "库存页无勾稽入口（查了也看不见）"; fi
+
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    echo "== 19. 线上冒烟 =="
+    echo "== 20. 线上冒烟 =="
     K="$HOME/.ssh/id_ed25519_new"
     if [ ! -f "$K" ]; then bad "缺 $K，跳过线上冒烟"; else
         curl -s -k --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/login.php" -o /dev/null -w '' || true
@@ -446,9 +456,13 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
              "https://youyibang.com/api.php?act=acupoint_list")
         ac=$(echo "$al" | grep -o '"meridian"' | wc -l | tr -d ' ')
         if [ "$ac" -ge 10 ]; then ok "穴位字典已落库（$ac 条，选穴提示可用）"; else bad "穴位字典为空或过少（$ac 条）"; fi
+        # 库存勾稽：库里的真实数据跑一遍，四类必须都为 0（假 FAIL 已由饮片排除口径处理掉）
+        sk=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=stock_check")
+        if echo "$sk" | grep -q '"ok":true'; then ok "库存勾稽自检（总账/流水连续性/批次/负数均无异常）"; else bad "库存勾稽有异常：$sk"; fi
     fi
 
-    echo "== 20. 子域落地与证书覆盖 =="
+    echo "== 21. 子域落地与证书覆盖 =="
     # 历史缺陷：m./api. 两个子域解析到本机，但 vhost 的 server_name 里没有它们——请求落到宝塔默认页
     # （回 200 却写着 404 Not Found，看着像活着其实是死的），证书 SAN 也只有 apex/www/a，
     # 于是这两个子域连 HTTPS 都建不起来。这类"解析了但没配"比没解析更难发现：DNS 正常、ping 通、
@@ -473,7 +487,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     mh=$(curl -s -o /dev/null -w '%{http_code}|%{redirect_url}' --resolve "m.youyibang.com:80:127.0.0.1" "http://m.youyibang.com/")
     case "$mh" in 301*https://*) ok "m. 明文 301 跳 HTTPS";; *) bad "m. 明文未跳 HTTPS（$mh）";; esac
 
-    echo "== 21. SSH 收敛 =="
+    echo "== 22. SSH 收敛 =="
     # 历史缺陷：PermitRootLogin yes + PasswordAuthentication yes，等于把 root 交给公网字典攻击。
     # 收敛到「只认密钥」之后，暴力破解试密码全部落空（攻击者绝大多数只试密码）。
     # 这里连「设置对不对」和「实际效果」都验：只看 sshd -T 会被 drop-in 加载顺序骗到——
