@@ -250,6 +250,10 @@ if [ ! -f "$B" ]; then bad "缺 $B"; else
     if grep -q 'CREATE DATABASE IF NOT EXISTS' "$B" && grep -q '同库改名演练（账号无建库权限）' "$B"; then ok "演练两条路在位（优先独立库、无权限才回落改名）"; else bad "演练缺独立库或回落路径"; fi
     if [ "$(grep -c 'DROP DATABASE IF EXISTS' "$B")" -ge 2 ] && [ "$(grep -c "LEFT(table_name,6)='drill_'" "$B")" -ge 2 ]; then ok "演练成败两种结果都清场（临时库与改名表都清）"; else bad "演练清场不完整（失败路径可能留残留）"; fi
 fi
+# 走独立库需要两条权限，缺一条导入就会在第 46 行报 ERROR 1044：全局 CREATE,DROP 只能建库删库，
+# 建库之后往里建表要库级授权。这条坑写进代码注释与架构文档，免得日后有人只补全局权限就以为好了。
+if grep -qF 'yyb\_drill\_%' lib/sec.php && grep -qF 'ERROR 1044' lib/sec.php; then ok "独立库权限口径写进代码（全局 CREATE 不够，需库级授权）"; else bad "独立库权限口径未记（易只补全局权限）"; fi
+if grep -qF '独立库路径实测' docs/architecture.md && grep -qF 'init-file' docs/architecture.md; then ok "架构文档记了独立库实测与授权补法"; else bad "架构文档未记独立库实测/授权补法"; fi
 # 异地副本：服务器在公网、运营者电脑在家宽 NAT 后面，服务器推不进来，只能由本机去拉。
 # 拉回来的东西要能证明"是完整的那一份"（按哈希校验，不靠文件大小看着差不多），
 # 并把回执写回服务器——否则服务器侧永远不知道异地到底有没有副本。

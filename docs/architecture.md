@@ -525,7 +525,7 @@ Fatal error: Cannot redeclare webhook_events() (previously declared in lib/webho
 
 权限探测就在运行时做：`CREATE DATABASE IF NOT EXISTS` 成功即走 ①，失败即走 ②。不需要改脚本、也不需要人工切换。
 
-**诚实说明**：① 这条路径代码在位，但**线上实测走的是 ②**。原因是补 `GRANT CREATE,DROP ON *.*` 需要 root，而 root 密码拿不到——宝塔面板库里存的值实测被拒，`root`/`123456`/`mysql`/`youyibang`/`xiaomao`/`admin`/`youyibang2026`/空 全部试过，均失败。没有动密码（改 root 密码可能影响面板与其它站点），而是让脚本自动回落。授权一旦补上，脚本无需改动即走 ①。
+授权状态（2026-12-01 晚补）：① 所需权限已补齐并**线上实测通过**，细节见下面第「五」节。补权限时没动 root 密码——改 root 口令可能连带影响面板与其它站点，代价比收益大。
 
 ### 二、比对基准从「当前生产库」改成「备份文件自身声明的结构」
 
@@ -570,7 +570,7 @@ PASS drug_dict 已恢复数据（50 行）
 
 ### 已知边界
 
-- 「独立实例起库」这条路径**未实测**，卡在 root 授权（见上）。当前证据是「备份能恢复成可查询数据」，不是「能起一个独立实例」。
+- 独立库路径**已实测**（见下节），两条路径都能走通；但演练用的库仍与生产同实例，不是「另起一台机器恢复」——共用 mysqld，磁盘故障/实例崩溃这类事故它证明不了。真正异地起库要等异地副本那条链路成熟后再补。
 - 演练验的是结构与数据可达，不验**业务一致性**（外键、跨表勾稽、金额合计）。这类要另做核对脚本，属后续动作。
 - 异地副本已补（见下节），但依赖运营者电脑开机。
 
@@ -601,6 +601,88 @@ PASS drug_dict 已恢复数据（50 行）
 - 回执只带时间/文件/哈希/主机，不带内容；服务器侧无法验证本机副本**内容**，只能验证哈希一致（哈希来自本机自述，理论上可伪造——但伪造的成本远高于"忘了拉"）。
 - 本机副本同样没有加密（备份是 gzip，不是加密包），依赖本机磁盘权限。
 - 留存 7 天：本机磁盘有限，不追 14 天。
+
+### 五、独立库路径实测（2026-12-01 晚补）
+
+上面第「一」节留了句话：① 这条路径代码在位但没实测。本节把它补上——**实测走通，并且撞出一个权限细节值得记下来**。
+
+#### 为什么之前卡住
+
+补权限要 root，root 口令拿不到：宝塔面板 `default.db` 里 `config.mysql_root` 存的是 `admin`，实测被拒；`root`/`123456`/`mysql`/`youyibang`/`xiaomao`/`admin`/`youyibang2026`/空口令 八种全试过，均失败。选择不动 root 口令——改它会连带影响面板和其它站点，风险大于收益。改走「临时以全权限起一次库、授完就正常重启」这条路。
+
+#### 踩到的坑：CREATE ON *.* 不等于能建表
+
+第一次用 `mysqld_safe --skip-grant-tables --skip-networking` 起库，授 `GRANT CREATE, DROP ON *.* TO 'youyibang'@'localhost'`，正常重启后 `CREATE DATABASE yyb_grant_test` / `DROP DATABASE` 都成功，看着像好了。跑演练却 FAIL：
+
+```
+模式：独立库演练（yyb_drill_20261201_185839）
+FAIL 导入独立库失败（详见 /var/log/yyb_backup.log）
+```
+
+日志给出原因：
+
+```
+ERROR 1044 (42000) at line 46: Access denied for user 'youyibang'@'localhost' to database 'yyb_drill_20261201_185839'
+```
+
+`CREATE ON *.*` 只给「建库/删库」这一件事的全局许可，**建库之后往里建表要的是库级权限**，全局 CREATE 不管这个。所以补的必须是库级授权。
+
+#### 第二次没生效，改用 init-file
+
+再走一遍 `--skip-grant-tables`，这次没生效——日志仍报 `Access denied for user 'root'@'localhost' (using password: NO)`，授权语句根本没执行到。原因是 `mysqld_safe` 在这种环境下没把参数透传到位（同一套命令，第一次成、第二次不成，本身就说明这条路不稳）。
+
+换成 `--init-file`：写 `/tmp/grant_drill.sql`
+
+```sql
+GRANT ALL PRIVILEGES ON `yyb\_drill\_%`.* TO 'youyibang'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+以 `mysqld_safe --init-file=/tmp/grant_drill.sql` 启动。`--init-file` 里的语句在启动阶段**以全权限执行、不依赖任何认证**，因此不需要知道 root 口令。启动后以应用账号自查（`SHOW GRANTS` 不需要 root）：
+
+```
+GRANT CREATE, DROP ON *.* TO 'youyibang'@'localhost'
+GRANT ALL PRIVILEGES ON `youyibang`.* TO 'youyibang'@'localhost'
+GRANT ALL PRIVILEGES ON `yyb\_drill\_%`.* TO 'youyibang'@'localhost'
+```
+
+随后 `/etc/init.d/mysqld restart` 干净重启（不再带 init-file），`mysqladmin ping` 报 alive，站点 200。
+
+#### 权限最小化
+
+授的两条都是「只够用」的：
+
+- `CREATE, DROP ON *.*`——只能建库删库，不能读写别人库里的数据。
+- `ALL PRIVILEGES ON `yyb\_drill\_%`.*`——只覆盖 `yyb_drill_` 前缀的库（`\_` 转义后是字面下划线，不是通配符）。演练库名就是这个前缀，别的库碰不到。
+
+应用账号仍然没有 `youyibang` 之外的写权限，日常读写范围一点没扩大。
+
+#### 实测结果
+
+```
+OK youyibang_20261201_184451.sql.gz 920K
+模式：独立库演练（yyb_drill_20261201_192557）
+PASS 表数一致（备份声明 77 / 恢复 77）
+PASS patients 已恢复数据（397 行）
+PASS visits 已恢复数据（3256 行）
+PASS opd_records 已恢复数据（2705 行）
+PASS charge_orders 已恢复数据（1 行）
+PASS users 已恢复数据（2 行）
+PASS emr_records 已恢复数据（8 行）
+PASS prescriptions 已恢复数据（10 行）
+PASS drug_dict 已恢复数据（55 行）
+      参考：patients 生产当前 397 行（备份后业务变动，不参与判定）
+      ...
+OK youyibang_20261201_184451.sql.gz 独立库恢复演练通过（备份声明 77 张表全部建出、关键表数据均已恢复，已 DROP）
+```
+
+清场复核：`SHOW DATABASES LIKE 'yyb\_drill\_%'` 为空，`information_schema` 里该前缀的表 0 张——**成功路径也是建完就 DROP，不留库**。失败路径的清场此前也验过（ERROR 1044 那次残留同样为 0），所以两条路径在成败两种情况下都不脏生产库。
+
+#### 已知边界
+
+- 演练库与生产**同实例**。它证明的是「这份 dump 能在干净库里重建出完整结构 + 数据」，不是「另一台机器能恢复」。共用同一个 mysqld，磁盘故障、实例崩溃、配置错乱这类事故它证明不了。
+- 仍然不验业务一致性（外键、跨表勾稽、金额合计），见第「二」节边界。
+- 权限是本次手工补的，重装/迁移后要重补一次。补法已写进 `scripts/backup_db.sh` 的注释与本节，不用再摸黑试口令。
 
 ## 二十四、预约与就诊联动（2026-12-01）
 

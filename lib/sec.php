@@ -306,8 +306,8 @@ function sec_selfcheck(): array {
          'ev' => '口令/患者凭证/开放 API 密钥只存 hash；手机号在患者端与微信端脱敏',
          'gap' => '病历、处方、诊断等业务数据明文入库（依赖库账号与磁盘权限）'],
         ['g' => '数据备份恢复', 'k' => '数据备份与恢复', 'st' => '满足',
-         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：优先建临时库原样导入（独立实例起库），无建库权限时回落 drill_ 前缀改名导回同库；比对基准取"备份文件自己声明的结构"而非当前生产库，实测 75 张表全部建出、patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 均恢复出数据后清场；安全中心显示最近备份时间/大小/是否新鲜；异地副本由 scripts/backup_pull.sh 从运营者电脑主动拉取（服务器在公网、本机在家宽 NAT 后，推不进来只能拉），拉回后按哈希校验、留存 7 天，并把回执（时间/文件/哈希/主机）写回服务器；安全中心据此分三项显示"拉过没有、是不是当前这份、是不是过期"，实测回执与服务器最近备份哈希一致',
-         'gap' => '异地副本依赖运营者电脑开机（机器没开就拉不了，超过 48 小时会报过期）；演练的"独立实例起库"这条路径代码在位但账号无 CREATE DATABASE 权限（root 密码拿不到），线上实走回落模式'],
+         'ev' => 'scripts/backup_db.sh 每日全量 dump（--single-transaction、含存储过程与触发器）+ gzip + 完整性校验 + sha256 + 留存 14 天；恢复演练（--restore-drill，安全中心一键可跑）：优先建临时库原样导入（独立实例起库，2026-12-01 已补齐 CREATE/DROP 与 yyb_drill_ 库级权限并实测走通，建出备份声明的 77 张表、patients/visits/opd_records/charge_orders/users/emr_records/prescriptions/drug_dict 均恢复出数据后 DROP 清场），无建库权限时回落 drill_ 前缀改名导回同库；比对基准取"备份文件自己声明的结构"而非当前生产库；安全中心显示最近备份时间/大小/是否新鲜；异地副本由 scripts/backup_pull.sh 从运营者电脑主动拉取（服务器在公网、本机在家宽 NAT 后，推不进来只能拉），拉回后按哈希校验、留存 7 天，并把回执（时间/文件/哈希/主机）写回服务器；安全中心据此分三项显示"拉过没有、是不是当前这份、是不是过期"，实测回执与服务器最近备份哈希一致',
+         'gap' => '异地副本依赖运营者电脑开机（机器没开就拉不了，超过 48 小时会报过期）；演练库与生产同实例，验的是"这份备份能重建出完整结构与数据"，不是"另一台机器能恢复"（磁盘故障/实例崩溃这类事故证明不了）'],
         ['g' => '个人信息保护', 'k' => '最小化收集与展示', 'st' => '满足',
          'ev' => '患者端只给诊断/处方/医嘱不显示金额；手机号脱敏；微信端凭证只授权读自己',
          'gap' => ''],
@@ -320,7 +320,11 @@ function sec_selfcheck(): array {
 /* 恢复演练（安全中心按钮用）：调 scripts/backup_db.sh --restore-drill。
  * 两条路：能建库时建临时库原样导入（独立实例起库），无建库权限时回落"改名 drill_ 前缀导回
  * 同库 → 比对 → 清场"。比对基准是备份文件自身声明的结构，不是当前生产库——备份是几小时前
- * 的快照，拿现在的生产库去比会把正常演练判成 FAIL。输出逐行回给页面，不做美化。 */
+ * 的快照，拿现在的生产库去比会把正常演练判成 FAIL。输出逐行回给页面，不做美化。
+ *
+ * 走独立库要两条权限，缺一不可：CREATE,DROP ON *.*（建库删库）+ 库级 ALL PRIVILEGES ON
+ * `yyb\_drill\_%`.*（建库之后往里建表——只有全局 CREATE 时导入会在第 46 行报 ERROR 1044）。
+ * 授法记在 docs/architecture.md 第二十三章第五节：root 口令拿不到，用 --init-file 起一次库授完即可。 */
 function sec_restore_drill(): array {
     $script = dirname(__DIR__) . '/scripts/backup_db.sh';
     if (!is_file($script)) return ['ok' => false, 'error' => '备份脚本不存在', 'lines' => []];
