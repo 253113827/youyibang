@@ -47,7 +47,7 @@ textarea { resize: vertical; }
 .navbar .avatar-mini { width:26px; height:26px; border-radius:50%; background:#5b8bd0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; }
 
 /* ===== 次级工具条 ===== */
-.subbar { display:flex; align-items:center; gap:8px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:46px; z-index:40; }
+.subbar { display:flex; align-items:center; gap:8px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:var(--navh,46px); z-index:40; }
 .subbar .search { display:flex; align-items:center; gap:0; }
 .subbar .search input { width:220px; padding:6px 10px; border:1px solid #d9d9d9; border-radius:4px 0 0 4px; font:inherit; outline:none; }
 .subbar .search input:focus { border-color:var(--primary); }
@@ -351,7 +351,7 @@ table.rx .rowdel:hover { color:var(--danger); }
 .pnl a.lnk { color:#4a90d9; text-decoration:none; font-size:13px; }
 
 /* ===== 移动端 ===== */
-.mview { display:none; gap:6px; margin:6px; position:sticky; top:46px; z-index:45; }
+.mview { display:none; gap:6px; margin:6px; position:sticky; top:var(--navh,46px); z-index:45; }
 .mview button { flex:1; padding:9px 0; font-size:14px; }
 @media (max-width: 900px) {
   /* 装饰性无功能元素隐藏 */
@@ -366,7 +366,9 @@ table.rx .rowdel:hover { color:var(--danger); }
    * 患者历史在手机上等于够不着——这不是样式问题，是功能不可达。 */
   body[data-view="queue"] .col.mid { display:none; }
   body[data-view="dx"] .col.mid { display:none; }
-  .mview { display:flex; top:44px; }
+  /* 视图切换条不再写死 top:44px：窄屏导航已改换行铺开、高度不固定，
+   * 写死会让切换条压在导航上（顶部入口点不到）。改为随内容流排布。 */
+  .mview { display:flex; position:static; }
   /* 导航栏精简 */
   .navbar { padding:0 10px; height:44px; }
   .navbar .clinic { margin-right:6px; font-size:13px; }

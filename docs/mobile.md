@@ -53,6 +53,35 @@
 
 标记名用 `mtcard` 而非 `card`，因为 `mobile.css` 末尾已有 `.card { padding: 12px }`，复用 `card` 会给表格加内边距、破坏行卡片。
 
+## 按角色移动工作台（2026-12-01）
+
+上面这些是「窄屏能看」的兜底；本项补的是「手机上该干什么」——按角色给出今日待办与常用入口。
+
+| 文件 | 作用 |
+| --- | --- |
+| `lib/mobile.php` | 待办口径与模块清单单点实现（`m_todo()`/`m_modules()`/`m_role_cn()`） |
+| `m.php` | 移动工作台页面（身份条 + 今天的活 + 常用功能九宫格 + 底部两 tab） |
+| `nav.php` | 增「📱移动端」入口；导航换行铺开 + `--navh` 变量 + 工具条控件宽度上限 |
+
+口径与验收细节见 `docs/api.md`「移动端全角色工作台」章。要点：
+
+- 待办按角色分：医生只看自己名下（`doctor_id`），收费/药房/前台看全院当日，管理员并集；数字与各业务页同源，不做第二套统计。
+- 常用功能按 `can()` 过滤，没权限的入口不显示。
+- 有数项铺开、0 值项收进折叠区（十张 0 卡会把常用功能推到屏外）。
+- 页面只读，动作跳回业务页。
+
+## 导航在宽屏的可见性（2026-12-01 修正）
+
+原先 `.navbar` 是 `height:44px;overflow-x:auto`：26 个入口在 1400px 下装不满，右侧「审方台账/卫健监管/导出」藏在滚动条后，鼠标滚轮不横滚，实际等于看不见。现改为 `flex-wrap:wrap;height:auto`，桌面与手机都换行铺开，入口全可见。
+
+连带修三处：
+
+1. 导航高度不再固定，页面里写死 `top:46px` 的 sticky 工具条（charge/reconcile/audit/stock/dispense/reception）改用 `top:var(--navh,46px)`，由导航脚本写入实际高度，避免压住导航。
+2. 接诊页窄屏视图切换条原写死 `top:44px`，换行后会压住导航顶部入口，改为随内容流排布（`position:static`）。
+3. 工具条日期/搜索框被全局 input 规则撑成整行，把同行筛选按钮挤成竖排单字，统一 `max-width:180px;width:auto` + 按钮 `flex:none;white-space:nowrap`。
+
+代价：手机上导航占 3-4 行（约 150px）。未做汉堡折叠菜单（需改 DOM 结构、影响 26 个页面），留待后续。
+
 ## 验证记录
 
 截图归档于 `.evidence/`（该目录在 `.gitignore` 内，仅留本地，不入库）：
@@ -67,7 +96,7 @@
 - `17_users_kick_mobile500.png`：500×900 卡片化后操作行三项右对齐完整可见，无被挤出视口。
 早期移动端截图（收费台队列/详情、药房详情、报表窄屏）生成于 `/tmp`，未随仓库归档，仅在上轮对话中做过目检。
 
-样式生效性用无头浏览器读计算样式核验：`body` 字号 15px、`table.ptable` 在窄屏为 `display:block`、`table.mtcard > thead` 为 `display:none`、`.navbar` 为 `overflow-x:auto`。
+样式生效性用无头浏览器读计算样式核验：`body` 字号 15px、`table.ptable` 在窄屏为 `display:block`、`table.mtcard > thead` 为 `display:none`、`.navbar` 为 `flex-wrap:wrap;height:auto`（2026-12-01 由横向滚动改为换行铺开，见上一节）。
 
 ## 已知边界
 

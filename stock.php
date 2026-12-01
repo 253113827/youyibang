@@ -30,7 +30,7 @@ button { font-family:inherit; }
 .navbar .right { margin-left:auto; display:flex; align-items:center; gap:10px; }
 .navbar .right .ritem { color:#c9d8ef; font-size:12px; cursor:pointer; }
 .navbar .avatar-mini { width:26px; height:26px; border-radius:50%; background:#5b8bd0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; }
-.subbar { display:flex; align-items:center; gap:10px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:46px; z-index:40; }
+.subbar { display:flex; align-items:center; gap:10px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:var(--navh,46px); z-index:40; }
 .subbar .search { display:flex; }
 .subbar .search input { width:240px; padding:6px 10px; border:1px solid #d9d9d9; border-radius:4px 0 0 4px; font:inherit; outline:none; }
 .subbar .search button { border:1px solid var(--primary); background:var(--primary); color:#fff; border-radius:0 4px 4px 0; padding:0 12px; cursor:pointer; }

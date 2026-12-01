@@ -14,6 +14,7 @@ $navCur = isset($NAV_CURRENT) ? (string)$NAV_CURRENT : '';
  * 数组表示「任一能力命中即可」（如库存：药房有 stock_edit，管理员有 drug_master）。 */
 $navItems = [
     ['index.php',     '工作台',   null],
+    ['m.php',         '📱移动端', null],
     ['reception.php', '接诊',     null],
     ['charge.php',    '收费',     null],
     ['member.php',    '会员储值', 'member_view'],
@@ -43,12 +44,20 @@ $navItems = [
 <style>
 /* 基础样式也放在这里：组件自带样式，页面不必再各写一份。
  * 历史坑：新增页面只 include 了 nav.php 却没抄 .navbar 样式，导航渲染成一排默认蓝色链接。
- * 各页原先自带的 .navbar 规则与此等价，重复定义不影响；此处位于文档靠后，窄屏规则优先。 */
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+ * 各页原先自带的 .navbar 规则与此等价，重复定义不影响；此处位于文档靠后，窄屏规则优先。
+ * 桌面宽屏也换行：26 个入口在 1400px 下装不满，原先是横向滚动——鼠标滚轮不横滚，
+ * 右侧「审方台账/卫健监管/导出」等于看不见（只有拖动滚动条才发现）。换行铺开，入口全可见。 */
+.navbar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:6px 12px;height:auto;min-height:44px;overflow:visible}
 .navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
 .navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
 .navbar a.act{background:#2e9159;color:#fff}
 .navbar .right{margin-left:auto;white-space:nowrap}
+/* 工具条（.subbar）通用修正：各页把日期/搜索框交给全局 input 规则后会被撑成整行，
+ * 把同一行的筛选按钮挤成竖排单字（收费页"待收费/已收费"变成一列字，点起来都认不出）。
+ * 这里统一给宽度上限 + 按钮不换行，页面各自的内联规则仍可覆盖。 */
+.subbar input[type=date], .subbar input[type=datetime-local], .subbar input[type=month]{max-width:180px;width:auto}
+.subbar .tabs{flex:none}
+.subbar .tabs span{white-space:nowrap}
 /* 窄屏：条目多，横向滚动等于把右边的入口藏起来。改成换行铺开；
  * 账号/退出单独占一行靠左并加一道分隔线，不跟业务入口混排误点。 */
 @media (max-width:640px){
@@ -74,3 +83,18 @@ $navItems = [
 <?php endforeach; ?>
   <span class="right"><a href="account.php">我的账号</a> <a href="logout.php">退出</a></span>
 </nav>
+<script>
+/* 导航实际高度写进 --navh：导航会随屏幕宽度换行（条目多少因角色而异），
+ * 页面里 sticky 的工具条若写死 top:46px 就会压住导航。各页改用 top:var(--navh,46px) 自适应。 */
+(function () {
+  var nav = document.querySelector('.navbar');
+  if (!nav) return;
+  function sync() {
+    var h = Math.round(nav.getBoundingClientRect().height);
+    document.documentElement.style.setProperty('--navh', h + 'px');
+  }
+  sync();
+  window.addEventListener('resize', sync);
+  window.addEventListener('load', sync);
+})();
+</script>
