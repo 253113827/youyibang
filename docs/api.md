@@ -2425,3 +2425,14 @@ php scripts/repair_fee.php --apply    # 写库
 - 新增带 `patient_id` 的表必须同步 `patient_ref_tables()`，否则那张表的记录会留在被并档案上。
 - 审计不改写，所以按 `patient_id` 查审计时合并前的记录仍挂在被并档案 id 上，查"这个人全部审计"要查两个 id。
 - 恢复源档案只适用于"合错了要拆回来"，拆回来需要手工改挂，没有自动反向合并。
+
+## 病历正文存储加密（2026-12-02）
+
+病历正文在库里是密文（`records.content_md` / `emr_records.content_md`，AES-256-GCM，前缀 `enc:v1:`）。接口口径不变——**对外一律返回明文**，解密在服务端完成，调用方不需要知道存储形态：
+
+- `act=poll` 的 `record.content_md`：明文；密钥取不到时返回占位 `［密文无法解密］`（不返回空串，避免被当成"病历被清空"）
+- `act=validate` / `act=export` / `act=ask` / `act=record`：均按明文解析与展示
+- `act=emr_versions` 的 `len` 是**明文**字数；解不开时给 `-1`（不是 0，0 会被误读成"空病历"）
+- `act=verify_emr`：先解密再算哈希（链口径仍是明文），新增 `undecryptable` 计数；解不开的行只核链接、跳过内容哈希，`reason` 会写成"链完整，但有 N 条版本解不开（密钥问题，不是篡改）"
+
+写入侧：`act=record_save`（走 `emr_save_draft`）与 `act=record`（AI 生成）都落密文；`content_hash` 仍按明文计算，所以加密不改变链口径。密钥文件 `/www/backup/yyb_keys/data.key`（站点根之外、0640 + 属组 www）。存量迁移 `scripts/crypt_backfill.php`（默认 dry-run，`--apply` 才写，幂等）。
