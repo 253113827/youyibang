@@ -303,7 +303,11 @@ function renderOffsite(o){
     + '　文件 <span class="mono">' + esc(r.file||'—') + '</span>'
     + '　大小 ' + (r.size ? (r.size/1048576).toFixed(2)+' MB' : '—')
     + '　来自 <span class="mono">' + esc(r.host||'—') + '</span>'
-    + '<br>' + esc(o.msg||'') + '</div>';
+    + '<br>' + esc(o.msg||'')
+    + '<br>链锚比对：' + (o.anchor_ok === true ? '<span class="tag g">一致</span>'
+        : (o.anchor_ok === false ? '<span class="tag r">不一致</span>' : '<span class="tag d">无法比对</span>'))
+    + ' ' + esc(o.anchor_msg||'')
+    + '</div>';
 }
 
 function drill(){

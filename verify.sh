@@ -207,6 +207,12 @@ if grep -q "tail_torn" lib/audit.php && grep -q "audit_anchor_get" lib/audit.php
 else
     bad "自检侧未比对链尾锚"
 fi
+# 锚本身也在库里：有库权限的人可以连锚一起改，甚至把整段历史重算一遍（链仍自洽）。
+# 唯一能抓住这类的是「锚存在库外面」——异地副本回执里记了那一刻第 N 行的哈希，
+# 事后拿它跟库里第 N 行比。所以锚必须进回执，服务器必须比对，三种结论要分开报。
+if grep -qF 'audit_chain_anchor' scripts/backup_pull.sh && grep -qF 'anchor_hash' scripts/backup_pull.sh; then ok "异地副本回执留存链锚（第几行+哈希）"; else bad "回执未留存链锚（整段重算查不出）"; fi
+if grep -qF 'anchor_ok' lib/sec.php && grep -qF 'FROM audit_logs WHERE id=?' lib/sec.php; then ok "服务器按异地链锚比对库内同一行（重算/删行都能抓）"; else bad "服务器未比对异地链锚"; fi
+if grep -qF '在库里找不到' lib/sec.php && grep -qF '被重算过' lib/sec.php; then ok "链锚比对三种结论分开报（一致/不一致/行没了）"; else bad "链锚比对结论笼统"; fi
 
 echo "== 12. 业务事件回调覆盖 =="
 # 历史缺陷：事件表声明 9 个，实际只有 6 个有触发点——stock.changed/dispense.done/emr.committed

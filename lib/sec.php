@@ -406,10 +406,10 @@ function sec_backup_status(): array {
  *  ① 拿回执里的 sha256 与服务器最近备份的 sha256 比，对不上说明拉的是旧文件（或服务器已经出新备份）；
  *  ② 看时间戳，超过 48 小时没拉就报"过期"（机器没开机、脚本挂了都会表现为过期）。
  * 不做的事：不假装"异地副本存在"——回执不存在就是没拉过，如实报未配置/未拉取。 */
-function sec_offsite_status(): array {
+function sec_offsite_status(PDO $pdo = null): array {
     $f = '/www/backup/yyb/offsite_receipt.json';
     $out = ['configured' => is_file($f), 'receipt' => null, 'age_h' => null,
-        'stale' => false, 'same_as_latest' => null, 'msg' => ''];
+        'stale' => false, 'same_as_latest' => null, 'anchor_ok' => null, 'msg' => ''];
     if (!$out['configured']) {
         $out['msg'] = '未拉取过（本机执行 scripts/backup_pull.sh 后这里会显示）';
         return $out;
@@ -438,6 +438,30 @@ function sec_offsite_status(): array {
         $out['latest_file'] = basename($latest);
         $out['latest_sha'] = $sha;
         if ($sha !== null && !empty($j['sha256'])) $out['same_as_latest'] = ($sha === (string)$j['sha256']);
+    }
+    /* 链锚比对：异地留了「那一刻第 N 行的哈希」，拿它跟库里第 N 行比。
+     * 对不上 = 这段历史被重算过（连锚一起改、整段重算都能抓到，因为异地那份不在库里）；
+     * 找不到那一行 = 行被删了。两者都比"链自洽"更有说服力——链自洽只能证明"没人改过链"，
+     * 证明不了"没人把链整段重算"。 */
+    $aid = (int)($j['anchor_id'] ?? 0);
+    $ah = trim((string)($j['anchor_hash'] ?? ''));
+    if ($aid > 0 && $ah !== '' && $pdo) {
+        $st = $pdo->prepare('SELECT row_hash FROM audit_logs WHERE id=?');
+        $st->execute([$aid]);
+        $cur = $st->fetchColumn();
+        $out['anchor_id'] = $aid;
+        if ($cur === false) {
+            $out['anchor_ok'] = false;
+            $out['anchor_msg'] = '异地记的第 ' . $aid . ' 行在库里找不到（行被删了）';
+        } elseif ((string)$cur !== $ah) {
+            $out['anchor_ok'] = false;
+            $out['anchor_msg'] = '第 ' . $aid . ' 行的哈希与异地记的不一致（这段历史被重算过）';
+        } else {
+            $out['anchor_ok'] = true;
+            $out['anchor_msg'] = '第 ' . $aid . ' 行哈希与异地留存一致';
+        }
+    } else {
+        $out['anchor_msg'] = '回执里没有链锚（备份早于链尾锚上线，或锚表为空）';
     }
     if ($out['stale']) {
         $out['msg'] = '异地副本已过期（最近一次拉取 ' . $out['age_h'] . ' 小时前，超过 48 小时）';

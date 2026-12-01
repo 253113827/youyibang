@@ -69,15 +69,26 @@ fi
 # 用 wc 取大小：macOS 的 stat 是 BSD 版，不认 -c%s（会静默返回空，回执里就成了 0B）
 SIZE=$(wc -c < "$DST/$DAY/$N" 2>/dev/null | tr -d " ")
 [ -n "$SIZE" ] || SIZE=0
-log "OK ${N} ${SIZE}B 校验通过 → $DST/$DAY"
+log "OK ${N} ${SIZE}B 校验通过 → ${DST}/${DAY}"
 
 # 留存：只留最近 KEEP 天，本机磁盘别被撑满
 ls -1dt "$DST"/[0-9]* 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -rf 2>/dev/null || true
 
 # 回执写回服务器：安全中心要能看见"异地副本最近一次是什么时候、拉的哪份、哈希是多少"。
 # 回执是自述，服务器侧再比对"最近备份是不是同一份"，对不上就说明拉的是旧的。
-REC=$(printf '{"ts":"%s","file":"%s","sha256":"%s","size":%s,"host":"%s","dir":"%s"}' \
-    "$(date '+%F %T')" "$N" "$SHA" "$SIZE" "$(hostname)" "$DST/$DAY")
+# 链锚也留一份：把备份里 audit_chain_anchor 那一行（第几行、哈希）记进回执。
+# 为什么：审计链的链尾锚存在库里，有库权限的人可以连锚一起改、甚至把整段历史重算一遍——链仍自洽，
+# 光看库看不出来。异地留一份"那一刻第 N 行的哈希"，事后拿它跟库里第 N 行比：
+# 对不上就说明这段历史被重算过（或那行被删了）。锚自己也能被改，所以锚要存在**库外面**才有用。
+ANCHOR_ID=0; ANCHOR_HASH=""
+ALINE=$(gunzip -c "$DST/$DAY/$N" 2>/dev/null | grep -m1 '^INSERT INTO `audit_chain_anchor`' || true)
+if [ -n "$ALINE" ]; then
+    ANCHOR_ID=$(printf '%s' "$ALINE" | sed -n "s/.*VALUES (1,\([0-9]*\),'\([0-9a-f]*\)'.*/\1/p")
+    ANCHOR_HASH=$(printf '%s' "$ALINE" | sed -n "s/.*VALUES (1,\([0-9]*\),'\([0-9a-f]*\)'.*/\2/p")
+fi
+
+REC=$(printf '{"ts":"%s","file":"%s","sha256":"%s","size":%s,"host":"%s","dir":"%s","anchor_id":%s,"anchor_hash":"%s"}' \
+    "$(date '+%F %T')" "$N" "$SHA" "$SIZE" "$(hostname)" "$DST/$DAY" "${ANCHOR_ID:-0}" "${ANCHOR_HASH:-}")
 if ssh "${SSHOPT[@]}" "$SRV" "printf '%s' '$REC' > $RDIR/offsite_receipt.json && chmod 644 $RDIR/offsite_receipt.json" 2>/dev/null; then
     log "OK 回执已写回服务器"
 else
