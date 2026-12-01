@@ -5,6 +5,7 @@
  */
 
 require_once __DIR__ . '/xlsx.php';
+require_once __DIR__ . '/archive.php'; /* 建档号生成单点（与实时建档/His导入同一规则） */
 
 /* ---------------- 字段别名表 ---------------- */
 function import_alias_map(): array
@@ -150,7 +151,7 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
 
     $stP = $pdo->prepare("SELECT id FROM patients WHERE name=? AND COALESCE(phone,'')=? LIMIT 1");
     $stInsP = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, source, member_level, created_at) VALUES (?,?,?,?,?,?,?)");
-    $stArc = $pdo->prepare("UPDATE patients SET archive_no=?, birthdate=?, birthdate_est=? WHERE id=?");
+    /* 建档号的 UPDATE 已收到 lib/archive.php 的 archive_assign()，这里不再自己 prepare 一份 */
     $stV = $pdo->prepare("INSERT INTO visits (patient_id, doctor_id, status, reg_fee, herb_fee, treat_fee, drug_fee, total_fee, visit_type, clinic_name, clinic_id, source, registered_at, finished_at, extra_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     $stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis) VALUES (?,?)");
 
@@ -265,7 +266,7 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
                     $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
                     $stInsP->execute([$name, $gender, (string)$age, $phone, 'HIS导入', '普通', $date . ' 09:00:00']);
                     $pid = (int)$pdo->lastInsertId();
-                    $stArc->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $birth, $birth ? 1 : 0, $pid]);
+                    archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
                     $res['new_patients']++;
                 } else {
                     $res['matched_patients']++;

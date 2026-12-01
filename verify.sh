@@ -131,6 +131,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         ck=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=clock_check")
         if echo "$ck" | grep -q '"ok":true'; then ok "时钟源同源（会话时区 +08:00，skew 0）"; else bad "时钟源不同源：$ck"; fi
+        # 建档号：空号/重号/与规则不符都算漏改（三处导入必须共用同一规则）
+        ac=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=archive_check")
+        if echo "$ac" | grep -q '"ok":true'; then ok "建档号一致性自检（无空号/重号/异形号）"; else bad "建档号不一致：$ac"; fi
     fi
 fi
 

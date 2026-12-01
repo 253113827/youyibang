@@ -7,6 +7,7 @@
  */
 if (PHP_SAPI !== 'cli') { exit("CLI only\n"); }
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/../lib/archive.php'; /* 建档号生成单点 */
 $pdo = db();
 
 $CSV = '/tmp/yyb_import/visits.csv';
@@ -71,8 +72,7 @@ while (($row = fgetcsv($fh)) !== false) {
             $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
             $stIns->execute([$name, $gender, (string)$age, $phone, 'HIS导入', '普通', $dateStr . ' 09:00:00']);
             $pid = (int)$pdo->lastInsertId();
-            $pdo->prepare("UPDATE patients SET archive_no=?, birthdate=?, birthdate_est=? WHERE id=?")
-                ->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $birth, $birth ? 1 : 0, $pid]);
+            archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
             $nPat++;
         }
         $pCache[$key] = $pid;

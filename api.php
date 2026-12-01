@@ -58,6 +58,7 @@ function appt_slots($d) {
    原先 api.php 的失败只回 {"error":"..."}、import.php 回 {"ok":false,...}，前端按哪个字段判取决于
    打的是哪个入口——同一套系统里"失败"长什么样不一致。 */
 require_once __DIR__ . '/lib/respond.php';
+require_once __DIR__ . '/lib/archive.php'; /* 建档号生成单点 */
 
 /* 越权防护：校验 case 归属当前登录用户，否则 403 */
 function check_owner(int $cid): void {
@@ -1792,8 +1793,7 @@ case 'create_patient': {
                   trim($_POST['phone'] ?? ''), trim($_POST['id_card'] ?? ''), trim($_POST['allergy'] ?? ''),
                   py_abbr($name), $cid]);
     $pid = (int)$pdo->lastInsertId();
-    $arc = 'OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT);
-    $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute([$arc, $pid]);
+    $arc = archive_assign($pdo, $pid); /* 建档号生成单点（三处导入共用同一规则） */
     $regFee = (float)($_POST['reg_fee'] ?? 10);
     $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id) VALUES (?,?,?,?,?)')
         ->execute([$pid, $uid, 'waiting', $regFee, $cid]);
@@ -3138,6 +3138,11 @@ case 'fee_selfcheck': {
 }
 /* 时钟源自检：PHP 与 SQL 的当前时间差必须为 0（连接已钉会话时区）。
  * 非 0 说明服务器 OS 时区与 PHP 不同源，跨天取数/日结/超时判断会按错的那一半算。 */
+/* 建档号自检：空号/重号/与规则不符（说明有人绕过 archive_assign 手写过编号） */
+case 'archive_check': {
+    require_perm('patient_view');
+    ok(archive_check($pdo, 20));
+}
 case 'clock_check': {
     require_perm('sec_view');
     ok(clock_check($pdo));

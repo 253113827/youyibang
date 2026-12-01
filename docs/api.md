@@ -2251,3 +2251,15 @@ php scripts/repair_fee.php --apply    # 写库
 改前 `api.php` 的失败只回 `{"error":"..."}`（无 `ok` 字段），`import.php` 回 `{"ok":false,...}`，前端按哪个字段判取决于入口。现两个入口一致；给失败补 `ok:false` 是向后兼容的（按 `j.ok` 判的客户端原本就得到假值）。
 
 例外：自检类接口（`fee_selfcheck`、`clock_check`）的 `ok` 表示「检查是否通过」，`ok:false` 时 HTTP 仍是 200——接口正常返回、检查未通过。打印类接口（`print_*`）输出 HTML，不走 JSON 封装。
+
+## 建档号生成单点（2026-12-01）
+
+建档号（病历号）规则原先在实时建档、表格导入、HIS 历史导入三处各写一份。现统一到 `lib/archive.php`：`OPD` + 患者主键补零到 6 位，三处共用 `archive_assign()`。
+
+| 动作 | 权限 | 说明 |
+|---|---|---|
+| `archive_check` | `patient_view` | 建档号自检：返回 `empty`（空号）、`duplicate`（重号）、`odd_cnt`/`odd_rows`（与规则不符）、`ok` |
+
+实测：`{"empty":0,"duplicate":0,"odd_cnt":0,"odd_rows":[],"ok":true}`（存量 397 例全部与规则一致）。
+
+已知边界：自检只报不改——异形号可能是人工指定或外部系统对接留下的，改之前要问过业务。
