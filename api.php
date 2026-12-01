@@ -3138,6 +3138,12 @@ case 'fee_selfcheck': {
     $r = fee_selfcheck($pdo, 20);
     ok($r);
 }
+/* 时钟源自检：PHP 与 SQL 的当前时间差必须为 0（连接已钉会话时区）。
+ * 非 0 说明服务器 OS 时区与 PHP 不同源，跨天取数/日结/超时判断会按错的那一半算。 */
+case 'clock_check': {
+    require_perm('sec_view');
+    ok(clock_check($pdo));
+}
 case 'sec_purge': {
     require_perm('sec_edit');
     $n = sec_purge($pdo);

@@ -127,6 +127,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         fs=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
              "https://youyibang.com/api.php?act=fee_selfcheck")
         if echo "$fs" | grep -q '"ok":true'; then ok "金额一致性自检（处方/就诊合计无错账）"; else bad "金额一致性自检未通过：$fs"; fi
+        # 时钟源：PHP 与 SQL 必须同源（会话时区钉 +08:00），否则 NOW() 与 date() 各记一套时间
+        ck=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+             "https://youyibang.com/api.php?act=clock_check")
+        if echo "$ck" | grep -q '"ok":true'; then ok "时钟源同源（会话时区 +08:00，skew 0）"; else bad "时钟源不同源：$ck"; fi
     fi
 fi
 

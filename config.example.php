@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 session_start();
 date_default_timezone_set('Asia/Shanghai');
+require_once __DIR__ . '/lib/clock.php'; /* 时钟源单一口径（见 lib/clock.php） */
 mb_internal_encoding('UTF-8');
 
 // MySQL（PDO 预处理防注入）
@@ -35,6 +36,10 @@ function db(): PDO {
             DB_USER, DB_PASS,
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]
         );
+        /* 时钟源单一口径：把会话时区钉成 +08:00，让 SQL 的 NOW()/CURRENT_TIMESTAMP 与 PHP 的
+           Asia/Shanghai 同源。不钉的话 MySQL 取的是服务器 OS 时区，换机器/装系统选了 UTC 就会出现
+           「一半时间记 +08、一半记 UTC」的 8 小时错位，跨天取数、日结、超时判断全按错的那半算。 */
+        clock_pin($pdo);
     }
     return $pdo;
 }
