@@ -560,3 +560,11 @@
 踩了一个顺序坑：第一版把子域改写放在 HTTPS 强制跳转之前，`http://m.youyibang.com/` 回的是 302 跳到 `http://m.youyibang.com/login.php`（明文又跑一次）。`rewrite ... last` 会终止当前 rewrite 处理，后面的 HTTPS 跳转根本没执行。挪到 `#HTTP_TO_HTTPS_END` 之后就对了：明文先 301 到 https，再在 https 上落地子域。
 
 实测：四个子域 HTTPS 均可用（`api.` 未带密钥回 401 JSON）、`m.` 跳 `/login.php`、五个 SNI 证书链 `Verify return code: 0`、有效期至 2027-03-01、HSTS 两个域名都带 includeSubDomains、`m.` 明文 301 跳 HTTPS。`verify.sh` 新增第 20 组九项（在线组）。未加 `preload`——提交进浏览器内置表后撤销要等数月，先观察；续期后要复核 SAN，防面板用旧 SAN 集合续签把 `m./api.` 去掉。
+
+## 未定价药品清单（2026-12-01，模板取价的收尾）
+
+模板取价那条解决了"按 0 元开方"，但只做到**让人看见**（接诊页提示哪几味没定价），处置还得有人去定价——而定价的前提是知道该给哪几味定价。原来没有这个清单，55 味药里翻两遍才找到那两味。
+
+补法：`stock_list` 每条行加 `unpriced`（`price<=0` 判定）、`cnt.unpriced` 计数、`unpriced=1` 筛选；药品字典页加「只看未定价」勾选、行内蓝底标签、预警卡一行计数。**不塞进 `alerts`**——预警口径是库存/效期，把"未定价但库存充足"混进去会让「只看预警」失真。
+
+实测：`unpriced=1` 返回 2 条（叶酸片、多糖铁复合物胶囊，正是补档时价填 0 的那两味），`cnt.unpriced=2`，`alert=1` 仍按库存/效期出 5 条；页面 200、筛选与标签都在。`verify.sh` 第 15 组扩到七项。

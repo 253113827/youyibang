@@ -289,6 +289,11 @@ if grep -qF '$findByName = $pdo->prepare' api.php && grep -qF "'repriced' => \$p
 if grep -qF '$unpriced[] = ' api.php; then ok "查不到字典的条目进 unpriced（不静默按 0 收）"; else bad "查不到字典时静默按 0（收费不报错）"; fi
 if grep -qF 'j.unpriced' reception.php; then ok "接诊页提示未定价的药（医生看得见）"; else bad "接诊页未提示未定价的药"; fi
 if grep -qF "if (\$ty === 'chinese' || \$ty === 'external') continue;" api.php; then ok "中药/外治不走字典取价（口径各自独立）"; else bad "中药/外治被字典取价覆盖（口径混了）"; fi
+# 医生端提示只是"看得见"，处置要落到药品字典上：未定价的药得有清单和筛选，
+# 否则提示了也没人知道该给哪几味定价。未定价单列（不进 alerts），因为预警是库存/效期口径。
+if grep -qF "\$onlyUnpriced = !empty(\$_GET['unpriced'])" api.php && grep -qF "'unpriced' => 0]" api.php; then ok "药品列表可按未定价筛选并计数（提示落到可处置的清单）"; else bad "药品列表未单列未定价（提示无处落地）"; fi
+if grep -qF "\$r['unpriced'] = ((float)\$r['price'] <= 0);" api.php; then ok "未定价按价格判定、不进 alerts（预警口径不被污染）"; else bad "未定价与库存预警混在一起（预警失真）"; fi
+if grep -qF '只看未定价' stock.php && grep -qF 'tag unp' stock.php; then ok "药品字典页有未定价筛选与行内标记"; else bad "药品字典页无未定价入口"; fi
 
 echo "== 16. 穴位字典与外治处方 =="
 # 历史缺陷：外治处方的「穴位或部位」是自由文本，同一条经的穴被写成几种写法（统计按穴聚合不了）；

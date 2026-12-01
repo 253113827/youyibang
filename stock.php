@@ -57,6 +57,7 @@ button { font-family:inherit; }
 .tag.out { background:#ffecec; color:#c0392b; }
 .tag.near { background:#fffbe6; color:#ad6800; }
 .tag.exp { background:#f0f0f0; color:#888; }
+.tag.unp { background:#e6f4ff; color:#0958d9; border:1px solid #91caff; }
 .empty { padding:30px; text-align:center; color:#aaa; font-size:13px; }
 .card { background:#fff; border:1px solid var(--line); border-radius:6px; margin-bottom:12px; }
 .card h3 { margin:0; padding:10px 14px; font-size:13px; font-weight:600; border-bottom:1px solid var(--line); background:#fafbfc; border-radius:6px 6px 0 0; }
@@ -96,6 +97,7 @@ table.t td.r, table.t th.r { text-align:right; }
     <button onclick="loadList()">查询</button>
   </div>
   <label class="chk"><input type="checkbox" id="falert" onchange="loadList()"> 只看预警</label>
+  <label class="chk"><input type="checkbox" id="funp" onchange="loadList()"> 只看未定价</label>
   <button class="btn primary sm" style="margin-left:auto" onclick="openDrugModal(0)">＋ 新增药品</button>
 </div>
 
@@ -140,14 +142,15 @@ function tagOf(a){var m={'低库存':'low','缺货':'out','已过期':'exp'};var
 function loadList(){
   S.kw=(document.getElementById('fkw').value||'').trim();
   S.alert=document.getElementById('falert').checked;
-  var q='limit=300'+(S.kw?'&kw='+encodeURIComponent(S.kw):'')+(S.alert?'&alert=1':'');
+  S.unp=document.getElementById('funp').checked;
+  var q='limit=300'+(S.kw?'&kw='+encodeURIComponent(S.kw):'')+(S.alert?'&alert=1':'')+(S.unp?'&unpriced=1':'');
   api('stock_list',q).then(function(r){
     if(r.error){toast(r.error,1);return;}
     S.list=r.rows||[];
     var h='';
     if(!S.list.length) h='<div class="empty">无匹配药品</div>';
     S.list.forEach(function(d){
-      var tg=(d.alerts||[]).map(tagOf).join('');
+      var tg=(d.alerts||[]).map(tagOf).join('')+(d.unpriced?'<span class="tag unp">未定价</span>':'');
       h+='<div class="ditem'+(d.id===S.drugId?' on':'')+'" onclick="selectDrug('+d.id+')">'+
          '<div class="s" style="color:'+(d.stock<=0?'#c0392b':'#333')+'">'+num(d.stock)+' '+esc(d.unit||'')+'</div>'+
          '<div class="n">'+esc(d.name)+tg+'</div>'+
@@ -160,6 +163,7 @@ function loadList(){
       '<div class="row"><span>低库存</span><b class="n" style="color:#d4380d">'+(c.low||0)+'</b></div>'+
       '<div class="row"><span>近效期</span><b class="n" style="color:#ad6800">'+(c.near||0)+'</b></div>'+
       '<div class="row"><span>已过期</span><b class="n" style="color:#888">'+(c.expired||0)+'</b></div>'+
+      '<div class="row"><span>未定价</span><b class="n" style="color:#0958d9">'+(c.unpriced||0)+'</b></div>'+
       '<div class="row"><span>药品总数</span><b>'+(c.total||0)+'</b></div>';
     if(S.drugId===0 && S.list.length) selectDrug(S.list[0].id);
   });

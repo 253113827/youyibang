@@ -5066,6 +5066,7 @@ case 'cashier_close': {
 case 'stock_list': {
     $kw = trim((string)($_GET['kw'] ?? ''));
     $onlyAlert = !empty($_GET['alert']);
+    $onlyUnpriced = !empty($_GET['unpriced']);
     $limit = min(300, max(1, (int)($_GET['limit'] ?? 200)));
     $w = '1=1';
     $args = [];
@@ -5081,11 +5082,18 @@ case 'stock_list': {
     $st = $pdo->prepare($sql);
     $st->execute($args);
     $rows = $st->fetchAll();
-    foreach ($rows as &$r) $r['alerts'] = stock_alert_of($r);
+    foreach ($rows as &$r) {
+        $r['alerts'] = stock_alert_of($r);
+        /* 未定价单列，不塞进 alerts：预警是「库存/效期」口径，未定价是「价格」口径，
+         * 混在一起会让「只看预警」把一堆没定价但库存充足的药全捞出来，预警就不像预警了。
+         * 这条对应模板取价那条的收尾——医生端只提示「哪几味没定价」，这里给的是能处置的清单。 */
+        $r['unpriced'] = ((float)$r['price'] <= 0);
+    }
     unset($r);
     /* 预警计数按全部匹配药品统计，不受 limit 影响 */
-    $cnt = ['total' => count($rows), 'low' => 0, 'out' => 0, 'near' => 0, 'expired' => 0];
+    $cnt = ['total' => count($rows), 'low' => 0, 'out' => 0, 'near' => 0, 'expired' => 0, 'unpriced' => 0];
     foreach ($rows as $r) {
+        if ($r['unpriced']) $cnt['unpriced']++;
         foreach ($r['alerts'] as $a) {
             if ($a === '缺货') $cnt['out']++;
             elseif ($a === '低库存') $cnt['low']++;
@@ -5094,6 +5102,7 @@ case 'stock_list': {
         }
     }
     if ($onlyAlert) $rows = array_values(array_filter($rows, fn($x) => !empty($x['alerts'])));
+    if ($onlyUnpriced) $rows = array_values(array_filter($rows, fn($x) => !empty($x['unpriced'])));
     $rows = array_slice($rows, 0, $limit);
     ok(['rows' => $rows, 'cnt' => $cnt]);
 }

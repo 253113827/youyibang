@@ -152,7 +152,7 @@ curl -b /tmp/c.txt -F 'case_id=1' -F 'type=舌苔' -F 'files[]=@/tmp/t.png' 'htt
 ### 接口
 | act | 方法 | 入参 | 返回 |
 | --- | --- | --- | --- |
-| `stock_list` | GET | `kw`（名称/规格/厂家）`alert=1`（仅预警）`limit`≤300 | `{"rows":[{id,name,spec,manufacturer,type,unit,price,stock,min_stock,batch_cnt,near_expire,alerts:[...]}],"cnt":{total,low,out,near,expired}}`；预警计数按全量匹配统计，不受 limit 影响 |
+| `stock_list` | GET | `kw`（名称/规格/厂家）`alert=1`（仅预警）`unpriced=1`（仅未定价）`limit`≤300 | `{"rows":[{id,name,spec,manufacturer,type,unit,price,stock,min_stock,batch_cnt,near_expire,alerts:[...],unpriced:bool}],"cnt":{total,low,out,near,expired,unpriced}}`；预警计数按全量匹配统计，不受 limit 影响；`unpriced` 按价格≤0 判定，单列不进 `alerts`（预警是库存/效期口径） |
 | `stock_drug_save` | POST | `id`（0=新增）`name`(必填)`spec` `manufacturer` `type`(western\|chinese) `unit` `price` `min_stock` | `{"id","created"\|"updated"}` |
 | `stock_in` | POST | `drug_id` `qty`(>0) `batch_no` `supplier` `cost_price` `expire_date`(YYYY-MM-DD，可空) `note` | `{"batch_id","drug_id","qty","stock"}`；效期格式错/数量≤0 拒绝 |
 | `stock_out` | POST | `drug_id` `qty`(>0) `type`(use\|loss\|return_supplier) `note` | `{"drug_id","qty":<负>,"stock","batches":[{batch_id,qty}]}`；超量拒绝并报当前库存 |
