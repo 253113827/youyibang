@@ -196,7 +196,7 @@ else
     bad "缺审计哈希链唯一实现"
 fi
 # 写入侧必须真的落双哈希，只加列不写等于没加
-if grep -q "prev_hash, row_hash" api.php && grep -q "audit_row_hash(\$f, \$prev)" api.php; then
+if grep -q "prev_hash, row_hash" lib/audit.php && grep -q "audit_row_hash(\$f, \$prev)" lib/audit.php; then
     ok "audit_write 写入 prev_hash/row_hash"
 else
     bad "audit_write 未写哈希（只加列不写哈希等于没加）"
@@ -232,7 +232,7 @@ if grep -q '`audit_chain_anchor`' db.sql && [ -f sql/migrate_audit_anchor.sql ];
 else
     bad "缺链尾锚建表脚本"
 fi
-if grep -q "audit_anchor_set(\$pdo" api.php; then ok "写入侧同步更新链尾锚"; else bad "写入侧未更新链尾锚（尾部删行将查不出）"; fi
+if grep -q "audit_anchor_set(\$pdo" lib/audit.php; then ok "写入侧同步更新链尾锚"; else bad "写入侧未更新链尾锚（尾部删行将查不出）"; fi
 if grep -q "tail_torn" lib/audit.php && grep -q "audit_anchor_get" lib/audit.php; then
     ok "自检侧比对链尾锚（tail_torn）"
 else
@@ -659,6 +659,22 @@ if grep -qF "'ip_lock' => sec_login_ip_blocked" lib/sec.php && grep -qF "ip_lock
 # 自评那条原先写着"锁定按用户名，不按 IP"，补了口就要改——留着就是自我否定
 if grep -vE '^[[:space:]]*#' lib/sec.php | grep -qF '锁定按用户名，不按 IP'; then bad "自评还写着「锁定按用户名，不按 IP」（已补来源维度）"; else ok "自评不再自我否定（来源维度已写进证据）"; fi
 if grep -qF '跨账号累计' lib/sec.php; then ok "口径写明跨账号累计（换个账号名也不放过）"; else bad "口径没写清跨账号累计"; fi
+
+echo "== 27. 审计留存自动清理（留存期不能只写在制度里）=="
+# 历史缺陷：留存期这条写了 180 天，清理动作却只挂在安全中心一个按钮上——没人点，
+# 日志只增不减，"留存期"变成一句空话。处置动作必须自动发生。
+if [ -f scripts/sec_purge.php ] && grep -qF 'sec_purge($pdo)' scripts/sec_purge.php; then ok "清理脚本在位且复用 sec_purge() 单点"; else bad "缺清理脚本或自己另写一份删除"; fi
+if grep -qF "PHP_SAPI !== 'cli'" scripts/sec_purge.php; then ok "清理脚本只认 CLI（不会被网页误跑）"; else bad "清理脚本没限 CLI"; fi
+# 业务审计一行都不能删：那边有哈希链，删了链就断
+if grep -q 'DELETE FROM audit_logs' scripts/sec_purge.php; then bad "清理脚本删了业务审计（链会断）"; else ok "业务审计不删（只清登录日志）"; fi
+# 留痕必须走链口径单点：自己拼 INSERT 会留下空哈希行（实测踩过）
+if grep -qF 'audit_log_insert($pdo' scripts/sec_purge.php && grep -qF 'function audit_log_insert' lib/audit.php; then ok "清理留痕走审计链单点（不自己拼 INSERT）"; else bad "清理留痕没走链口径（会留空哈希行）"; fi
+if grep -qF 'audit_log_insert($pdo, $f)' api.php; then ok "页面侧 audit_write 也走同一份链实现"; else bad "页面侧另有一份 INSERT（两份口径必然漂移）"; fi
+if [ "$(grep -rc 'INSERT INTO audit_logs' lib/audit.php api.php | awk -F: '{s+=$2} END{print s}')" -le 1 ]; then ok "全库只有一处写审计行（链口径单点）"; else bad "审计行写入不止一处"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    CRON=$(crontab -l 2>/dev/null | grep -c 'sec_purge.php')
+    if [ "$CRON" -ge 1 ]; then ok "清理已进 cron（每日自动跑）"; else bad "清理没进 cron（留存期形同虚设）"; fi
+fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

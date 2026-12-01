@@ -54,6 +54,47 @@ function audit_chain_tail(PDO $pdo): array {
     return [(int)$r['id'], (string)$r['row_hash'] !== '' ? (string)$r['row_hash'] : audit_seed_hash()];
 }
 
+/* 落一行审计（唯一写入实现）：取链尾、算行哈希、插入、同步锚，全部串行。
+ * 为什么抽到这里：链口径（字段顺序、版本前缀、锚同步）一旦有两份写法，就会出现
+ * "页面写的行能验过、脚本写的行验不过"——实测踩过：CLI 清理脚本原先自己拼 INSERT，
+ * 结果 prev_hash/row_hash 留空，链上多出两条空哈希行。写入路径只留这一处。
+ * 调用方只负责把字段数组拼好（uid/username/role 由调用方决定：页面取会话，CLI 写 cli/system）。
+ * 返回新行 id（失败返回 0，不抛——审计失败不该挡住业务）。 */
+function audit_log_insert(PDO $pdo, array $f): int {
+    try {
+        /* 取链尾与插入必须串行，否则并发请求会取到同一个链尾，后一条 prev_hash 与上一条行哈希不接，
+         * 自检里就成了"假断链"。这里用 MySQL 用户级锁而不是事务：调用方已有 10 处自带事务，
+         * 再开事务会直接抛错；GET_LOCK 与事务互不干扰，拿不到锁就等 3 秒。 */
+        $locked = false;
+        try { $locked = ((int)$pdo->query("SELECT GET_LOCK('audit_chain_write',3)")->fetchColumn()) === 1; } catch (Throwable $e) {}
+        try {
+            [, $prev] = audit_chain_tail($pdo);
+            $f['prev_hash'] = $prev;
+            $f['row_hash'] = audit_row_hash($f, $prev);
+            $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+                ->execute([
+                    (int)($f['uid'] ?? 0), (string)($f['username'] ?? ''), (string)($f['role'] ?? ''),
+                    (string)($f['action'] ?? ''), (string)($f['target_type'] ?? ''), (string)($f['target_id'] ?? ''),
+                    (int)($f['visit_id'] ?? 0), (int)($f['patient_id'] ?? 0),
+                    mb_substr((string)($f['summary'] ?? ''), 0, 250),
+                    ((string)($f['before_json'] ?? '')) !== '' ? (string)$f['before_json'] : null,
+                    ((string)($f['after_json'] ?? '')) !== '' ? (string)$f['after_json'] : null,
+                    ((string)($f['diff_json'] ?? '')) !== '' ? (string)$f['diff_json'] : null,
+                    mb_substr((string)($f['ip'] ?? ''), 0, 45), (string)($f['created_at'] ?? date('Y-m-d H:i:s')),
+                    $f['prev_hash'], $f['row_hash'],
+                ]);
+            /* 同步链尾锚：哈希链查不出「删掉最后一行」，锚比链尾靠后就能发现 */
+            audit_anchor_set($pdo, (int)$pdo->lastInsertId(), $f['row_hash']);
+            return (int)$pdo->lastInsertId();
+        } finally {
+            if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
+        }
+    } catch (Throwable $e) {
+        return 0;
+    }
+}
+
 /* 链尾锚：记录「最后一次写入到哪」。哈希链只能让后继行指认前驱行，删掉最后一行没有任何
  * 后继行指认它，链尾前移后自检照样通过——这是链式结构的固有限制。锚就是补这个洞：
  * 写入时同步更新锚，自检时拿锚和实际链尾比对，锚比链尾更靠后就说明尾巴被截掉了。

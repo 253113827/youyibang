@@ -257,30 +257,10 @@ function audit_write(string $action, string $targetType, string $targetId, array
             /* created_at 自己算并写死：行哈希里含这个字段，交给库默认值就拿不到准确值，事后永远验不过 */
             'created_at' => date('Y-m-d H:i:s'),
         ];
-        /* 取链尾与插入必须串行，否则并发请求会取到同一个链尾，后一条 prev_hash 与上一条行哈希不接，
-         * 自检里就成了"假断链"。这里用 MySQL 用户级锁而不是事务：调用方已有 10 处自带事务，
-         * 再开事务会直接抛错；GET_LOCK 与事务互不干扰，拿不到锁就等 3 秒。 */
-        $locked = false;
-        try { $locked = ((int)$pdo->query("SELECT GET_LOCK('audit_chain_write',3)")->fetchColumn()) === 1; } catch (Throwable $e) {}
-        try {
-            [, $prev] = audit_chain_tail($pdo);
-            $f['prev_hash'] = $prev;
-            $f['row_hash'] = audit_row_hash($f, $prev);
-            $pdo->prepare('INSERT INTO audit_logs (uid, username, role, action, target_type, target_id, visit_id, patient_id, summary, before_json, after_json, diff_json, ip, created_at, prev_hash, row_hash)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-                ->execute([
-                    $f['uid'], $f['username'], $f['role'], $f['action'], $f['target_type'], $f['target_id'],
-                    $f['visit_id'], $f['patient_id'], $f['summary'],
-                    $f['before_json'] !== '' ? $f['before_json'] : null,
-                    $f['after_json'] !== '' ? $f['after_json'] : null,
-                    $f['diff_json'] !== '' ? $f['diff_json'] : null,
-                    $f['ip'], $f['created_at'], $f['prev_hash'], $f['row_hash'],
-                ]);
-            /* 同步链尾锚：哈希链查不出「删掉最后一行」，锚比链尾靠后就能发现 */
-            audit_anchor_set($pdo, (int)$pdo->lastInsertId(), $f['row_hash']);
-        } finally {
-            if ($locked) { try { $pdo->query("SELECT RELEASE_LOCK('audit_chain_write')"); } catch (Throwable $e) {} }
-        }
+        /* 落库与链口径（取链尾/算行哈希/插锚/串行锁）只在 lib/audit.php 的 audit_log_insert()
+         * 里写一次——页面写的行与脚本写的行必须同一口径，否则会出现"页面写的验得过、脚本写的
+         * 验不过"（实测踩过：CLI 脚本自己拼 INSERT，留下两条空哈希行）。 */
+        audit_log_insert($pdo, $f);
     } catch (Throwable $e) { /* 审计失败不阻断业务 */ }
 }
 
