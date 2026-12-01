@@ -5,9 +5,9 @@
  * 数据规模：内置种子是高频品种，真实规模靠 CSV 批量导入扩充（不假装自己有 20 万条）。
  * 权限：查看 kb_view；维护与导入 kb_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/kb.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/kb.php';
 need_login();
 if (!can('kb_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

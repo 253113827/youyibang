@@ -3,9 +3,9 @@
  * 流程：选就诊 → 按项目录结果（字典带参考区间与危急值）→ 自动判读高低/危急 → 异常汇总 → 写入病历。
  * 口径：判定只按字典区间（判定逻辑在 lib/lab.php，前端预览用同一套规则，避免"预览说正常、保存说异常"）。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/lab.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/lab.php';
 need_login();
 if (!can('lab_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

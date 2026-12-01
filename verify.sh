@@ -226,6 +226,11 @@ fi
 # 业务路径只许走 webhook_emit_safe：回调是旁路，直调原函数就得每处自己兜异常，漏一处就抛进业务
 RAW=$(grep -rn "webhook_emit(" --include=*.php . | grep -v "^./lib/webhook.php" | grep -v "/_bak" | wc -l | tr -d ' ')
 if [ "$RAW" = "0" ]; then ok "业务路径统一走 webhook_emit_safe（无裸调用）"; else bad "$RAW 处仍直调 webhook_emit（异常会抛进业务）"; fi
+# 库引入必须 require_once：平 require 一旦被别的库先 include 过，就会二次包含并重定义函数
+# （实测踩过：member.php require_once 了 webhook.php，api.php 又平 require webhook.php → Cannot redeclare）
+# 排除过期副本：_bak*/ 是历史备份，youyibang/ 是早期部署留下的整份旧代码（都不参与运行）
+PLAIN=$(grep -rn "^require __DIR__" --include=*.php . | grep -v "/_bak" | grep -v "^\./youyibang/" | wc -l | tr -d ' ')
+if [ "$PLAIN" = "0" ]; then ok "库引入统一 require_once（无平 require）"; else bad "$PLAIN 处用平 require（可能二次包含重定义）"; fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     echo "== 13. 线上冒烟 =="

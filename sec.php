@@ -3,7 +3,7 @@
  * 定位：业务审计（audit.php）回答"谁改了什么"；这里回答"谁进来了、谁没进来、口令还合规吗、
  * 会话多久该退、备份有没有"。等保测评第一眼看的就是这几项。
  * 权限：sec_view（管理员/医生）；基线调整与日志清理要 sec_edit（仅管理员）。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 require_once __DIR__ . '/lib/sec.php';
 require_once __DIR__ . '/lib/labels.php';

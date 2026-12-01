@@ -1,7 +1,7 @@
 <?php
 /* 账号管理（仅管理员）：新增/编辑/停用账号，重置密码
  * 取舍：只停用不删除——audit_logs 记录 uid+username，删账号会让历史审计失去归属。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/labels.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');

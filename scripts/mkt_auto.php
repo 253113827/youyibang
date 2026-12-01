@@ -9,8 +9,8 @@
  *  - 站内信立即送达；短信/微信落待发队列，等页面导出或推网关——脚本不假装自己发了；
  *  - 退出码：0=正常（含"没人命中"），1=有规则出错。
  * crontab 用 flock -xn 防重入（上一轮还没跑完就跳过，避免同一分钟两个进程同时生成）。 */
-require __DIR__ . '/../config.php';
-require __DIR__ . '/../lib/mkt.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../lib/mkt.php';
 
 $args = $argv ?? [];
 $dry = in_array('--dry', $args, true);

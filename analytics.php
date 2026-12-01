@@ -1,6 +1,6 @@
 <?php
 /* 有医帮 · 门诊数据分析（全院维度：就诊趋势 / 诊断分布 / 费用结构 / 患者价值 / 沉睡唤醒） */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 ?>

@@ -18,7 +18,7 @@
  */
 declare(strict_types=1);
 
-require __DIR__ . '/../config.php';
+require_once __DIR__ . '/../config.php';
 
 $apply = in_array('--apply', $argv, true);
 

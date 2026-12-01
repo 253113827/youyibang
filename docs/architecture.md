@@ -464,6 +464,8 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 | `stock.changed` | `stock_in`/`stock_out`/`stock_adjust` 成功提交后 | 药品 id、动作(in/out/adjust)、数量或差额、结存 |
 | `dispense.done` | `dispense_issue` 发药成功提交后 | 发药单、就诊、患者、项数 |
 | `emr.committed` | `commit_emr` 归档成功后 | 医案 id、版本 id、内容哈希、操作人 |
+| `appt.changed` | 新建预约、叫号、候诊状态变更（`appt_book`/`appt_call`/`appt_set_status`） | 预约 id、动作(create/called/status)、号序、日期、医生、状态 |
+| `member.changed` | 会员记账点 `member_write_log`（开卡/充值/消费/兑换/调整/套餐买卖全经过它） | 患者 id、卡号、类型、金额、积分变动、余额、积分、等级 |
 
 载荷口径与既有事件一致：只推**业务结果**，不推中间态。**退药不另发事件**——`dispense.done` 的口径是「药发到手」，退药是反向动作，再推一次会让对方系统重复扣账。
 
@@ -478,7 +480,9 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 - `stock_in` 甘草 → 接收端收到 `X-YYB-Event: stock.changed`，投递留痕 `status=ok, http_code=200, attempts=1`，载荷含 `drug_id/op/qty/stock/batch_id`；
 - `commit_emr` 临时医案 → 收到 `emr.committed`，`status=ok`，载荷含 `case_id/emr_id/content_hash/uid`；
 - `dispense_issue` 就诊 43 → 收到 `dispense.done`，`status=ok`，载荷含 `order_id/visit_id/patient_id/items`；
-- 每一条都带 `X-YYB-Signature: sha256=…`（HMAC 签名，接收方可用同一 secret 验签）。
+- 每一条都带 `X-YYB-Signature: sha256=…`（HMAC 签名，接收方可用同一 secret 验签）；
+- `appt_set_status`（预约状态变更）与 `appt_call`（叫号）→ 收到 `appt.changed`，`status=ok/http_code=200`；
+- `member_open`+`member_recharge`+`member_adjust` → 收到两条 `member.changed`（开卡本身不改余额所以不记账，充值/调整各一条），`status=ok`，载荷含 `card_no/kind/amount/balance/points/level`。
 
 实测中顺带暴露出一个真实数据缺口：该就诊处方里的柴胡/香附/益母草在药品字典里没有档案，发药直接失败「药品字典缺「柴胡」」——已补档（库存置 0，待正规入库）。
 
@@ -488,5 +492,21 @@ Excel/WPS 打开 CSV 时按内容解析单元格，不按"它是文本"处理：
 
 ### 已知边界
 
-- **预约变更、会员变动仍未出事件**：它们不在事件表里，订阅方选不到——属「未覆盖」，不是「死事件」。补齐需要给 `appointment`/`member` 相关动作挂点，属后续动作。
+- **预约变更、会员变动已补**（本轮）：`appt.changed` 挂在新建/叫号/状态变更三处，`member.changed` 挂在会员记账点一处——记账点是全部余额/积分变动的唯一通道，挂一处就全覆盖，不必在七个动作里各挂一遍（挂漏一个，那一种变动订阅方就永远收不到）。
 - **投递仍是同步直连**：接收端慢会拖住当次业务请求（已限 5 秒超时）；量大时要加异步队列。
+
+## 二十二、库引入统一 require_once（2026-12-01）
+
+补事件时踩出来的一个真实故障：`lib/member.php` 为发 `member.changed` 需要 `webhook.php`，用了 `require_once`；而 `api.php` 里 `webhook.php` 是平 `require` 且排在 `member.php` 之后。于是 `member.php` 先包含一次 `webhook.php`，`api.php` 再平 require 一次——PHP 不认为这是「重复包含」，直接把函数重定义了一遍：
+
+```
+Fatal error: Cannot redeclare webhook_events() (previously declared in lib/webhook.php:13)
+```
+
+整站接口当场全挂。这类故障的隐蔽点在于：**只有当「A 库 require_once 了 B」且「B 在调用方是平 require」且「A 先加载」三个条件同时成立才炸**——单独看每个文件都没问题，组合起来才炸。靠记性保证顺序不靠谱，靠检查才靠谱。
+
+改法：全仓 49 个文件的 `require __DIR__` 统一改成 `require_once __DIR__`（含页面、lib、scripts）。语义上等价（这些文件本来就该只加载一次），但把「谁先谁后」这个顺序依赖彻底去掉。
+
+`verify.sh` 第 12 组新增检查：全仓平 `require __DIR__` 必须为 0（排除 `_bak*/` 历史备份与 `youyibang/` 早期整份旧代码副本）。这条检查在统一之前是失败的（实测 6 处），不是摆设。
+
+已知边界：这项检查只认 `require __DIR__` 这种写法；用 `include` 或相对路径引入的不在其覆盖内——当前仓库里没有这两种写法，日后新增要一并遵守。

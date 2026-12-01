@@ -2,7 +2,7 @@
 /* 有医帮 - 操作审计（阶段二第 5 项）
  * 只读页面：按时间/操作人/动作/对象检索留痕，详情展示改动前后值与差异。
  * 权限：audit_view（admin/doctor/cashier/pharmacy 有，assistant 无）。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 require_once __DIR__ . '/lib/labels.php';
 need_login();

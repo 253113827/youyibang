@@ -7,8 +7,8 @@
  *       出口是导出 CSV 交服务商或走 webhook 推给网关订阅方。
  * 权限：查看 mkt_view；建活动/执行/导出/推送 mkt_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
 if (!can('mkt_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

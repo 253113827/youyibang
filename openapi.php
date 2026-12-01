@@ -9,8 +9,8 @@
  * 调用示例：
  *   curl -H "Authorization: Bearer yyb_k1a2b3c_<secret>" "https://youyibang.com/openapi.php?r=patients.list&limit=20"
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/webhook.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/webhook.php';
 header('Content-Type: application/json; charset=utf-8');
 
 function oa_out(array $d, int $code = 200): void {

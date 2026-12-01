@@ -6,9 +6,9 @@
  * 实现说明：表格按钮一律用 data-act + 事件委托，不在内联 onclick 里拼字符串，
  *           姓名/地址含引号也不会截断 JS 字面量（这是本项目踩过的坑）。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/decoction.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/decoction.php';
 need_login();
 if (!can('decoction_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

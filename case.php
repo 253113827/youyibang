@@ -1,5 +1,5 @@
 <?php
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 $id = (int)($_GET['id'] ?? 0);
 $st = db()->prepare('SELECT * FROM cases WHERE id=?');

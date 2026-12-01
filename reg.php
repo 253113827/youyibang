@@ -6,9 +6,9 @@
  *       页面不自己算任何数——否则「页面显示 120 人次、平台收到 118 人次」这种账没法解释。
  * 权限：查看 reg_view；提交上报 reg_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/reg.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/reg.php';
 need_login();
 if (!can('reg_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

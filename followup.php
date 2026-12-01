@@ -5,8 +5,8 @@
  *       页面不重复实现任何判定逻辑，只负责呈现与动作。
  * 权限：查看 followup_view；生成任务与记录触达 followup_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
 need_login();
 if (!can('followup_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

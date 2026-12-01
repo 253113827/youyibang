@@ -4,8 +4,8 @@
  * act=history  导入批次列表
  * act=batch    某批次明细 &status=new|dup|invalid
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/importer.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/importer.php';
 need_login();
 ini_set('display_errors', '0');   // 保证响应始终是干净 JSON，警告走 error_log
 header('Content-Type: application/json; charset=utf-8');

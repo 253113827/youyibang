@@ -3,9 +3,9 @@
  * 页面三块：订阅方（webhook）、投递留痕（失败可重试）、开放 API 密钥（只存哈希）。
  * 口径：回调是旁路，投递失败不影响业务；密钥明文只在创建时返回一次。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/webhook.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/webhook.php';
 need_login();
 if (!can('webhook_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

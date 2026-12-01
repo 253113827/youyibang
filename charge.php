@@ -2,7 +2,7 @@
 /* 有医帮 - 收费台（阶段一第 1 项：收费结算基础）
  * 流程：就诊处方/检查/治疗 → 应收明细 → 待收费单 → 收款（多支付方式）→ 凭证 → 退费/作废 → 日结关账
  * 口径：金额全部由服务端重算（charge_preview / charge_create），页面只负责展示与录入实收。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。收费台需要收款或报表查看能力 */

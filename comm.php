@@ -6,9 +6,9 @@
  *       已发放不允许重算。全部在 lib/comm.php，页面不重复实现判定。
  * 权限：查看/导出 comm_view；规则维护与核算/审核/发放 comm_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/comm.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/comm.php';
 require_once __DIR__ . '/lib/labels.php';
 need_login();
 if (!can('comm_view')) { header('Location: index.php'); exit; }

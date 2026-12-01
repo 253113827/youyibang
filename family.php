@@ -3,7 +3,7 @@
  * 以一位患者为中心，看同一家庭的就诊与消费合计、成员标签，并可直接跳转成员档案。
  * 关系口径：一条 patient_family 记录表示「甲 的 某关系 是 乙」，反向由服务端映射（family_get）。
  * 权限：patient_edit（admin/assistant），与患者档案维护同一套能力。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。家庭档案需要患者档案能力 */

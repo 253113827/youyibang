@@ -2,7 +2,7 @@
 /* 我的账号（自助改密）：任何登录角色都可修改自己的密码
  * 取舍：必须验证当前密码——只凭会话就能改密码，会话被劫持时原主会被直接挡在门外。
  * 内置管理员不在 users 表，密码由 config.php 常量控制，此页只提示不改库。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/labels.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');

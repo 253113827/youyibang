@@ -1,7 +1,7 @@
 <?php
 /* 生成数据库结构基线：逐表 SHOW CREATE TABLE，DDL 改写为 CREATE TABLE IF NOT EXISTS。
  * 单独成文件的原因：反引号在 ssh → shell → php -r 多层转义里会被吃掉，写文件最稳。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 $p = db();
 $t = $p->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
 sort($t);

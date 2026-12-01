@@ -21,8 +21,8 @@
  */
 declare(strict_types=1);
 
-require __DIR__ . '/../config.php';
-require __DIR__ . '/../lib/audit.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../lib/audit.php';
 
 $apply = in_array('--apply', $argv, true);
 $pdo = db();

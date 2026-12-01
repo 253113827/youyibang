@@ -21,6 +21,8 @@ function webhook_events(): array {
         'emr.committed' => '病历归档',
         'report.daily' => '经营日报（定时推送）',
         'mkt.batch' => '营销触达批次（整批推给短信/微信网关）',
+        'appt.changed' => '预约/候诊状态变更（新建、叫号、过号、取消、就诊中）',
+        'member.changed' => '会员余额/积分变动（开卡、充值、消费、兑换、调整、套餐）',
     ];
 }
 

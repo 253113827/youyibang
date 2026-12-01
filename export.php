@@ -3,9 +3,9 @@
  * 五类数据出 CSV：就诊明细 / 处方逐味 / 患者档案 / 收费流水 / 审计日志。
  * 权限按能力判定（export_data、audit_view），矩阵来自 lib/perm.php——与 api.php 同一份，
  * 不在页面里复制矩阵，避免两处漂移。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
-require __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/perm.php';
 require_once __DIR__ . '/lib/labels.php';
 header('Content-Type: text/html; charset=utf-8');
 $me = current_user();

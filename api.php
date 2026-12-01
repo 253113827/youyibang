@@ -1,36 +1,36 @@
 <?php
 /* 有医帮 - JSON API */
-require __DIR__ . '/config.php';
-require __DIR__ . '/presets.php';
-require __DIR__ . '/rules.php';
-require __DIR__ . '/lib/asr_clean.php';
-require __DIR__ . '/lib/pinyin.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/patient_view.php';
-require __DIR__ . '/lib/labels.php';
-require __DIR__ . '/lib/fee.php'; /* 金额公式单一实现：接诊费用构成/处方合计/收费单明细/日结净额共用 */
-require __DIR__ . '/lib/followup.php';
-require __DIR__ . '/lib/decoction.php';
-require __DIR__ . '/lib/pay.php';
-require __DIR__ . '/lib/member.php';
-require __DIR__ . '/lib/therapy.php';
-require __DIR__ . '/lib/trace.php';
-require __DIR__ . '/lib/insurance.php';
-require __DIR__ . '/lib/rxcheck.php';
-require __DIR__ . '/lib/emr.php';
-require __DIR__ . '/lib/audit.php'; /* 审计哈希链：audit_write 写双哈希、audit_chain_check 查三类篡改 */
-require __DIR__ . '/lib/reg.php';
-require __DIR__ . '/lib/kb.php';
-require __DIR__ . '/lib/chain.php';
-require __DIR__ . '/lib/webhook.php';
-require __DIR__ . '/lib/report.php'; /* 经营口径单一实现：业绩报表/日报/开放 API 共用，禁止各处再写一份 */
-require __DIR__ . '/lib/dailyreport.php';
-require __DIR__ . '/lib/tongue.php';
-require __DIR__ . '/lib/lab.php';
-require __DIR__ . '/lib/mkt.php';
-require __DIR__ . '/lib/comm.php';
-require __DIR__ . '/lib/wx.php';
-require __DIR__ . '/lib/sec.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/presets.php';
+require_once __DIR__ . '/rules.php';
+require_once __DIR__ . '/lib/asr_clean.php';
+require_once __DIR__ . '/lib/pinyin.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/patient_view.php';
+require_once __DIR__ . '/lib/labels.php';
+require_once __DIR__ . '/lib/fee.php'; /* 金额公式单一实现：接诊费用构成/处方合计/收费单明细/日结净额共用 */
+require_once __DIR__ . '/lib/followup.php';
+require_once __DIR__ . '/lib/decoction.php';
+require_once __DIR__ . '/lib/pay.php';
+require_once __DIR__ . '/lib/member.php';
+require_once __DIR__ . '/lib/therapy.php';
+require_once __DIR__ . '/lib/trace.php';
+require_once __DIR__ . '/lib/insurance.php';
+require_once __DIR__ . '/lib/rxcheck.php';
+require_once __DIR__ . '/lib/emr.php';
+require_once __DIR__ . '/lib/audit.php'; /* 审计哈希链：audit_write 写双哈希、audit_chain_check 查三类篡改 */
+require_once __DIR__ . '/lib/reg.php';
+require_once __DIR__ . '/lib/kb.php';
+require_once __DIR__ . '/lib/chain.php';
+require_once __DIR__ . '/lib/webhook.php';
+require_once __DIR__ . '/lib/report.php'; /* 经营口径单一实现：业绩报表/日报/开放 API 共用，禁止各处再写一份 */
+require_once __DIR__ . '/lib/dailyreport.php';
+require_once __DIR__ . '/lib/tongue.php';
+require_once __DIR__ . '/lib/lab.php';
+require_once __DIR__ . '/lib/mkt.php';
+require_once __DIR__ . '/lib/comm.php';
+require_once __DIR__ . '/lib/wx.php';
+require_once __DIR__ . '/lib/sec.php';
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -2022,7 +2022,10 @@ case 'appt_book': {
     $queue = (int)$st->fetchColumn() + 1;
     $st = $pdo->prepare("INSERT INTO appointments (name, gender, age, phone, id_card, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
     $st->execute([$name, ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $phone, $idc, ($doc['dept'] ?? '中医科'), $doctor, $date, $period, $slot, $queue, trim($_POST['source'] ?? '网上')]);
-    ok(['id' => (int)$pdo->lastInsertId(), 'queue_no' => $queue, 'date' => $date, 'period' => $period, 'slot' => $slot, 'doctor' => $doctor]);
+    $aid = (int)$pdo->lastInsertId();
+    webhook_emit_safe($pdo, 'appt.changed', ['appt_id' => $aid, 'action' => 'create', 'queue_no' => $queue,
+        'visit_date' => $date, 'period' => $period, 'doctor' => $doctor, 'source' => trim($_POST['source'] ?? '网上')]);
+    ok(['id' => $aid, 'queue_no' => $queue, 'date' => $date, 'period' => $period, 'slot' => $slot, 'doctor' => $doctor]);
 }
 case 'appt_mine': {
     $name = trim($_POST['name'] ?? '');
@@ -2318,6 +2321,8 @@ case 'appt_call': {
         'summary' => ($repeat ? '重复叫号（第 ' . $cnt . ' 次）' : '叫号') . '：' . (int)$row['queue_no'] . ' 号',
         'before' => ['status' => $cur], 'after' => ['status' => 'called', 'call_cnt' => $cnt],
     ]);
+    webhook_emit_safe($pdo, 'appt.changed', ['appt_id' => $id, 'action' => 'called', 'queue_no' => (int)$row['queue_no'],
+        'call_cnt' => $cnt, 'repeat' => $repeat]);
     ok(['called' => $id, 'repeat' => $repeat, 'call_cnt' => $cnt, 'speak' => $speak]);
 }
 
@@ -2406,6 +2411,7 @@ case 'appt_set_status': {
     } else {
         $pdo->prepare("UPDATE appointments SET status=?, finished_at=IF(? IN ('done','cancelled'), NOW(), finished_at) WHERE id=?")->execute([$s, $s, $id]);
     }
+    webhook_emit_safe($pdo, 'appt.changed', ['appt_id' => $id, 'action' => 'status', 'status' => $s]);
     ok(['updated' => $id, 'status' => $s]);
 }
 /* 工作汇总：门诊当日经营/接诊真实数据（口径与 analytics_overview 一致：收入=visits.total_fee；全部数字来自库，无写死值） */

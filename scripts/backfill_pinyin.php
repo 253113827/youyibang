@@ -4,8 +4,8 @@
  * 运行：php scripts/backfill_pinyin.php
  * 口径：只写 py_abbr，不动其他字段；空姓名跳过；已是正确值的不重复写（幂等）。
  */
-require __DIR__ . '/../config.php';
-require __DIR__ . '/../lib/pinyin.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../lib/pinyin.php';
 
 $pdo = db();
 $total = 0; $changed = 0; $skipped = 0;

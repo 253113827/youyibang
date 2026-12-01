@@ -6,7 +6,7 @@
  * 用法：php import_his.php
  */
 if (PHP_SAPI !== 'cli') { exit("CLI only\n"); }
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/../lib/archive.php'; /* 建档号生成单点 */
 $pdo = db();
 

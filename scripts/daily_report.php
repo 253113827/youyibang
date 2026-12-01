@@ -6,8 +6,8 @@
  *   php scripts/daily_report.php --date=2026-11-30 --no-push   只生成留档不推送
  * 口径：生成走 lib/dailyreport.php，数字来自 lib/report.php（与业绩报表同一份实现）。
  * 退出码：0 正常（含"不到点不动作"），1 出错。 */
-require __DIR__ . '/../config.php';
-require __DIR__ . '/../lib/dailyreport.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../lib/dailyreport.php';
 
 if (PHP_SAPI !== 'cli') { echo "本脚本只能 CLI 运行\n"; exit(1); }
 

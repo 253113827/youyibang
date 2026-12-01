@@ -6,9 +6,9 @@
  *       页面不自己算时间也不自己改次数，只负责展示与收集参数。
  * 权限：查看 therapy_view；排期与划扣 therapy_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/therapy.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/therapy.php';
 need_login();
 if (!can('therapy_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

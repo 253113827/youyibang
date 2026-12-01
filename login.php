@@ -1,6 +1,6 @@
 <?php
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/sec.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/sec.php';
 $pdo = db();
 $err = '';
 /* 被踢下线的会话会带上 off=1/2：停用或删除、密码被改，两种原因分开说——

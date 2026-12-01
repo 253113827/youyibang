@@ -1,6 +1,6 @@
 <?php
 /* 有医帮 · 门诊用户管理：患者 360° 档案（基本信息 / 就诊历史 / 费用分析 / 诊断分析 / 影像录音） */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 ?>

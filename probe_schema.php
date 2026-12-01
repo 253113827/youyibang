@@ -6,7 +6,7 @@
  *       appointments 缺调序三列，db.sql 也只建了 15 张表）。
  * 不建临时库的原因：DB_USER 没有 CREATE DATABASE 权限，root 又需要密码；幂等执行等价且更安全。
  * 注意：db.sql 开头的 CREATE DATABASE / USE 要跳过——正是这两句需要建库权限。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 $p = db();
 foreach (['sql/schema_baseline.sql', 'db.sql'] as $file) {
     $sql = file_get_contents(__DIR__ . '/' . $file);

@@ -5,9 +5,9 @@
  *       页面只展示结果、收集参数，不自己算金额。
  * 权限：查看 ins_view；对码维护与结算上报 ins_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/insurance.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/insurance.php';
 need_login();
 if (!can('ins_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

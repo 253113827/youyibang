@@ -4,7 +4,7 @@
  * 出了用药争议，能拿出来的证据只有这一页。所以这里只做一件事：把每次审核的命中项摊开，
  * 谁、哪次就诊、多少味药、几项拦截、几项提示，一条不落。
  * 权限跟审计页一致（audit_view）——这是审计类数据，不是临床数据。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 need_login();
 if (!can('audit_view')) { header('Location: index.php'); exit; }

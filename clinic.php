@@ -5,9 +5,9 @@
  *   与业绩报表同口径，不按收费单求和（两套口径会打架）。
  * 权限：查看与切换 clinic_view；档案与人员归属 clinic_edit（管理员）。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/chain.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/chain.php';
 need_login();
 if (!can('clinic_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

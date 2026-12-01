@@ -3,8 +3,8 @@
  * 维度：医生业绩 / 项目构成 / 标签人群 / 时段热力 / 复诊周期 / 环比对比 / 日趋势
  * 口径全部由 api.php?act=report_perf 计算，本页不做任何金额重算，避免前后端两套数字。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php'; /* 缓存清理按钮仅管理员可见，判定走与 api.php 同一份矩阵 */
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php'; /* 缓存清理按钮仅管理员可见，判定走与 api.php 同一份矩阵 */
 need_login();
 $isAdmin = can('*');
 header('Content-Type: text/html; charset=utf-8');

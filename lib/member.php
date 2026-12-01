@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/webhook.php'; /* member.changed 事件需要 emit 单点 */
 /* 有医帮 - 会员储值/积分/卡项：口径唯一来源
  *
  * 为什么必须单点：储值余额是「钱」，任何一处算错、漏锁、漏记流水，账就对不上，
@@ -99,6 +100,14 @@ function member_write_log(PDO $pdo, array $c, string $kind, float $amount, int $
         (int)$c['id'], (int)$c['patient_id'], $kind, round($amount, 2), $pointsDelta,
         round((float)$c['balance'], 2), (int)$c['points'], $method, mb_substr($ref, 0, 40),
         mb_substr($note, 0, 500), $uid, $uname,
+    ]);
+    /* 会员变动事件挂在这个记账点：开卡/充值/消费/兑换/调整/套餐买卖都要经过它，
+     * 挂一处就全覆盖；在每个动作里各挂一遍迟早漏一个（漏的那个订阅方永远收不到）。 */
+    webhook_emit_safe($pdo, 'member.changed', [
+        'patient_id' => (int)$c['patient_id'], 'card_no' => (string)($c['card_no'] ?? ''),
+        'kind' => $kind, 'amount' => round($amount, 2), 'points_delta' => $pointsDelta,
+        'balance' => round((float)$c['balance'], 2), 'points' => (int)$c['points'],
+        'level' => (string)($c['level'] ?? ''), 'ref' => $ref,
     ]);
 }
 

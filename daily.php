@@ -3,9 +3,9 @@
  * 页面三块：日报留档（可回看/补发）、生成与推送、定时配置。
  * 口径：所有数字来自 lib/report.php（与业绩报表同一份实现），页面不重算金额。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/dailyreport.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/dailyreport.php';
 need_login();
 if (!can('daily_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

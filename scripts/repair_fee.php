@@ -13,8 +13,8 @@
  * 不修什么：只有挂号费、还没接诊的就诊（total_fee=0 属正常，挂号费未结算），
  * 把它算进去会让「挂号费比总收入还高」这种怪数字回来。
  * 退出码：0 正常，1 出错。 */
-require __DIR__ . '/../config.php';
-require __DIR__ . '/../lib/fee.php';
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../lib/fee.php';
 
 if (PHP_SAPI !== 'cli') { echo "本脚本只能 CLI 运行\n"; exit(1); }
 $apply = in_array('--apply', array_slice($argv, 1), true);

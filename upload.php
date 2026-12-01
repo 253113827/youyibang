@@ -2,7 +2,7 @@
 /* 有医帮 · 数据导入中心
  * 上传就诊流水表 → 自动识别字段 → 查重跳过 → 新数据入库 → 额外字段冗余留档 → 导入后分析
  */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 ?>

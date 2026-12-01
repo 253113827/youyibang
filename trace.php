@@ -5,9 +5,9 @@
  *       页面只负责把扫码枪输入送进去、把失败明细摊开给操作员看。
  * 权限：查看 trace_view；采集与上报 trace_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/trace.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/trace.php';
 need_login();
 if (!can('trace_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

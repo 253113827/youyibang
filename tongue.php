@@ -4,9 +4,9 @@
  *       医生修正 → 保存留痕 → 一键写入病历（只写舌质/舌苔两个字段，不动病历结构）。
  * 口径：AI 只给"倾向"，confidence 固定三档；特征值不在字典时原样保留并标出（见 lib/tongue.php）。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/tongue.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/tongue.php';
 need_login();
 if (!can('tongue_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

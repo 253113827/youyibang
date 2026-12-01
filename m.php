@@ -5,9 +5,9 @@
  * 底部固定 tab（工作台/我的）。待办与模块全部在 lib/mobile.php 单点算，页面不重复统计。
  * 权限：登录即可进；模块入口按 can() 过滤，没权限的不显示。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/mobile.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/mobile.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 $u = current_user();

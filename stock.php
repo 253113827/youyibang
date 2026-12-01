@@ -2,7 +2,7 @@
 /* 有医帮 - 药品库存台账（阶段一第 2 项）
  * 能力：药品台账、批次与效期、入库/出库/盘点、流水追溯、低库存与近效期预警。
  * 原则：库存只能由流水驱动，页面不直接改 stock。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。库存台账需要库存或药品主数据能力 */

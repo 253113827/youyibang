@@ -1,6 +1,6 @@
 <?php
 /* 福俭堂国医馆 - 预约管理（医生端：叫号/就诊/完成/爽约 + 号源设置） */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 require_once __DIR__ . '/lib/labels.php';
 need_login();

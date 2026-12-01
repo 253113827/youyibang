@@ -3,7 +3,7 @@
  * 一处选择就诊、勾选单据、预览、打印：病历/处方笺、收款收据、发药单与用药指导、药袋标签、挂号条。
  * 批量：按日期列出当日就诊，可勾选多条批量打开打印（浏览器逐页打印，避免一次弹太多窗口）。
  * 版式全部由服务端渲染（print_opd/print_charge/print_dispense/print_label/print_reg），前端只做选择与预览。 */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 ?>
 <!DOCTYPE html>

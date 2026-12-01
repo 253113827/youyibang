@@ -5,10 +5,10 @@
  *       页面不重复实现任何金额计算，也不直接改余额。
  * 权限：查看 member_view；开卡/充值/消费/兑换/卡项 member_edit。
  */
-require __DIR__ . '/config.php';
-require __DIR__ . '/lib/perm.php';
-require __DIR__ . '/lib/member.php';
-require __DIR__ . '/lib/pay.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/member.php';
+require_once __DIR__ . '/lib/pay.php';
 need_login();
 if (!can('member_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');

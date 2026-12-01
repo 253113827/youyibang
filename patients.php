@@ -1,6 +1,6 @@
 <?php
 /* 医生后台 - 患者管理（全字段增删改查 + 已删恢复） */
-require __DIR__ . '/config.php';
+require_once __DIR__ . '/config.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 ?>
