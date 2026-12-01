@@ -399,11 +399,42 @@ async function openApptDlg(id, preset) {
     + '<div class="row"><label>日期</label><input type="date" id="fDate" value="' + esc(a.appt_date) + '">'
     + '<label style="min-width:auto">时间</label><input type="time" id="fTime" value="' + esc(hm(a.appt_time)) + '"></div>'
     + '<div class="row"><label>执行人</label><input id="fTh" value="' + esc(a.therapist || '') + '" placeholder="护士/理疗师姓名，可留空" style="flex:1"></div>'
+    + '<div class="row"><label>建议</label><div style="flex:1"><button class="btn ghost" onclick="suggestSlots()">🕐 看这天有空档</button>'
+    + '<span class="hint" style="margin-left:6px">按当天已排期找空档，只是建议</span></div></div>'
+    + '<div id="slotBox"></div>'
     + '<div class="row"><label>备注</label><input id="fNote" value="' + esc(a.note || '') + '" style="flex:1"></div>'
     + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
     + '<button class="btn" onclick="saveAppt(' + (id || 0) + ')">保存</button></div>');
   bindPick('pkName', 'pkList', (pid, nm) => { PICK_PID = pid; });
 }
+
+/* 建议时段：只按当天已排期算空档。系统不知道床位/器械数量、也不知道患者几点能到，
+ * 所以给的是"起点"——人点了才填进去，随时可改。 */
+async function suggestSlots() {
+  const box = document.getElementById('slotBox');
+  box.innerHTML = '<span class="hint">查询中…</span>';
+  try {
+    const j = await api('therapy_slot_suggest', {
+      date: document.getElementById('fDate').value,
+      procedure_id: document.getElementById('fProc').value,
+      therapist: document.getElementById('fTh').value.trim(),
+    });
+    let h = '<div class="hint">' + esc(j.scope) + ' · 项目时长 ' + esc(j.duration_min) + ' 分钟 · ' + esc(j.note) + '</div>';
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">';
+    if (!j.slots.length) h += '<span class="hint">这天 08:00~20:00 已排满，需改期或换人</span>';
+    j.slots.forEach(s => {
+      h += '<button class="btn ghost" onclick="pickSlot(\'' + esc(s.time) + '\')">' + esc(s.time) + '~' + esc(s.end) + '</button>';
+    });
+    h += '</div>';
+    if (j.busy.length) {
+      h += '<div class="hint" style="margin-top:6px">当天已排 ' + j.busy.length + ' 条：'
+        + j.busy.map(b => esc(b.time + '~' + b.end + ' ' + b.name + (b.therapist ? '（' + b.therapist + '）' : ''))).join('；')
+        + '</div>';
+    }
+    box.innerHTML = h;
+  } catch (e) { box.innerHTML = '<span class="hint">' + esc(e.message) + '</span>'; }
+}
+function pickSlot(t) { document.getElementById('fTime').value = t; }
 
 async function saveAppt(id) {
   const pid = PICK_PID || (APPTS.find(x => String(x.id) === String(id)) || {}).patient_id || 0;

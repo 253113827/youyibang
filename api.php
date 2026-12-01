@@ -5800,6 +5800,45 @@ case 'acupoint_list': {
  * 前台看不到就等于没人排。这里把近 30 天有外治处方、且按「同患者 + 就诊日期之后 + 项目名
  * 包含关系」找不到预约的条目列出来，点一条带入排期弹窗——时间与执行人由人定，脚本不猜。
  * 匹配是提示性的：项目名靠包含关系对（"针灸"对"针灸治疗"），对不上的由前台手动选项目。 */
+case 'therapy_slot_suggest': {
+    /* 排期建议时段：按当天该执行人（留空=全院）已排的时段找空档，给的是"起点"，不是替人定时间。
+     * 只算时间冲突，不算床位/器械数量、也不算患者几点能到——这些系统不知道，所以只建议不下结论。 */
+    require_perm('therapy_view');
+    $date = trim((string)($_GET['date'] ?? $_POST['date'] ?? date('Y-m-d')));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
+    $pid = (int)($_GET['procedure_id'] ?? $_POST['procedure_id'] ?? 0);
+    $th = trim((string)($_GET['therapist'] ?? $_POST['therapist'] ?? ''));
+    $dur = 30;
+    if ($pid > 0) {
+        $st = $pdo->prepare('SELECT duration_min FROM procedure_dict WHERE id=?');
+        $st->execute([$pid]);
+        $d = $st->fetchColumn();
+        if ($d !== false && (int)$d > 0) $dur = max(5, (int)$d);
+    }
+    $toMin = function (string $s): int { return ((int)substr($s, 0, 2)) * 60 + ((int)substr($s, 3, 2)); };
+    $st = $pdo->prepare("SELECT appt_time, end_time, therapist, procedure_name FROM therapy_appointments
+        WHERE appt_date=? AND status<>'cancelled' ORDER BY appt_time");
+    $st->execute([$date]);
+    $busy = [];
+    foreach ($st->fetchAll() as $r) {
+        if ($th !== '' && trim((string)$r['therapist']) !== $th) continue;
+        $busy[] = ['time' => substr((string)$r['appt_time'], 0, 5), 'end' => substr((string)$r['end_time'], 0, 5),
+            'therapist' => trim((string)$r['therapist']), 'name' => (string)$r['procedure_name']];
+    }
+    $slots = [];
+    $OPEN = 8 * 60; $CLOSE = 20 * 60;
+    for ($s = $OPEN; $s + $dur <= $CLOSE && count($slots) < 6; $s += 15) {
+        $e = $s + $dur; $free = true;
+        foreach ($busy as $b) {
+            if ($s < $toMin($b['end']) && $toMin($b['time']) < $e) { $free = false; break; }
+        }
+        if ($free) $slots[] = ['time' => sprintf('%02d:%02d', intdiv($s, 60), $s % 60),
+            'end' => sprintf('%02d:%02d', intdiv($e, 60), $e % 60)];
+    }
+    ok(['date' => $date, 'duration_min' => $dur, 'scope' => $th === '' ? '全院（不指定执行人）' : $th,
+        'slots' => $slots, 'busy' => $busy,
+        'note' => '按当天已排期找空档（08:00~20:00，15 分钟一档），不含床位/器械数量与患者到达时间，可自行改']);
+}
 case 'therapy_opd_pending': {
     require_perm('therapy_view');
     $st = $pdo->prepare("SELECT p.id AS rx_id, p.visit_id, p.items, v.patient_id, v.registered_at, pt.name AS patient_name

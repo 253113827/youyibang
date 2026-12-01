@@ -295,6 +295,11 @@ if grep -qF "p.type='external'" api.php && grep -qF "therapy_appointments" api.p
 if grep -qF "procedure_name LIKE ?" api.php; then ok "项目按名称匹配字典（含包含关系）"; else bad "项目匹配缺失（无法预选项目）"; fi
 if grep -qF "openOpdPending" therapy.php && grep -qF "pickOpdPending" therapy.php; then ok "理疗页有「待排期的外治处方」入口并带入排期"; else bad "理疗页无待排期入口"; fi
 if grep -qF "preset" therapy.php; then ok "排期弹窗支持预填（患者/项目/备注）"; else bad "排期弹窗不支持预填"; fi
+# 时段建议：排期的人只知道"这天要排"，不知道谁几点空着——原先得靠人翻当天排期表算空档。
+# 建议只按时间冲突算，不含床位/器械数量与患者到达时间，所以给的是"起点"、不是替人定时间；
+# 页面上必须点一下才填、随时可改，不能一按就锁死。
+if grep -qF "case 'therapy_slot_suggest'" api.php && grep -qF "status<>'cancelled'" api.php; then ok "时段建议接口在位（按当天已排期找空档，排除已取消）"; else bad "缺时段建议接口"; fi
+if grep -qF "suggestSlots" therapy.php && grep -qF "function pickSlot" therapy.php && grep -qF "只是建议" therapy.php; then ok "排期弹窗有建议入口（点了才填、可改）"; else bad "排期弹窗缺建议入口"; fi
 
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     echo "== 18. 线上冒烟 =="
