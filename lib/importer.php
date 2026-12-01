@@ -90,12 +90,14 @@ function import_existing_counts(PDO $pdo): array
             JOIN patients p ON p.id = v.patient_id
             LEFT JOIN opd_records r ON r.visit_id = v.id";
     $full = []; $loose = [];
-    foreach ($pdo->query($sql) as $row) {
+    /* fetchAll() 而不是直接遍历 statement：遍历走内部 fetch、绕过取数层解密。
+     * 下面按 crypt_is_enc() 判断再解，明文/密文两种来源都吃得下，不依赖遍历行为。 */
+    foreach ($pdo->query($sql)->fetchAll() as $row) {
         /* 诊断已密文入库，指纹必须按明文算——拿密文算出来的指纹跟新文件的明文指纹对不上，
          * 查重会静默失效（同一行被当成新行重复入库）。解不开的行退回空串，宁可查不出，
          * 不可把密文当诊断去比对。 */
-        $dg = crypt_dec((string)$row['dg']);
-        if ($dg === null) $dg = '';
+        $dgRaw = (string)$row['dg'];
+        $dg = crypt_is_enc($dgRaw) ? (crypt_dec($dgRaw) ?? '') : $dgRaw;
         $fp = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $dg, true);
         $full[$fp] = ($full[$fp] ?? 0) + 1;
         $fl = import_fingerprint($row['name'], $row['phone'], $row['d'], $row['total_fee'], $dg, false);

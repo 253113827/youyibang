@@ -36,6 +36,7 @@ require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与
 require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
 require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 + 人工签收 */
 require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：号码密文入库，模糊检索走子串索引 */
+require_once __DIR__ . '/lib/rx_crypt.php'; /* 处方明细库内加密：items 密文入库，读侧由取数层解密 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -2448,7 +2449,7 @@ case 'work_summary': {
     /* 按医生分布（当日就诊）：users 表只有 username 无 name，取 username；
        若就诊仅一个医生且预约表仅一个医生名（单医生诊所），用该名；否则回退「医生#id」，不编造姓名 */
     $names = [];
-    foreach ($pdo->query("SELECT id, username FROM users") as $u) {
+    foreach ($pdo->query("SELECT id, username FROM users")->fetchAll() as $u) {
         $u = trim((string)$u['username']);
         if ($u !== '') $names[(int)$u['id']] = $u;
     }
@@ -3482,8 +3483,10 @@ case 'save_opd': {
                 unset($it);
             }
             $t_total = fee_rx_total($items, $t, (int)($doses ?: 1)); /* 与接诊合计同一式子 */
+            /* 处方明细密文入库（第四十八章）：items 是 json 列，密文写不进去，列类型已换成 text；
+               取数层会顺手解密，所以这里必须显式加密——把明文写回去库里就留一条明文。 */
             $pdo->prepare('INSERT INTO prescriptions (visit_id, type, items, doses, total) VALUES (?,?,?,?,?)')
-                ->execute([$vid, $t, json_encode($items, JSON_UNESCAPED_UNICODE), $doses, $t_total]);
+                ->execute([$vid, $t, rx_items_enc(json_encode($items, JSON_UNESCAPED_UNICODE)), $doses, $t_total]);
         }
     }
     /* 费用合计写回就诊记录：口径与历史导入一致（挂号费 + 药品/检查/治疗），并分类写回三列，
@@ -5636,7 +5639,7 @@ case 'decoction_save': {
 
     $st = $pdo->prepare("SELECT v.id, v.patient_id, v.pay_status, rx.id AS rx_id
         FROM visits v JOIN prescriptions rx ON rx.visit_id=v.id AND rx.type='chinese'
-        WHERE v.id=? AND rx.items IS NOT NULL AND JSON_LENGTH(rx.items)>0 ORDER BY rx.id DESC LIMIT 1");
+        WHERE v.id=? AND " . rx_items_has_sql('rx.items') . " ORDER BY rx.id DESC LIMIT 1");
     $st->execute([$vid]);
     $v = $st->fetch();
     if (!$v) fail('该就诊没有饮片处方');

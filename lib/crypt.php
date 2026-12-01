@@ -127,6 +127,14 @@ function crypt_status(PDO $pdo): array {
             $cjPlain += (int)$pdo->query("SELECT COUNT(*) FROM opd_records WHERE $c IS NOT NULL AND $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
         }
     } catch (Throwable $e) {}
+    /* 处方明细：'开了什么药'本身就泄露病情（抗抑郁药/抗病毒药/降糖药），
+     * 拿到库的人不用看病历、看一张处方就知道这个人大概怎么了。单列出来是因为
+     * 它和病历是同一件事的两面，只加密病历不加密处方，等于锁了诊断单、把药袋敞着。 */
+    $rxEnc = 0; $rxPlain = 0;
+    try {
+        $rxEnc = (int)$pdo->query("SELECT COUNT(*) FROM prescriptions WHERE items LIKE 'enc:v1:%'")->fetchColumn();
+        $rxPlain = (int)$pdo->query("SELECT COUNT(*) FROM prescriptions WHERE items IS NOT NULL AND items<>'' AND items NOT LIKE 'enc:v1:%'")->fetchColumn();
+    } catch (Throwable $e) {}
     /* 手机号（主档）：库里最明摆着的患者标识。单列出来是因为它和临床文本是两种风险——
      * 病历泄露病情，号码泄露"这个人是谁、怎么联系"，后者对患者更直观。 */
     $phEnc = 0; $phPlain = 0; $phIdx = 0;
@@ -138,5 +146,6 @@ function crypt_status(PDO $pdo): array {
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
         'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
+        'rx_encrypted' => $rxEnc, 'rx_plain' => $rxPlain,
         'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx];
 }

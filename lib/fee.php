@@ -126,7 +126,10 @@ function fee_selfcheck(PDO $pdo, int $limit = 20): array {
     $st->execute();
     /* 另一条口径：处方表 total 与「单价×数量×剂数」重算是否一致（处方表自己记的金额不能自成一套） */
     $rxBad = 0; $rxRows = [];
-    foreach ($pdo->query('SELECT id, visit_id, type, items, doses, total FROM prescriptions') as $r) {
+    /* 必须 fetchAll()：foreach 直接遍历 PDOStatement 走的是内部 fetch，
+     * 不经过取数层子类覆写的 fetch()，处方明细会拿到密文 → json_decode 失败 → 金额算成 0，
+     * 自检就会报一堆"存 731.22、算 0"的假账（这条曾把线上自检打成 FAIL）。 */
+    foreach ($pdo->query('SELECT id, visit_id, type, items, doses, total FROM prescriptions')->fetchAll() as $r) {
         $items = json_decode((string)$r['items'], true) ?: [];
         $calc = fee_rx_total($items, (string)$r['type'], (int)($r['doses'] ?? 0));
         if (abs($calc - (float)$r['total']) > 0.01) {

@@ -2502,7 +2502,55 @@ php scripts/repair_fee.php --apply    # 写库
 
 ### 边界
 
-- 姓名/身份证、处方明细（`prescriptions.items`）仍明文
+- 姓名/身份证仍明文（处方明细已于同日加密，见下节）
 - 加密后这五列不能做库内检索（当前没有"按望诊/牙位检索"的需求）
 - 解不开时返回 `{"_error":"［密文无法解密］"}`——**是能解码的占位对象**，页面不会崩；但望诊/牙位会"看着是空的"，这是有意的（让人知道是密钥问题，不是医生没录）
 - `opd_templates` 的同名列是医生模板，保持明文
+
+## 处方明细存储加密（2026-12-03）
+
+`prescriptions.items` 在库里是密文（同一套 AES-256-GCM），**接口口径不变，对外一律返回明文**。这一列与第四十七章的五列有一个关键区别：它的解密放在**取数层白名单**（`lib/fetch_decrypt.php`），不在业务读点。
+
+为什么区别对待：`items` 有二十余处消费点（收费构造、发药单、代煎单、门诊打印件、OFD 导出、患者端、模板套用、历史处方、处方 CSV、收费重算、修复脚本），逐个加解密的失败模式是"漏一处就把密文流给用户"，而且**不报错**——只表现为"这张处方是空的"或"金额算成 0"。放取数层，覆盖按构造保证：任何走 PDO 的取数（含 `$pdo->query()`，实测同样走 `ATTR_STATEMENT_CLASS`）都必然解密。
+
+### 读侧口径
+
+- `act=get_opd`、`act=patient_visit_detail`、`act=print_opd`、`act=print_dispense`、`act=charge_preview`、`act=export_ofd`、`act=export_rx_items`、`act=decoction_get`、`act=decoction_print`、`act=patient_visits`、`act=patient_profile` 返回的都是明文药名
+- 形态与加密前完全一致：`items` 仍是**可直接 `JSON.parse` 的明文 JSON 串**（不是数组），前端不需要改动
+- 解不开时返回 `[{"name":"［密文无法解密］","qty":0,"price":0}]`——**是能解码的占位数组**，页面不崩、收费不多算（qty/price 为 0）；但处方会"看着是一味假药"，这是有意的（让人知道是密钥问题，不是医生没开药）
+
+### 写入侧
+
+`act=save_opd` 的处方 INSERT 过 `rx_items_enc()`：合法 JSON 数组规范化后加密，空/非法给 NULL，已密文幂等返回。
+
+**取数层会顺手解密，所以谁把取出的明文直接写回去，库里就留一条明文行。** 任何直接写 `prescriptions.items` 的代码必须过加密单点。存量明文由 `scripts/rx_backfill.php` 迁移（`--dry-run` 预演、幂等、只迁明文、自动完成类型变更、核对金额合计不变）；脚本必须用别名取原始值（`items AS items_raw`），否则取数层已解密，判 `crypt_is_enc()` 永远为假。
+
+### SQL 侧的重要变化（会静默坏功能）
+
+**加密列不许在 SQL 里做内容判断。** `items` 换成密文列后，`enc:v1:…` 不是合法 JSON，`JSON_LENGTH()` 对它返回 **NULL**——`IS NOT NULL AND JSON_LENGTH(items)>0` 整体变 NULL，**有药的处方被判成没药**。表现是代煎候选单空白、开代煎单回"该就诊没有饮片处方"，不报错、不写日志。
+
+判断"这张处方有没有药"改走单点：
+
+```php
+function rx_items_has_sql(string $col = 'items'): string {
+    return "{$col} IS NOT NULL AND {$col} <> '' AND {$col} <> '[]'";
+}
+```
+
+`decoction_candidates`（`act=decoction_candidates`）与 `decoction_save` 两处都引它。`JSON_LENGTH`/`JSON_EXTRACT`/`LIKE`/`LENGTH`/排序在加密列上一律失效，只能判"空/非空"。
+
+### 迁移与类型
+
+`items` 原先是 MySQL `json` 类型，密文不是合法 JSON 写不进去（报 `Invalid JSON text`）。`sql/migrate_rx_crypt.sql` 幂等把它换成 `text`（按 `information_schema.DATA_TYPE` 判断）。
+
+### 不加密的同名列
+
+`rx_templates.items`（医生自己的常用方）与 `member_packages.items`（卡项说明文本）**不加密**——不是患者数据。三张表同名列不同义，解密按"带 `enc:v1:` 前缀才解"判断，明文原样返回，不会被误伤。
+
+### 边界
+
+- 姓名/身份证仍明文
+- `doses` 与 `total` 保持明文：`total` 要参与 `SUM` 汇总（工作汇总/日报/收费统计），加密会让 SQL 聚合失效；金额本身不泄露病情
+- 加密后 `items` 不能做库内检索（"开过黄芪的患者有多少"需搬 PHP 聚合或落药名盲索引）
+- 绕过 `rx_items_enc()` 手写 SQL 会留明文行（`crypt_status()` 的 `rx_plain` 会报出来，回填脚本跑一次可修）
+- 密钥丢 = 全占位假药行

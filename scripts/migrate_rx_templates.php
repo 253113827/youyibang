@@ -28,7 +28,7 @@ if (!$rows) { echo "旧模板表为空，无需迁移。\n"; exit(0); }
 
 /* 已迁移清单：按「[迁移] 旧模板#id」标记识别，避免重复写入 */
 $done = [];
-foreach ($pdo->query("SELECT name FROM opd_templates WHERE name LIKE '[迁移]%'") as $r) {
+foreach ($pdo->query("SELECT name FROM opd_templates WHERE name LIKE '[迁移]%'")->fetchAll() as $r) {
     if (preg_match('/旧模板#(\d+)/', (string)$r['name'], $m)) $done[(int)$m[1]] = true;
 }
 

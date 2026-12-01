@@ -16,6 +16,8 @@
  *   - 任意非终态都可 cancelled（客户退方、改方），作废需写原因。
  */
 
+require_once __DIR__ . '/rx_crypt.php';
+
 function deco_status_map(): array {
     return [
         'pending'   => '待煎',
@@ -103,7 +105,7 @@ function deco_candidates(PDO $pdo, int $limit = 200): array {
             FROM visits v
             JOIN patients p ON p.id=v.patient_id AND p.is_deleted=0
             JOIN prescriptions rx ON rx.visit_id=v.id AND rx.type='chinese'
-            WHERE v.pay_status='paid' AND rx.items IS NOT NULL AND JSON_LENGTH(rx.items)>0
+            WHERE v.pay_status='paid' AND " . rx_items_has_sql('rx.items') . "
             ORDER BY v.id DESC LIMIT {$limit}";
     $rows = $pdo->query($sql)->fetchAll();
     $out = [];

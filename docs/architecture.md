@@ -1906,3 +1906,87 @@ function clinical_enc_json(?string $raw): ?string {   /* 合法 JSON 规范化�
 - **派生列绕过加密单点会失真。** 手写 SQL 直接写这五列而不走 `clinical_enc_json()`，会留下明文行（`crypt_status()` 的 `clin_json_plain` 会报出来，`scripts/clinical_backfill.php` 跑一次可修）。
 - **密钥丢 = 全占位。** 五列解不开时给的是 `{"_error":"［密文无法解密］"}`，页面不会崩，但牙位图和望诊会"看着是空的"——这是有意的：让人知道是密钥问题，而不是医生没录。
 - **密钥在服务器上，防"拿到库的人"不防 root。** 与第四十四/四十六章同一条边界。
+
+## 第四十八章　处方明细库内加密：SQL 里解不了密，"有药没药"不能再问 JSON_LENGTH
+
+### 缺口
+
+病历正文（第四十四章）、病历六列自由文本、病历结构化五列（第四十七章）、手机号（第四十六章）都加密了。剩下最明摆着的一处患者数据是 `prescriptions.items`——处方明细：
+
+```
+[{"type":"chinese","name":"黄芪","qty":10,"unit":"g","price":1.68}, {"name":"当归",...}]
+```
+
+"开了什么药"本身就是病情。抗抑郁药、抗病毒药、降糖药、避孕药、抗肿瘤药——拿到库的人不用看病历，看一张处方就知道这个人大概怎么了。处方明细和病历是同一件事的两面：病历写"心脾两虚"，处方写"黄芪当归"；只锁一面等于门锁了但钥匙挂在门上。
+
+### 三个真问题
+
+**① `items` 是 MySQL `json` 类型，密文写不进去。** 与第四十七章同一类坑，报同样的错：
+
+```
+SQLSTATE[22032] Invalid JSON text: "Invalid value." at position 0 in value for column 'prescriptions.items'.
+```
+
+加密前提是换类型：`sql/migrate_rx_crypt.sql` 把 `prescriptions.items` 从 `json` 改成 `text`（按 `information_schema.DATA_TYPE` 幂等判断）。这一列在 SQL 里除了一处判断外不参与任何运算，换类型安全。
+
+**② 二十余处读点，逐个解密漏一处不报错。** `items` 的消费点比结构化五列还多：收费构造（`charge_build_items`）、发药单（`print_dispense`）、代煎单（`deco_get`/`deco_candidates`）、门诊打印件（`print_opd`）、OFD 导出（`export_ofd`）、患者端视图、模板套用（`tpl_save` 从历史处方取药进模板）、历史处方、处方 CSV 导出（`export_rx_items`）、收费重算（`fee_recalc`）、修复脚本。逐个加解密的失败模式是"漏一处就把密文流给用户"——**漏了不报错**，只表现为"这张处方是空的"或"金额算成 0"，医生以为是数据丢了。
+
+所以读侧放在取数层单点：`lib/fetch_decrypt.php` 的 `YybDecryptStatement` 按列名白名单在 `fetch()/fetchAll()` 解密，白名单加 `items`，`fix()` 里 `items` 走 `rx_items_dec()`。覆盖按构造保证——只要走 PDO 取数就必然解密，包括 `$pdo->query()`（实测同样走 `ATTR_STATEMENT_CLASS`，`fee_recalc` 与 `repair_fee.php` 这类 `query()` 直取的路径不会拿到密文）。
+
+形态与第四十七章一致：解回**明文 JSON 串**而不是数组。下游二十余处都是 `json_decode($r['items'], true)` 消费，返回串它们一行不用改；返回数组则每处都要改。解不开给**能解码的占位数组** `[{"name":"［密文无法解密］","qty":0,"price":0}]`——裸占位串会让 `json_decode` 失败、`?: []` 把"解不开"当成"没开药"，静默变空；给一条看得见的假药行，收费不会多算（qty/price 都是 0），打印件上能看出是密钥问题而不是医生没开药。
+
+**③ 加密之后，SQL 里"有没有药"这个判断坏了——而且坏得无声。** 这是本章最值得记的一条。加密前代码里有三处用 `JSON_LENGTH(rx.items)>0` 判"这张处方确实有药"：
+
+```sql
+WHERE v.pay_status='paid' AND rx.items IS NOT NULL AND JSON_LENGTH(rx.items)>0
+```
+
+`items` 换成密文列之后，`enc:v1:…` 不是合法 JSON，`JSON_LENGTH()` 对它返回 **NULL**，于是 `IS NOT NULL AND JSON_LENGTH(...)>0` 整体变 NULL——**有药的处方被判成没药**。表现是：代煎候选单一片空白、开代煎单接口回"该就诊没有饮片处方"。不报错、不写日志，用户只会以为数据丢了。
+
+SQL 里解不了密（不能在 `WHERE` 里解密），只能换判断依据：写侧空处方给 NULL，所以**密文非空就等于有药**；存量明文要把空数组 `'[]'` 显式排掉。单点实现：
+
+```php
+function rx_items_has_sql(string $col = 'items'): string {
+    return "{$col} IS NOT NULL AND {$col} <> '' AND {$col} <> '[]'";
+}
+```
+
+`lib/decoction.php` 的候选单与 `api.php` 的 `decoction_save` 两处都引它，`verify.sh` 第 35 组加了一条"加密列上不许再出现 `JSON_LENGTH`"的回归守卫。**推广一句：任何加密列都不许在 SQL 里做内容判断——`JSON_LENGTH`/`JSON_EXTRACT`/`LIKE`/`LENGTH`/排序，全部失效，只能判"空/非空"。**
+
+### 做法
+
+- 写侧：`save_opd` 的处方 INSERT 过 `rx_items_enc(json_encode($items, JSON_UNESCAPED_UNICODE))`——合法 JSON 数组规范化后 `crypt_enc()`，空/非法给 NULL，已密文幂等返回。**取数层会顺手解密，所以把取出的明文直接写回去，库里就留一条明文行**；写侧必须显式加密。
+- 读侧：取数层白名单 `'items' => 1`，`fix()` 里 `$k === 'items'` 走 `rx_items_dec()`，其余走 `crypt_dec_or()`（手机号那条路径不变）。
+- 存量：`scripts/rx_backfill.php`（CLI-only、`--dry-run` 可预演、只迁明文、幂等、自带 `json→text` 类型变更、核对金额合计不变）。**必须起别名取原始值**：`SELECT id, items AS items_raw …`——取数层会顺手解密，直接拿 `$row['items']` 判 `crypt_is_enc()` 永远是 false，会把已经加密的行当明文反复加密。
+- 覆盖面：`lib/rx_crypt.php` 的 `rx_status()` 按前缀计数（不解密，不想为统计扫全表解密），`lib/crypt.php` 的 `crypt_status()` 汇出 `rx_encrypted`/`rx_plain`，安全中心 KPI「处方明细加密」显示"全密文 · 已加密 N / 仍明文 0"。
+- 同名不同义列不动：`rx_templates.items`（医生自己的常用方，不是患者数据）与 `member_packages.items`（卡项说明文本）**不加密**。三张表同名列不同义，解密按"带 `enc:v1:` 前缀才解"判断，明文原样返回，不会被误伤。
+
+### 踩坑
+
+- **`items` 不能靠"改值"加密。** 第一次直接往 `json` 列写密文，报 `Invalid JSON text`——加密不是改值，是换类型。这是本项目第三次踩同一类坑（手机号 `varchar(20)`→`varchar(255)`、结构化列 `json`→`text`、处方 `json`→`text`）。
+- **`JSON_LENGTH` 的 NULL 陷阱。** 加密后代煎候选单空白，一开始以为是候选口径写错了，查库发现数据都在、只是 `JSON_LENGTH` 对密文返回 NULL。同类陷阱在第四十七章也踩过一次（`SUM(a)+SUM(b)` 里某列全 NULL 时总和变 NULL，把"已迁完"读成"还有明文"）。
+- **`scp` 多文件同名覆盖。** `scp lib/xxx.php root@…:/站点根/` 会把文件按 basename 落到站点根，`lib/` 下仍是旧版。`lib/` 下文件必须逐个显式写 `/www/wwwroot/youyibang.com/lib/xxx.php` 目标路径。本章部署时又踩一次。
+- **`verify.sh` 里 `grep -qF` 配双引号里的 `\[`。** `-F` 是固定串匹配，双引号里 `\[` 会连反斜杠一起找，永远匹配不上 → 应改用单引号固定串。本章"解不开给可解码占位"这一项就因此误报过一次。
+- **`decoction_print` 要 `order_id` 不是 `visit_id`。** 拿 `visit_id` 调会抛 `代煎单不存在` 的 fatal error（HTML 输出），而不是返回 JSON。
+- **`export_ofd` 是二进制 OFD 包、`decoction_print` 部分接口回二进制 PDF**，直接 `grep` 看不到中文药名（还会报 null byte 警告）——要先解包（`Content.xml`）或抽文本（pypdf）再核。这不是 bug，是检查方式的问题。
+
+### 验收
+
+- 存量迁移：迁移前 10 条处方全明文、金额合计 731.22 → `items` 换 `text`、回填后 `已加密 10 / 仍明文 0 / 解不开 0`、再跑一次幂等（什么都不做）、金额合计仍 731.22（加密不影响金额聚合，这正是 `total` 保持明文的原因）
+- 存量往返：中药处方（visit 17，12 味）`get_opd` 回读为数组 12 味、首味黄芪，`enc:v1:` 出现 **0 次**
+- 写入往返（新建就诊 6540，三种处方）：库内三条 `enc:v1:` 开头、回读各类型味数正确、`enc:v1:` 0 次；`charge_preview` 明细正确（阿莫西林 25、黄芪 16.8、当归 28.56、针灸 80，合计 150.36）
+- 打印件/单据：`print_opd`/`print_dispense`/`patient_visit_detail`/`decoction_get`/`decoction_print` 均含药名且 `enc:v1:` 0 次；`export_ofd` 解包后 `Content.xml` 有黄芪/当归/阿莫西林/针灸，0 次；`export_rx_items` CSV 导出药名正常、0 次
+- 代煎链路（本章修复的回归点）：修复前候选单 0 条、开单报"该就诊没有饮片处方"；修复后候选单出现目标就诊、`decoction_save` 成功、`decoction_get`/`decoction_print` 拿到黄芪/当归明文
+- 泄漏扫描：`get_opd`/`patient_visit_detail`/`print_opd`/`print_dispense`/`charge_preview`/`export_ofd`/`export_rx_items`/`decoction_get`/`decoction_print`/`patient_visits`/`patient_profile` 十一个读点 `enc:v1:` 出现 **0 次**（含存量老处方）
+- 页面目检：接诊页处方区西药「阿莫西林胶囊 0.25g*2 ×2 ¥25.00」、中药「黄芪 10g ¥16.80 / 当归 6g ¥28.56（7 剂）」、外治「针灸 ¥80.00」、合计 ¥150.36，全中文无密文、无「明细缺失」；安全中心 KPI「处方明细加密 · 全密文 · 已加密 13 / 仍明文 0」（含当次测试写入的 3 条；清测试数据后为 10 / 0）
+- `verify.sh` 新增第 35 组十项（含"加密列上不许再用 `JSON_LENGTH`"回归守卫），本地与服务器均 `RESULT: PASS（0 项失败）`
+
+### 已知边界
+
+- **姓名/身份证仍明文。** 姓名要做拼音简拼检索、身份证要做三要素比对；加密会连带影响患者检索与实名核验，留给后续。
+- **`doses` 与 `total` 保持明文。** `total` 要参与 `SUM` 汇总（工作汇总、日报、收费统计），加密会让 SQL 聚合失效；金额本身不泄露病情（一次多少钱不等于得了什么病）。`doses` 是整数，同理。
+- **加密后 `items` 不能做库内检索。** 当前没有"按药名检索患者"的需求（都是整份取），但以后要做"开过黄芪的患者有多少"就得搬 PHP 聚合或落派生列（药名盲索引），同第四十四章的病种统计、第四十六章的手机号盲索引。
+- **绕过 `rx_items_enc()` 手写 SQL 会留明文行。** 任何直接 `INSERT/UPDATE prescriptions.items` 的代码必须过加密单点，否则库里留一条明文（`crypt_status()` 的 `rx_plain` 会报出来，`scripts/rx_backfill.php` 跑一次可修）。
+- **密钥丢 = 全占位假药行。** 解不开时给的是 `[{"name":"［密文无法解密］","qty":0,"price":0}]`，页面不崩、收费不多算，但处方会"看着是一味假药"——这是有意的：让人知道是密钥问题，而不是医生没开药。
+- **模板与卡项表同名列不加密**，是刻意的：那是医生自己的常用方与商品说明，不是患者数据；加密它们只增加密钥依赖，不增加保密收益。
+- **密钥在服务器上，防"拿到库的人"不防 root。** 与第四十四/四十六/四十七章同一条边界。

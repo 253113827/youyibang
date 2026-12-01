@@ -764,7 +764,7 @@ CNT=$(grep -c 'clinical_dec_row\|clinical_dec_rows' api.php)
 if [ "${CNT:-0}" -ge 8 ]; then ok "接口读点已逐处解密（${CNT} 处）"; else bad "接口读点解密不全（只有 ${CNT} 处，前端会看到 base64）"; fi
 if grep -qF 'clinical_diag_stats($pdo' api.php && ! grep -qF "SUBSTRING_INDEX(REPLACE(r.diagnosis" api.php; then ok "病种统计改 PHP 聚合（密文没法 GROUP BY）"; else bad "病种统计还在 SQL 里切密文（分组会按随机串分）"; fi
 if grep -qF 'r.dx_chronic=1' lib/followup.php && ! grep -qF 'r.diagnosis REGEXP' lib/followup.php; then ok "慢病人群改筛派生列（密文里搜关键词搜不到）"; else bad "慢病人群还在对密文 REGEXP（人群会静默变空）"; fi
-if grep -qF 'crypt_dec((string)$row['"'"'dg'"'"'])' lib/importer.php; then ok "导入查重按明文算指纹（拿密文算会重复入库）"; else bad "导入查重拿密文算指纹（查重失效）"; fi
+if grep -qF 'crypt_is_enc($dgRaw)' lib/importer.php; then ok "导入查重按明文算指纹（拿密文算会重复入库）"; else bad "导入查重拿密文算指纹（查重失效）"; fi
 if grep -qF 'crypt_dec_or((string)$row['"'"'notes'"'"'])' lib/lab.php && [ "$(grep -c 'crypt_enc($notes)' lib/lab.php)" -ge 2 ]; then ok "检验回写先解密再加密（否则密文套密文）"; else bad "检验回写没解密（【检验】段会被拼到密文后面）"; fi
 if grep -qF 'clinical_dec_rows($st->fetchAll())' lib/patient_view.php; then ok "患者端视图解密后再展示"; else bad "患者端直接展示密文"; fi
 if [ -f scripts/clinical_backfill.php ] && grep -qF 'crypt_is_enc($v)' scripts/clinical_backfill.php && grep -qF "'--dry-run'" scripts/clinical_backfill.php; then ok "存量迁移脚本在位且只迁明文（幂等、可预演）"; else bad "缺存量迁移脚本"; fi
@@ -849,6 +849,44 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${JT:-1}" = "0" ]; then ok "线上四列已换出 json 类型（密文装得下）"; else bad "线上还有 ${JT} 列是 json 类型"; fi
     ENC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM opd_records WHERE inspection LIKE 'enc:v1:%'" 2>/dev/null)
     if [ "${ENC:-0}" -gt 0 ]; then ok "线上望诊列已加密（${ENC} 行）"; else bad "线上望诊列还是明文"; fi
+fi
+
+echo "== 35. 处方明细库内加密（开了什么药本身也泄露病情）=="
+# 缺口：病历与手机号加密之后，剩下最明摆着的患者数据是处方明细——"开了什么药"本身就泄露病情
+# （抗抑郁药/抗病毒药/降糖药/避孕药），拿到库的人不用看病历，看一张处方就知道这个人怎么了。
+# 难点：①items 是 json 类型，密文不是合法 JSON，写不进去（得先换 text）；②有二十余处读点，
+# 逐个解密漏一处不报错、只表现为"这张处方是空的"或"金额算成 0"，故读侧放取数层单点。
+if [ -f lib/rx_crypt.php ] && grep -qF 'function rx_items_enc' lib/rx_crypt.php && grep -qF 'function rx_items_dec' lib/rx_crypt.php && grep -qF 'function rx_items_fallback' lib/rx_crypt.php; then ok "处方加密单点在位（加密/解密/可解码占位一处实现）"; else bad "缺处方加密单点"; fi
+if grep -qF "'items' => 1" lib/fetch_decrypt.php && grep -qF "rx_items_dec(\$v)" lib/fetch_decrypt.php; then ok "读侧放取数层单点（二十余处读点按构造覆盖）"; else bad "读侧没放取数层（漏一处处方就静默变空）"; fi
+if grep -qF 'rx_items_enc(json_encode($items' api.php; then ok "写入点显式加密（取数层顺手解密，写回必须再加密）"; else bad "写入点还在写明文（取数层解密掩盖了这个错）"; fi
+# 用单引号：-F 是固定串匹配，双引号里写 \[ 会连同反斜杠一起找，永远匹配不上
+if grep -qF '[{"name":"［密文无法解密］"' lib/rx_crypt.php; then ok "解不开给可解码占位数组（裸串会让 json_decode 失败、静默变空）"; else bad "解不开给裸占位串"; fi
+# 注释里会提到 rx_templates（说明为什么不加密它），所以判"动没动模板表"要看 DDL 而不是看有没有这个词
+if [ -f sql/migrate_rx_crypt.sql ] && grep -qF "DATA_TYPE = 'json'" sql/migrate_rx_crypt.sql && grep -qF 'MODIFY COLUMN items text' sql/migrate_rx_crypt.sql && ! grep -q 'ALTER TABLE rx_templates' sql/migrate_rx_crypt.sql; then ok "迁移脚本只换 prescriptions 类型（不动模板表同名列）"; else bad "迁移脚本缺类型变更或动了模板表"; fi
+if grep -qF 'v7:' db.sql && grep -qF "\`items\` text COMMENT '处方明细" db.sql; then ok "建库脚本处方列已是 text"; else bad "建库脚本处方列还是 json"; fi
+if [ -f scripts/rx_backfill.php ] && grep -qF 'items AS items_raw' scripts/rx_backfill.php && grep -qF "'--dry-run'" scripts/rx_backfill.php && grep -qF 'crypt_is_enc($v)' scripts/rx_backfill.php; then ok "存量迁移脚本别名取原始值（取数层会顺手解密，不起别名分不清密文）且可预演"; else bad "存量迁移脚本分不清密文或不能预演"; fi
+if grep -qF '处方明细加密' sec.php && grep -qF 'rx_encrypted' lib/crypt.php; then ok "安全中心有处方明细加密覆盖面"; else bad "安全中心看不到处方加密进度"; fi
+if grep -qF '处方明细' lib/sec.php; then ok "自评「存储保密」写明处方明细"; else bad "自评没提处方明细"; fi
+# 加密列上不能再用 JSON 函数：密文不是合法 JSON，JSON_LENGTH() 对它返回 NULL，于是
+# "IS NOT NULL AND JSON_LENGTH(...)>0" 整体变 NULL——有药的处方被判成没药。这种坏法不报错，
+# 代煎候选单直接空白、开单接口回"该就诊没有饮片处方"，用户以为数据丢了。SQL 里解不了密，
+# 判"有药"只能靠密文非空，统一引 rx_items_has_sql()，不许再手写 JSON_LENGTH。
+if grep -q 'JSON_LENGTH' lib/decoction.php api.php 2>/dev/null; then bad "加密列上还在用 JSON_LENGTH（有药会被判成没药）"; else ok "加密列上不再用 JSON_LENGTH（改按密文非空判断）"; fi
+if grep -qF 'function rx_items_has_sql' lib/rx_crypt.php && grep -qF "rx_items_has_sql('rx.items')" lib/decoction.php && grep -qF "rx_items_has_sql('rx.items')" api.php; then ok "判「有药」统一走单点（代煎候选 + 开单两处）"; else bad "判「有药」各处各写一套"; fi
+# foreach 直接遍历 PDOStatement 走内部 fetch，绕过取数层覆写的 fetch()——拿到密文且不报错
+# （处方金额算成 0、手机号显示成 enc:v1:）。线上金额自检曾因此报假账。一律 fetchAll()/显式 fetch()。
+if grep -rq 'foreach (\$pdo->query(' --include=*.php lib api.php 2>/dev/null && ! grep -rq 'foreach (\$pdo->query(.*->fetchAll()' --include=*.php lib api.php 2>/dev/null; then bad "有 foreach 直接遍历 statement（绕过取数层解密，拿到密文）"; else ok "没有 foreach 直接遍历 statement（一律 fetchAll/显式 fetch）"; fi
+if grep -qF -e "FROM prescriptions')->fetchAll() as \$r) {" lib/fee.php; then ok "金额自检按 fetchAll 取处方（不解密会算成 0）"; else bad "金额自检遍历 statement（处方金额会算成 0）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    PLAIN=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM prescriptions WHERE items IS NOT NULL AND items<>'' AND items NOT LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${PLAIN:-1}" = "0" ]; then ok "线上处方无明文残留"; else bad "线上还有 ${PLAIN} 条明文处方"; fi
+    JT=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='youyibang' AND TABLE_NAME='prescriptions' AND COLUMN_NAME='items' AND DATA_TYPE='json'" 2>/dev/null)
+    if [ "${JT:-1}" = "0" ]; then ok "线上处方列已换出 json 类型（密文装得下）"; else bad "线上处方列还是 json"; fi
+    # 模板表同名不同义：不能被顺手加密（模板是医生自己的常用方，不是患者数据）
+    TPL=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM rx_templates WHERE items LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${TPL:-1}" = "0" ]; then ok "处方模板未被误加密（同名不同义列不受伤）"; else bad "模板表 ${TPL} 行被误加密"; fi
+    ENC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM prescriptions WHERE items LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${ENC:-0}" -gt 0 ]; then ok "线上处方已加密（${ENC} 条）"; else bad "线上处方还是明文"; fi
 fi
 
 echo

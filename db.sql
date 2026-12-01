@@ -631,7 +631,7 @@ CREATE TABLE IF NOT EXISTS `prescriptions` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `visit_id` int(11) NOT NULL,
   `type` enum('western','chinese','infusion','external') NOT NULL DEFAULT 'western',
-  `items` json DEFAULT NULL,
+  `items` text COMMENT '处方明细（JSON 数组，AES-256-GCM 密文，见 lib/rx_crypt.php）',
   `doses` int(11) DEFAULT NULL,
   `total` decimal(10,2) NOT NULL DEFAULT '0.00',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -1636,3 +1636,17 @@ SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
     AND COLUMN_NAME = 'dental_chart' AND DATA_TYPE = 'json');
 SET @ddl := IF(@is_json > 0, 'ALTER TABLE opd_records MODIFY COLUMN dental_chart text NULL COMMENT ''牙位图（JSON，密文）''', 'SELECT 1');
 PREPARE _st6d FROM @ddl; EXECUTE _st6d; DEALLOCATE PREPARE _st6d;
+
+-- ========== v7: 处方明细库内加密（2026-12-03） ==========
+-- 「开了什么药」本身就泄露病情（抗抑郁药、抗病毒药、降糖药、避孕药），拿到库的人不用看病历，
+-- 看一张处方就知道这个人大概怎么了。口径见 lib/rx_crypt.php 与 docs/architecture.md 第四十八章。
+-- 剂量 doses 与金额 total 保持明文：total 要参与 SUM 汇总（工作汇总/日报/收费统计），
+-- 加密会让聚合失效，而金额本身不泄露病情。
+-- 关键前提：items 原先是 MySQL `json` 类型，json 列校验内容合法性，密文不是合法 JSON，
+-- 写入报 "Invalid JSON text"。加密不是改值而是换类型——必须先换成 text（幂等判断 DATA_TYPE）。
+-- 注意 rx_templates.items（医生模板）与 member_packages.items（卡项说明）不动。
+SET @is_json := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'prescriptions'
+    AND COLUMN_NAME = 'items' AND DATA_TYPE = 'json');
+SET @ddl := IF(@is_json > 0, 'ALTER TABLE prescriptions MODIFY COLUMN items text NULL COMMENT ''处方明细（JSON 数组，AES-256-GCM 密文）''', 'SELECT 1');
+PREPARE _st7 FROM @ddl; EXECUTE _st7; DEALLOCATE PREPARE _st7;
