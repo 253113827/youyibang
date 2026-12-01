@@ -212,6 +212,17 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         else
             bad "页面响应缺安全头"
         fi
+        # 旧处方模板必须已迁到 opd_templates：留着不迁就是"医生攒过的方子没有任何入口能用到"
+        if [ -f scripts/migrate_rx_templates.php ]; then
+            UNMIG=$(php -r 'require "config.php"; $p=db(); $n=0;
+                foreach ($p->query("SELECT id FROM rx_templates") as $r) {
+                    $s=$p->prepare("SELECT 1 FROM opd_templates WHERE name LIKE ? LIMIT 1");
+                    $s->execute(["%旧模板#".$r["id"]."%"]); if (!$s->fetchColumn()) $n++;
+                } echo $n;' 2>/dev/null | tail -1)
+            if [ "$UNMIG" = "0" ]; then ok "旧处方模板已全部迁到 opd_templates"; else bad "还有 $UNMIG 条旧模板未迁移"; fi
+        else
+            bad "缺 scripts/migrate_rx_templates.php"
+        fi
     fi
 fi
 
