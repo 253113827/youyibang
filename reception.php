@@ -4,6 +4,7 @@
  * v3：按截图还原 UI，功能逻辑（JS/API/ID）不变 */
 require __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。接诊台需要病历编辑或叫号管理能力 */
 if (!(can('opd_edit') || can('queue_manage'))) { header('Location: index.php'); exit; }
@@ -943,7 +944,7 @@ function renderQueue() {
       <span class="avic ${v.gender === '女' ? 'f' : 'm'}">${v.gender === '女' ? '♀' : '♂'}</span>
       <span class="qmain"><b>${esc(v.name)}</b><span class="qdoc">${esc(v.gender)}/${esc(v.age)}岁</span></span>
       <span class="qright"><span class="qtime">${v.registered_at.slice(11,16) || ''}</span>
-      <span class="st ${v.status}">${({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[v.status]}</span></span></div>`).join('')
+      <span class="st ${v.status}">${(VISIT_ST)[v.status]}</span></span></div>`).join('')
     || '<p class="hint" style="padding:10px 14px">今日暂无患者，点击「快速接诊」。</p>';
   const appts = (Q.appt_today || []).filter(v => !kw || v.name.includes(kw));
   $('apptSec').hidden = !appts.length;
@@ -1029,11 +1030,11 @@ async function openPtCard(pid) {
       <div class="sec">历史就诊（${vs.length} 次 · 点击任一条打开该次病历）</div>
       ${vs.length ? vs.map(v => `<div class="histitem" style="cursor:pointer" onclick="openPtVisit(${v.id})">
         <b>${esc(String(v.registered_at || '').slice(0, 16))}</b> · ${esc(v.diagnosis || '未记录诊断')}
-        <br><span class="hint">${esc(v.chief_complaint || '无主诉')} · ${esc(({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[v.status] || v.status)}${v.finished_at ? ' · 完成 ' + esc(String(v.finished_at).slice(0, 16)) : ''}</span></div>`).join('')
+        <br><span class="hint">${esc(v.chief_complaint || '无主诉')} · ${esc((VISIT_ST)[v.status] || v.status)}${v.finished_at ? ' · 完成 ' + esc(String(v.finished_at).slice(0, 16)) : ''}</span></div>`).join('')
         : '<div class="empty">暂无就诊记录</div>'}`;
     $('ptFoot').innerHTML = `
       ${today
-        ? `<button class="btn primary sm" onclick="openPtVisit(${today.id})">进入今日就诊（${({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[today.status] || '就诊中'}）</button>`
+        ? `<button class="btn primary sm" onclick="openPtVisit(${today.id})">进入今日就诊（${(VISIT_ST)[today.status] || '就诊中'}）</button>`
         : `<button class="btn primary sm" onclick="newVisitForPt(${pid})">＋ 为 TA 开今日就诊</button>`}
       <a class="lnk" href="patient_profile.php?id=${pid}">📂 完整档案 ›</a>
       <button class="btn gray" onclick="closePanel('mPt')">关闭</button>`;
@@ -1061,7 +1062,7 @@ async function apptAdopt(id, panelId) {
 }
 
 /* ---------- 门诊工具面板：叫号 / 工作汇总 / 预约看板（数据全部来自接口，无写死值） ---------- */
-const APPT_ST = { pending: '待诊', called: '已叫号', in_visit: '就诊中', done: '已完成', cancelled: '已取消', noshow: '过号' };
+const APPT_ST = <?= labels_js(labels_appt_map()) ?>;
 /* 时段排序权重：上午 → 下午 → 其他 */
 const periodRank = p => (p === '上午' ? 0 : (p === '下午' ? 1 : 2));
 const money = v => '¥' + Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -2027,7 +2028,7 @@ function rTab(btn) {
  * 此前 #ptHist 只有一句写死的「（先选择患者）」，选中患者后从不填充——tab 等于死页。
  * 现在与角标 tabHistN 共用同一次 patient_visits 请求：省一次往返，也保证面板与角标口径一致。 */
 let HIST = { pid: 0, rows: null };
-const VISIT_ST = { waiting: '待诊', in_visit: '就诊中', done: '已诊' };
+const VISIT_ST = <?= labels_js(labels_visit_map()) ?>;
 function renderPtHist() {
   const box = $('ptHist'); if (!box) return;
   if (!CUR.patient) { HIST = { pid: 0, rows: null }; box.innerHTML = '<p class="hint">（先选择患者）</p>'; return; }
@@ -2178,7 +2179,7 @@ async function openPtVisits() {
   const r = await fetch(A + 'patient_visits&patient_id=' + CUR.patient.id); const j = await r.json();
   if (!j.ok) return alert(j.error || '加载失败');
   const rows = (j.visits || []).map(v => `<div style="padding:8px 0;border-bottom:1px dashed #eee;font-size:13px;cursor:pointer" onclick="document.getElementById('mPtTab').classList.remove('show'); openVisit(${v.id})">
-    <b>${esc(v.registered_at || '')}</b> · <span class="st ${v.status}">${({waiting:'待诊',in_visit:'就诊中',done:'已诊'})[v.status] || v.status}</span><br>
+    <b>${esc(v.registered_at || '')}</b> · <span class="st ${v.status}">${(VISIT_ST)[v.status] || v.status}</span><br>
     <span style="color:#555">${esc(v.diagnosis || v.chief_complaint || '未记录诊断')}</span></div>`).join('');
   _ptModal('🗂 历史就诊 - ' + (CUR.patient.name || ''), rows || '<p class="hint">该患者暂无就诊记录</p>');
 }

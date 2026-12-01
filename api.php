@@ -7,6 +7,7 @@ require __DIR__ . '/lib/asr_clean.php';
 require __DIR__ . '/lib/pinyin.php';
 require __DIR__ . '/lib/perm.php';
 require __DIR__ . '/lib/patient_view.php';
+require __DIR__ . '/lib/labels.php';
 require __DIR__ . '/lib/followup.php';
 require __DIR__ . '/lib/decoction.php';
 require __DIR__ . '/lib/pay.php';
@@ -4220,7 +4221,7 @@ case 'export_visits': {
     /* 医生名映射必须在开无缓冲查询之前取好：无缓冲期间同一连接不允许再跑别的查询 */
     $names = doctor_names();
     $PAY = ['unpaid' => '未付', 'paid' => '已付', 'refunded' => '已退'];
-    $ST = ['waiting' => '待诊', 'in_visit' => '就诊中', 'done' => '已诊'];
+    $ST = labels_visit_map();
     export_unbuffered($pdo);
     $st = $pdo->prepare($sql); $st->execute($args);
     csv_stream_start('visits_' . ($f !== '' ? $f : 'all') . '_' . ($t !== '' ? $t : 'all') . '.csv');

@@ -6,6 +6,7 @@
 require __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
 require_once __DIR__ . '/lib/sec.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 if (!can('sec_view')) { header('Location: index.php'); exit; }
 $me = current_user();
@@ -124,7 +125,7 @@ function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];}); }
 function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function money0(n){ return Number(n||0).toLocaleString('zh-CN'); }
-var ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费员', pharmacy:'药房', assistant:'前台' };
+var ROLE_CN = <?= labels_js(labels_role_map()) ?>;
 
 function loadAll(){
   fetch(A+'sec_stats').then(function(r){return r.json();}).then(function(j){

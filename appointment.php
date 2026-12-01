@@ -3,6 +3,7 @@
  * 就诊前：预约 | 就诊中：排号+叫号提醒 | 就诊后：记录
  * 文案要求：以现场叫号顺序为准，预约时间≠就诊时间 */
 header('Content-Type: text/html; charset=utf-8');
+require_once __DIR__ . '/lib/labels.php';
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -258,7 +259,7 @@ async function book() {
   } catch (e) { err.textContent = '网络异常，请稍后重试'; err.style.display = 'block'; }
   finally { btn.disabled = false; btn.textContent = '提交预约'; }
 }
-const stCn = { pending: '待诊', called: '🔔 已叫号', in_visit: '就诊中', done: '已完成', noshow: '过号', cancelled: '已取消' };
+const stCn = <?= labels_js(labels_appt_map()) ?>;
 let _knownCalled = {}; /* 已提醒过的预约 id */
 async function loadMine(showErr) {
   const err = $('merr'); err.style.display = 'none';

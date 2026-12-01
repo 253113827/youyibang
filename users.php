@@ -2,6 +2,7 @@
 /* 账号管理（仅管理员）：新增/编辑/停用账号，重置密码
  * 取舍：只停用不删除——audit_logs 记录 uid+username，删账号会让历史审计失去归属。 */
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 header('Content-Type: text/html; charset=utf-8');
 $role = (string)($_SESSION['role'] ?? 'admin');
@@ -128,7 +129,7 @@ const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-const ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费员', pharmacy:'药房', assistant:'前台' };
+const ROLE_CN = <?= labels_js(labels_role_map()) ?>;
 const ROLE_CLS = { admin:'adm', doctor:'doc', cashier:'cas', pharmacy:'pha', assistant:'ast' };
 const ME_UID = <?= json_encode($meUid) ?>;
 let USERS = [];

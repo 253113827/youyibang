@@ -9,6 +9,7 @@
 require __DIR__ . '/config.php';
 require __DIR__ . '/lib/perm.php';
 require __DIR__ . '/lib/comm.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 if (!can('comm_view')) { header('Location: index.php'); exit; }
 header('Content-Type: text/html; charset=utf-8');
@@ -117,7 +118,7 @@ $curPeriod = date('Y-m');
     <div class="frow" style="margin-top:10px">
       <label>新增规则</label>
       <select id="nKind" style="width:120px"></select>
-      <select id="nRole" style="width:110px"><option value="doctor">接诊医生</option><option value="cashier">收费员</option></select>
+      <select id="nRole" style="width:110px"><option value="doctor"><?= labels_role('doctor') ?></option><option value="cashier"><?= labels_role('cashier') ?></option></select>
       <input id="nRate" type="number" min="0" max="100" step="0.001" placeholder="比例%" style="width:90px">
       <input id="nTier" placeholder='阶梯 JSON，如 [{"from":0,"rate":8}]' style="width:280px">
       <input id="nNote" placeholder="说明" style="width:200px">
@@ -135,11 +136,12 @@ $curPeriod = date('Y-m');
 
 <script>
 const CAN_EDIT = <?= $canEdit ? 'true' : 'false' ?>;
+const ROLE_CN = <?= labels_js(labels_role_map()) ?>;
 let STATS = {}, SETTLE = [], RULES = [], KINDS = {};
 function ESC(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function money(v){ return '¥' + Number(v || 0).toFixed(2); }
 function msg(t, ok){ const m = document.getElementById('msg'); m.className = 'msg ' + (ok ? 'ok' : 'err'); m.textContent = t; }
-const ST_CN = {draft:'待审核', reviewed:'已审核', paid:'已发放', void:'已作废'};
+const ST_CN = <?= labels_js(labels_comm_map()) ?>;
 async function api(act, data){
   const q = new URLSearchParams(Object.assign({act}, data || {}));
   const r = await fetch('api.php?' + q.toString(), {method:'GET'});
@@ -226,7 +228,7 @@ function renderRules(){
   if (!RULES.length) { box.innerHTML = '<div class="empty">没有规则，下面新增一条</div>'; return; }
   box.innerHTML = '<table class="utable"><thead><tr><th>项目</th><th>角色</th><th class="num">固定比例%</th><th>阶梯</th><th>启用</th><th>说明</th><th></th></tr></thead><tbody>'
     + RULES.map(r => '<tr><td>' + ESC(KINDS[r.kind] || r.kind) + '</td>'
-      + '<td>' + (r.role === 'doctor' ? '接诊医生' : '收费员') + '</td>'
+      + '<td>' + (ROLE_CN[r.role] || r.role) + '</td>'
       + '<td><input type="number" min="0" max="100" step="0.001" id="rr_' + r.id + '" value="' + r.rate + '" style="width:80px"' + (CAN_EDIT ? '' : ' disabled') + '></td>'
       + '<td><input id="rt_' + r.id + '" value="' + ESC(r.tier_json) + '" placeholder="空=用固定比例" style="width:340px;font-size:12px"' + (CAN_EDIT ? '' : ' disabled') + '></td>'
       + '<td><input type="checkbox" id="ra_' + r.id + '"' + (Number(r.active) ? ' checked' : '') + (CAN_EDIT ? '' : ' disabled') + '></td>'

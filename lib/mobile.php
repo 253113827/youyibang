@@ -11,6 +11,8 @@
  *    stock_alerts 一致：stock<=0 记缺货、min_stock>0 且 stock<=min_stock 记低库存）；
  *  - 模块入口按权限矩阵（can()）过滤，没权限的不显示，避免点进去被弹回首页。 */
 
+require_once __DIR__ . '/labels.php';
+
 /* 今日待办：按角色返回 [{k,label,cnt,amount,link,sub}]。cnt=0 也返回（页面显示"无待办"更安心）。 */
 function m_todo(PDO $pdo, string $role, int $uid): array {
     $q = function (string $sql, array $args = []) use ($pdo): array {
@@ -88,8 +90,8 @@ function m_modules(string $role): array {
     return $out;
 }
 
-/* 角色中文名（导航/页头用）。与 ROLE_CN 保持同一套文案。 */
+/* 角色中文名：走 lib/labels.php 单点（原先这里自写一份「接诊医生/前台助理」，
+ * 与审计/账号页的「医生/前台」不一致）。 */
 function m_role_cn(string $role): string {
-    $m = ['admin' => '管理员', 'doctor' => '接诊医生', 'cashier' => '收费员', 'pharmacy' => '药房', 'assistant' => '前台助理'];
-    return $m[$role] ?? $role;
+    return labels_role($role);
 }

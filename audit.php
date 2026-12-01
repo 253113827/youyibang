@@ -4,6 +4,7 @@
  * 权限：audit_view（admin/doctor/cashier/pharmacy 有，assistant 无）。 */
 require __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。审计页需要审计查看能力 */
 if (!(can('audit_view'))) { header('Location: index.php'); exit; }
@@ -107,7 +108,7 @@ function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];}); }
 function today(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function daysAgo(n){ var d=new Date(Date.now()-n*86400000); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
-var ROLE_CN = { admin:'管理员', doctor:'医生', cashier:'收费', pharmacy:'药房', assistant:'前台' };
+var ROLE_CN = <?= labels_js(labels_role_map()) ?>;
 var ACT_CN = { opd_save:'保存病历处方', charge_pay:'收款', charge_refund:'退费', charge_void:'作废',
   cashier_close:'日结关账', dispense_issue:'发药', dispense_return:'退药', stock_in:'入库',
   stock_out:'出库', stock_adjust:'盘点', tpl_save:'存模板', tpl_del:'删模板',

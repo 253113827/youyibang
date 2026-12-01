@@ -68,3 +68,26 @@
 - 接口：`appt_remind_list` 收费员 200、未登录 401；公开的 `appt_doctors` 未登录仍 200。
 
 已知边界：守卫只到「页面能不能进」，页面内单个按钮的可用性仍靠前端按 `can()` 渲染 + 接口层二次校验；页面级守卫不做参数级（例如收费员能进收费台，但作废按钮要 `charge_void`，他点了仍会被接口拒）。这是有意分层——页面守卫拦「不该来的人」，接口校验拦「不该做的事」。
+
+## 八、文案与枚举单点（2026-12-01）
+
+同一批枚举此前在各页各写一份，已经出现口径漂移——不是"看起来不整齐"，而是同一件事在两页显示成两个词，收费员和患者对不上：
+
+| 枚举 | 漂移实况（改前） | 后果 |
+|---|---|---|
+| 角色名 | `audit.php` 写「收费」，其余五处写「收费员」；`lib/mobile.php` 又写「接诊医生/前台助理」 | 同一人在审计里叫「收费」、在账号页叫「收费员」、在手机上叫「前台助理」 |
+| 就诊状态 | 接诊页与接口「已诊」，患者端 `wx.php`「已完成」 | 患者看到的和收费员看到的不一致 |
+| 预约状态 | `appointment.php` 带 emoji「🔔 已叫号」，管理页不带 | 同一状态两种写法 |
+| 提成结算状态 | `comm.php` 自写一份 | 与后端状态机词表分开维护 |
+
+统一到 `lib/labels.php`：`labels_role_map()/labels_role()`、`labels_visit_map()/labels_visit()`、`labels_visit_patient_map()`、`labels_appt_map()/labels_appt()`、`labels_charge_map()`、`labels_dispense_map()`、`labels_comm_map()`，外加 `labels_js()` 把 map 转成可嵌进 `<script>` 的 JSON。页面与接口一律调用，不再手写字面量。
+
+口径说明（有意保留的两处差异，不是漏改）：
+- **患者端就诊状态用 `labels_visit_patient_map()`**：`done` 显示「已完成」而非「已诊」——「已诊」是内部术语，患者看不懂。
+- **预约的「待诊」与就诊的「待诊」同词不同对象**：预约侧指"已约未到"，就诊侧指"已挂号未接诊"，各自在自己的对象上保持一致，不硬合并成一个词。
+
+验收（线上实测）：`audit.php`/`users.php`/`sec.php` 注入 `ROLE_CN = {"admin":"管理员","doctor":"医生","cashier":"收费员","pharmacy":"药房","assistant":"前台"}`；`reception.php` 注入 `VISIT_ST`（`done`=已诊）与 `APPT_ST`；`appointment.php`/`appointment_admin.php` 注入同一份 `stCn`；`comm.php` 注入 `ROLE_CN` 与 `ST_CN`（待审核/已审核/已发放/已作废）。截图目检审计页角色列、账号页角色列、提成页规则表与结算状态均为中文完整词，无英文枚举、无半截写法。
+
+踩坑记录：
+- `comm.php` 引入位置假设错了——按 `require_once lib/perm.php` 去找锚点，而该页用的是 `require lib/perm.php` + `require lib/comm.php`，补丁没插进去，页面报 `Call to undefined function labels_role()`（HTTP 仍 200，Fatal error 在响应体里）。**引入要按文件实际的那行找锚点，不能按"通常写法"猜**；改完必须真请求一次看响应体，不能只看状态码。
+- 内联 JS 里 `const VISIT_ST` 声明在文件后段、使用在前段函数里：同一 `<script>` 块内运行时已初始化，不触 TDZ；但**跨 `<script>` 块用 `const` 会在前一块报未定义**，所以映射统一注入到首个脚本块。

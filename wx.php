@@ -5,6 +5,7 @@
  * 没有链接的人也能就地用三要素绑定（wx_login 当场发 token）。
  * 页面本身纯静态，数据走 api.php 的 wx_login / wx_my（两个都在公开白名单内）。 */
 header('Content-Type: text/html; charset=utf-8');
+require_once __DIR__ . '/lib/labels.php';
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -123,6 +124,8 @@ button.ghost { background:#fff; color:var(--sub); border:1px solid #e3e6e9; font
 </div>
 
 <script>
+/* 患者端口径文案（内部「已诊」换成「已完成」）：单点在 lib/labels.php */
+const VST = <?= labels_js(labels_visit_patient_map()) ?>;
 const KEY = 'yyb_wx_token';
 const $ = id => document.getElementById(id);
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -216,7 +219,7 @@ function renderMy(j) {
   const vs = j.visits || [];
   if (!vs.length) $('paneVisit').innerHTML = '<div class="empty">暂无就诊记录</div>';
   else $('paneVisit').innerHTML = vs.map(v => {
-    const st = v.status === 'done' ? '<span class="st done">已完成</span>' : '<span class="st">' + esc(v.status === 'in_visit' ? '就诊中' : '待诊') + '</span>';
+    const st = v.status === 'done' ? '<span class="st done">' + esc(VST.done) + '</span>' : '<span class="st">' + esc(VST[v.status] || v.status) + '</span>';
     let dl = '';
     if (v.diagnosis) dl += '<dt>诊断</dt><dd>' + esc(v.diagnosis) + '</dd>';
     if (v.chief_complaint) dl += '<dt>主诉</dt><dd>' + esc(v.chief_complaint) + '</dd>';

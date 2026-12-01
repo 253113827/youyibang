@@ -2,6 +2,7 @@
 /* 福俭堂国医馆 - 预约管理（医生端：叫号/就诊/完成/爽约 + 号源设置） */
 require __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/labels.php';
 need_login();
 /* 页面层守卫：导航隐藏不等于访问控制，直接输 URL 也要拦。预约管理需要叫号与调序能力 */
 if (!(can('queue_manage'))) { header('Location: index.php'); exit; }
@@ -84,7 +85,7 @@ const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const jsq = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-const stCn = { pending: '待诊', called: '已叫号', in_visit: '就诊中', done: '已完成', noshow: '过号', cancelled: '已取消' };
+const stCn = <?= labels_js(labels_appt_map()) ?>;
 const stCls = { pending: 'pending', called: 'called', in_visit: 'in_visit', done: 'done', noshow: 'noshow', cancelled: 'cancelled' };
 async function _initDoctors() {
   try { const r = await fetch(A + 'appt_doctors'); const j = await r.json();

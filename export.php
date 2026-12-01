@@ -6,11 +6,12 @@
 require __DIR__ . '/config.php';
 need_login();
 require __DIR__ . '/lib/perm.php';
+require_once __DIR__ . '/lib/labels.php';
 header('Content-Type: text/html; charset=utf-8');
 $me = current_user();
 $canExport = can('export_data');
 $canAudit = can('audit_view');
-$ROLE_CN = ['admin' => '管理员', 'doctor' => '医生', 'cashier' => '收费员', 'pharmacy' => '药房', 'assistant' => '前台'];
+$ROLE_CN = labels_role_map();
 $today = date('Y-m-d');
 $mStart = date('Y-m-01');
 ?>
