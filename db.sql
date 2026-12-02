@@ -986,7 +986,7 @@ CREATE TABLE IF NOT EXISTS `member_logs` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `card_id` int(11) NOT NULL,
   `patient_id` int(11) NOT NULL,
-  `kind` enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend') NOT NULL,
+  `kind` enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend','reissue') NOT NULL,
   `amount` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '金额变动（负=减少）',
   `points_delta` int(11) NOT NULL DEFAULT '0' COMMENT '积分变动（负=减少）',
   `balance_after` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '变动后余额（账本复算用）',
@@ -1144,6 +1144,20 @@ CREATE TABLE IF NOT EXISTS `member_package_orders` (
   KEY `idx_patient` (`patient_id`,`status`),
   KEY `idx_pkg` (`package_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会员持有卡项';
+
+CREATE TABLE IF NOT EXISTS `member_pkg_uses` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL,
+  `times_after` int(11) NOT NULL DEFAULT '0' COMMENT '本次核销后的已用次数',
+  `note` varchar(200) DEFAULT '',
+  `uid` int(11) DEFAULT '0',
+  `username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`,`created_at`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='卡项核销明细';
 
 INSERT IGNORE INTO appt_settings (k,v) VALUES ('member_points_rate','1.00');
 INSERT IGNORE INTO appt_settings (k,v) VALUES ('member_points_value','100');
@@ -1816,3 +1830,24 @@ ALTER TABLE mkt_targets MODIFY COLUMN content text COMMENT '按模板渲染后�
 -- 口径见 lib/member.php 与 docs/architecture.md 第五十五章。
 ALTER TABLE member_logs MODIFY `kind`
   enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend') NOT NULL;
+
+-- ========== v13: 会员卡维护（核销明细 / 挂失补卡 / 等级手工调整）（2026-12-02） ==========
+-- 核销明细此前只在审计日志里，柜台对"这张卡哪天用掉几次"翻不动；单建一张明细表。
+-- 换卡号是卡本身动作，流水类型补 reissue（混进 adjust 会让消费/充值口径解释不清）。
+-- 口径见 lib/member.php 与 docs/architecture.md 第五十七章。
+CREATE TABLE IF NOT EXISTS `member_pkg_uses` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `order_id` int(11) NOT NULL,
+  `patient_id` int(11) NOT NULL,
+  `times_after` int(11) NOT NULL DEFAULT '0' COMMENT '本次核销后的已用次数',
+  `note` varchar(200) DEFAULT '',
+  `uid` int(11) DEFAULT '0',
+  `username` varchar(40) DEFAULT '',
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_order` (`order_id`,`created_at`),
+  KEY `idx_patient` (`patient_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='卡项核销明细';
+
+ALTER TABLE member_logs MODIFY `kind`
+  enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend','reissue') NOT NULL;

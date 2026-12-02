@@ -163,7 +163,7 @@ const money = n => Number(n || 0).toFixed(2);
 const LV = { normal: '普通会员', silver: '银卡会员', gold: '金卡会员', diamond: '钻石会员' };
 const KIND = { open: '开卡', recharge: '充值', consume: '消费', points_earn: '积分入账',
   points_redeem: '积分兑换', adjust: '手工调整', freeze: '冻结', unfreeze: '解冻', close: '注销',
-  refund: '余额退款', pkg_refund: '卡项退款', pkg_extend: '卡项延期' };
+  refund: '余额退款', pkg_refund: '卡项退款', pkg_extend: '卡项延期', reissue: '挂失补卡' };
 
 function msg(t, ok) {
   const m = document.getElementById('msg');
@@ -273,6 +273,7 @@ async function openMember(pid) {
     ? ['<button class="btn sm" data-act="unfreeze">恢复启用</button>'].join('')
     : CARD.status === 'frozen'
       ? ['<button class="btn sm" data-act="unfreeze">解冻</button>',
+         '<button class="btn sm ghost" data-act="reissue">挂失补卡</button>',
          '<button class="btn sm warn" data-act="close">注销</button>'].join('')
       : [
         '<button class="btn sm" data-act="recharge">充值</button>',
@@ -280,6 +281,8 @@ async function openMember(pid) {
         '<button class="btn sm ghost" data-act="refund">余额退款</button>',
         '<button class="btn sm ghost" data-act="redeem">积分兑换</button>',
         '<button class="btn sm ghost" data-act="adjust">手工调整</button>',
+        '<button class="btn sm ghost" data-act="level">调整等级</button>',
+        '<button class="btn sm ghost" data-act="reissue">挂失补卡</button>',
         '<button class="btn sm warn" data-act="freeze">冻结</button>',
         '<button class="btn sm warn" data-act="close">注销</button>',
       ].join('')) : '';
@@ -300,6 +303,8 @@ async function openMember(pid) {
           if (o.status === 'active' || (o.status === 'expired' && remain > 0))
             btn += '<button class="btn sm ghost" data-act="pkgextend" data-id="' + esc(o.id) + '">延期</button>';
         }
+        /* 明细对任何状态都开放：已用完/已退的卡，历史核销记录才是对账依据 */
+        btn += '<button class="btn sm ghost" data-act="pkguses" data-id="' + esc(o.id) + '">明细</button>';
         return '<tr><td>' + esc(o.name) + '<div class="dim">' + money(o.price) + ' 元</div></td>'
           + '<td>' + esc(o.times_used) + ' / ' + esc(o.times_total) + '</td>'
           + '<td class="hide dim">' + esc(o.valid_until || '') + '</td><td>' + st + '</td>'
@@ -572,6 +577,59 @@ async function doRemark() {
   catch (e) { msg(e.message, false); }
 }
 
+/* 等级调整：充值自动判定只升不降，人工调高的等级不会被下一次充值降回去 */
+function dlgLevel() {
+  const opts = Object.entries(LV).map(([k, v]) => '<option value="' + k + '"' + (CARD.level === k ? ' selected' : '') + '>' + v + '</option>').join('');
+  openDlg('<h4>调整会员等级</h4>'
+    + '<div class="hint">当前等级：' + esc(LV[CARD.level] || CARD.level) + '。等级影响的是服务规格（折扣/优先），'
+    + '不动余额与积分；<b>人工调高的等级不会被之后的充值按累计充值算回去</b>。</div>'
+    + row('目标等级', '<select id="fLevel">' + opts + '</select>')
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：老客户回馈">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doLevel()">确认调整</button></div>');
+}
+async function doLevel() {
+  const d = { patient_id: CUR, level: document.getElementById('fLevel').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_level_set', d); closeDlg(); msg('等级已改为 ' + (LV[j.card.level] || j.card.level), true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 挂失补卡：卡号是印在实体卡上的，丢了必须换号；沿用旧号说不清"卡在谁手里" */
+function dlgReissue() {
+  openDlg('<h4>挂失补卡</h4>'
+    + '<div class="hint">当前卡号 ' + esc(CARD.card_no) + '。补卡会作废旧卡号、生成新卡号（形如 ' + esc(CARD.card_no) + 'R1），'
+    + '余额、积分、卡项次数全部保留，不做任何金额变动。</div>'
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：卡片丢失 / 磁条损坏">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doReissue()">确认补卡</button></div>');
+}
+async function doReissue() {
+  const d = { patient_id: CUR, note: document.getElementById('fNote').value };
+  try { const j = await api('member_reissue', d); closeDlg(); msg('已补卡，新卡号 ' + j.card.card_no, true); await openMember(CUR); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 卡项核销明细：谁在哪天核销了几次 */
+async function dlgPkgUses(oid) {
+  try {
+    const j = await api('member_pkg_uses&order_id=' + oid);
+    const rows = j.rows || [];
+    const o = PKG_ORDERS.find(x => Number(x.id) === Number(oid)) || {};
+    const body = rows.length
+      ? '<table class="utable"><thead><tr><th>时间</th><th>核销后已用</th><th>操作人</th><th>备注</th></tr></thead><tbody>'
+        + rows.map(r => '<tr><td class="dim">' + esc((r.created_at || '').slice(0, 16)) + '</td>'
+          + '<td>' + esc(r.times_after) + ' 次</td><td class="dim">' + esc(r.username || '') + '</td>'
+          + '<td class="dim">' + esc(r.note || '') + '</td></tr>').join('') + '</tbody></table>'
+      : '<div class="empty">还没有核销记录</div>';
+    openDlg('<h4>核销明细</h4>'
+      + '<div class="hint">' + esc(o.name || '卡项') + ' · 已用 ' + esc(o.times_used) + ' / ' + esc(o.times_total) + ' 次。'
+      + '这里记的是客户视角的消费记录，与审计日志（谁改了什么）分开。</div>'
+      + body
+      + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">关闭</button></div>');
+    document.querySelector('#dlg .box').classList.add('wide');
+  } catch (e) { msg(e.message, false); }
+}
+
 /* 事件委托：表格与面板按钮都从这里走，不在内联 onclick 里拼字符串 */
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-act]');
@@ -595,6 +653,9 @@ document.addEventListener('click', async ev => {
     else if (act === 'close') dlgClose();
     else if (act === 'setting') dlgSetting();
     else if (act === 'remark') dlgRemark();
+    else if (act === 'level') dlgLevel();
+    else if (act === 'reissue') dlgReissue();
+    else if (act === 'pkguses') await dlgPkgUses(id);
     else if (act === 'page') await doSearch(Number(id));
     else if (act === 'pkgmanage') await dlgPkgManage();
     else if (act === 'pkgrefund') dlgPkgRefund(id);

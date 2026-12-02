@@ -5887,8 +5887,7 @@ case 'member_setting_save': {
     ]);
     ok(['settings' => $s]);
 }
-case 'member_remark': {
-    require_perm('member_edit');
+case 'member_remark': {    require_perm('member_edit');
     $pid = (int)($_POST['patient_id'] ?? 0);
     $remark = trim((string)($_POST['remark'] ?? ''));
     $before = member_card($pdo, $pid);
@@ -6072,6 +6071,45 @@ case 'member_pkg_save': {
         'after' => ['name' => $pkg['name'], 'price' => $pkg['price'], 'times' => $pkg['times'], 'valid_days' => $pkg['valid_days'], 'active' => $pkg['active']],
     ]);
     ok(['pkg' => $pkg]);
+}
+/* 等级手工调整：不动钱不动积分，只进审计（流水是钱账，等级变化写进去会干扰复算语义） */
+case 'member_level_set': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $level = trim((string)($_POST['level'] ?? ''));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $before = member_card($pdo, $pid);
+    if (!$before) fail('该患者还没有会员卡');
+    try { $c = member_level_set($pdo, $pid, $level, $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_level_set', 'member', (string)$pid, [
+        'summary' => '会员等级调整：' . member_level_name((string)$before['level']) . ' → ' . member_level_name((string)$c['level']) . '（' . $note . '）',
+        'before' => ['level' => $before['level']], 'after' => ['level' => $c['level']],
+    ]);
+    ok(['card' => $c]);
+}
+/* 挂失补卡：换卡号，不动余额/积分 */
+case 'member_reissue': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $before = member_card($pdo, $pid);
+    if (!$before) fail('该患者还没有会员卡');
+    $u = current_user();
+    try { $c = member_reissue($pdo, $pid, $note, (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_reissue', 'member', (string)$pid, [
+        'summary' => '挂失补卡：' . (string)$before['card_no'] . ' → ' . (string)$c['card_no'],
+        'before' => ['card_no' => $before['card_no']], 'after' => ['card_no' => $c['card_no']],
+    ]);
+    ok(['card' => $c]);
+}
+/* 卡项核销明细 */
+case 'member_pkg_uses': {
+    require_perm('member_view');
+    $oid = (int)($_GET['order_id'] ?? 0);
+    if ($oid <= 0) fail('缺卡项记录 id');
+    ok(['rows' => member_pkg_uses($pdo, $oid)]);
 }
 /* 余额退款：钱从储值卡退回客户口袋，必须记支付方式（现金/微信/原路） */
 case 'member_refund': {

@@ -1149,5 +1149,30 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ -n "$MS" ]; then ok "线上积分规则可读（返 ${MS%%:*} 分/元，${MS##*:} 分抵 1 元）"; else bad "线上读不到积分规则"; fi
 fi
 
+echo "== 44. 会员卡维护（核销明细 / 挂失补卡 / 只升不降）=="
+if [ -f sql/migrate_member_card_ops.sql ] && grep -qF 'CREATE TABLE IF NOT EXISTS `member_pkg_uses`' sql/migrate_member_card_ops.sql && grep -qF "'reissue'" sql/migrate_member_card_ops.sql; then ok "迁移脚本在位（核销明细表 + 流水类型补挂失补卡）"; else bad "缺迁移脚本"; fi
+if grep -qF 'v13: 会员卡维护' db.sql && grep -qF 'member_pkg_uses' db.sql && grep -qF "'reissue'" db.sql; then ok "建库脚本有 v13 幂等块且表定义同步"; else bad "建库脚本缺 v13 块"; fi
+if grep -qF 'function member_pkg_uses' lib/member.php && grep -qF 'INSERT INTO member_pkg_uses' lib/member.php; then ok "核销写明细（只在审计日志里翻不动客户视角的消费记录）"; else bad "核销没写明细"; fi
+if grep -qF 'function member_reissue' lib/member.php && grep -qF "'R'" lib/member.php && grep -qF "WHERE card_no=?" lib/member.php; then ok "补卡生成新号并逐号查重（一人一卡唯一键下不能新增行）"; else bad "补卡没换号或没查重"; fi
+if grep -qF 'function member_level_rank' lib/member.php && grep -qF 'member_level_rank($lv) < member_level_rank' lib/member.php; then ok "等级只升不降（按序号比较，字符串比法会把金卡判低于钻石卡）"; else bad "充值会把人工升的等级降回去"; fi
+if grep -qF 'function member_level_set' lib/member.php && grep -qF "调整等级必须填写原因" lib/member.php; then ok "等级手工调整需填原因"; else bad "等级调整没原因约束"; fi
+if grep -qF "case 'member_level_set'" api.php && grep -qF "case 'member_reissue'" api.php && grep -qF "case 'member_pkg_uses'" api.php; then ok "接口三个动作齐全"; else bad "接口缺动作"; fi
+if grep -qF 'data-act="level"' member.php && grep -qF 'data-act="reissue"' member.php && grep -qF 'data-act="pkguses"' member.php; then ok "页面有调整等级/挂失补卡/核销明细入口"; else bad "页面入口缺项"; fi
+if grep -qF '第五十七章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF 'member_pkg_uses' docs/api.md; then ok "接口文档写清三个动作与口径"; else bad "接口文档缺本章"; fi
+if grep -qF '会员卡维护' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    MT=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='member_pkg_uses'" 2>/dev/null)
+    if [ "${MT:-0}" = "1" ]; then ok "线上核销明细表在位"; else bad "线上没有核销明细表（跑 sql/migrate_member_card_ops.sql）"; fi
+    MK=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SHOW COLUMNS FROM member_logs LIKE 'kind'" 2>/dev/null)
+    if echo "$MK" | grep -qF "'reissue'"; then ok "线上流水类型含挂失补卡"; else bad "线上枚举没迁"; fi
+    # 明细与次数必须对得上：每张卡已用次数应等于明细条数（同事务写入才不会错位）
+    MU=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.id,o.times_used,(SELECT COUNT(*) FROM member_pkg_uses u WHERE u.order_id=o.id) AS n FROM member_package_orders o")->fetchAll(); $bad=0; foreach($rows as $r){ if((int)$r["times_used"]!=(int)$r["n"])$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
+    if [ "${MU##*:}" = "0" ]; then ok "线上核销明细与已用次数一致（${MU%%:*} 张卡项，错位 0）"; else bad "明细与次数对不上（${MU:-空}）"; fi
+    # 补卡号唯一且不撞一人一卡
+    MC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM member_cards WHERE card_no LIKE '%R%' AND card_no NOT REGEXP '^M[0-9]{6}R[0-9]+$'" 2>/dev/null)
+    if [ "${MC:-1}" = "0" ]; then ok "线上补卡号格式规范（M+6位+R+序号）"; else bad "有 ${MC:-?} 个补卡号格式异常"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

@@ -73,6 +73,64 @@ function member_level_for(float $totalRecharge): string {
     foreach (member_levels() as $l) if ($totalRecharge >= $l['min']) $lv = $l['level'];
     return $lv;
 }
+/* 等级序号：比较"升/降"只能按序号，不能按字符串（'gold' > 'diamond' 字符串比法是错的） */
+function member_level_rank(string $lv): int {
+    $i = 0;
+    foreach (member_levels() as $n => $l) if ($l['level'] === $lv) $i = $n + 1;
+    return $i;
+}
+/* 人工调整等级：充值自动判定会把人工升的等级降回去，所以充值路径改成"只升不降"。
+ * 等级变动不动钱也不动积分，因此不写会员流水（流水是钱账，写进去会干扰"变动后余额"的复算语义），
+ * 只进审计。 */
+function member_level_set(PDO $pdo, int $pid, string $level, string $note): array {
+    if (!in_array($level, ['normal', 'silver', 'gold', 'diamond'], true)) throw new InvalidArgumentException('未知的会员等级');
+    if (trim($note) === '') throw new InvalidArgumentException('调整等级必须填写原因');
+    $pdo->beginTransaction();
+    try {
+        $st = $pdo->prepare("SELECT * FROM member_cards WHERE patient_id=? FOR UPDATE");
+        $st->execute([$pid]);
+        $c = $st->fetch();
+        if (!$c) throw new InvalidArgumentException('该患者还没有会员卡');
+        if ($c['level'] === $level) throw new InvalidArgumentException('等级已经是「' . member_level_name($level) . '」');
+        $pdo->prepare("UPDATE member_cards SET level=? WHERE id=?")->execute([$level, (int)$c['id']]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    return member_card($pdo, $pid) ?: [];
+}
+
+/* 挂失补卡：旧卡号作废、发新卡号。卡号是打印在实体卡上的，丢了就得换号——
+ * 沿用旧号会让"这张卡到底在谁手里"说不清。新号形如 M000418R1，按患者+序号生成，不撞唯一键。 */
+function member_reissue(PDO $pdo, int $pid, string $note, int $uid, string $uname): array {
+    $pdo->beginTransaction();
+    try {
+        $st = $pdo->prepare("SELECT * FROM member_cards WHERE patient_id=? FOR UPDATE");
+        $st->execute([$pid]);
+        $c = $st->fetch();
+        if (!$c) throw new InvalidArgumentException('该患者还没有会员卡');
+        if ($c['status'] === 'closed') throw new InvalidArgumentException('已注销的卡不用补卡，重新开卡即可');
+        $base = 'M' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT) . 'R';
+        $no = '';
+        for ($n = 1; $n <= 99; $n++) {
+            $try = $base . $n;
+            $chk = $pdo->prepare("SELECT id FROM member_cards WHERE card_no=?");
+            $chk->execute([$try]);
+            if (!$chk->fetch()) { $no = $try; break; }
+        }
+        if ($no === '') throw new InvalidArgumentException('补卡次数过多（同一患者最多 99 次）');
+        $old = (string)$c['card_no'];
+        $pdo->prepare("UPDATE member_cards SET card_no=? WHERE id=?")->execute([$no, (int)$c['id']]);
+        $c['card_no'] = $no;
+        member_write_log($pdo, $c, 'reissue', 0, 0, '', '挂失补卡：' . $old . ' → ' . $no . ($note !== '' ? '（' . $note . '）' : ''), $uid, $uname);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    return member_card($pdo, $pid) ?: [];
+}
 
 function member_card_no(int $pid): string {
     return 'M' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT);
@@ -151,6 +209,8 @@ function member_recharge(PDO $pdo, int $pid, float $amount, string $method, stri
         $bal = round((float)$c['balance'] + $amount, 2);
         $tot = round((float)$c['total_recharge'] + $amount, 2);
         $lv = member_level_for($tot);
+        /* 只升不降：人工调高的等级不能被一次充值按累计充值算回去（客户被"降级"是最伤信任的一种错） */
+        if (member_level_rank($lv) < member_level_rank((string)$c['level'])) $lv = (string)$c['level'];
         $pdo->prepare("UPDATE member_cards SET balance=?, total_recharge=?, level=? WHERE id=?")
             ->execute([$bal, $tot, $lv, (int)$c['id']]);
         $c['balance'] = $bal; $c['total_recharge'] = $tot; $c['level'] = $lv;
@@ -362,6 +422,10 @@ function member_pkg_use(PDO $pdo, int $orderId, int $uid, string $uname, string 
         if ($used > $total) throw new InvalidArgumentException('次数已用完（' . $total . ' 次）');
         $status = $used >= $total ? 'used' : 'active';
         $pdo->prepare("UPDATE member_package_orders SET times_used=?, status=? WHERE id=?")->execute([$used, $status, $orderId]);
+        /* 核销明细与次数更新同一事务：分开写会出现"次数扣了、明细没留"或反之，
+         * 柜台对账时两边对不上，还得靠审计日志去猜。 */
+        $pdo->prepare("INSERT INTO member_pkg_uses (order_id, patient_id, times_after, note, uid, username) VALUES (?,?,?,?,?,?)")
+            ->execute([$orderId, (int)$o['patient_id'], $used, mb_substr($note, 0, 200), $uid, $uname]);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -497,7 +561,8 @@ function member_pkg_save(PDO $pdo, int $id, array $d): array {
 function member_kind_cn(string $k): string {
     $m = ['open' => '开卡', 'recharge' => '充值', 'consume' => '消费', 'points_earn' => '积分入账',
         'points_redeem' => '积分兑换', 'adjust' => '手工调整', 'freeze' => '冻结', 'unfreeze' => '解冻',
-        'close' => '注销', 'refund' => '余额退款', 'pkg_refund' => '卡项退款', 'pkg_extend' => '卡项延期'];
+        'close' => '注销', 'refund' => '余额退款', 'pkg_refund' => '卡项退款', 'pkg_extend' => '卡项延期',
+        'reissue' => '挂失补卡'];
     return $m[$k] ?? $k;
 }
 
@@ -512,6 +577,15 @@ function member_kw_filter(PDO $pdo, string $kw, array &$args): string {
     $kwi = phone_search_ids($pdo, $kw);
     if ($kwi) { $f .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
     return $f . ')';
+}
+
+/* 核销明细：柜台要回答"这张卡哪天用掉几次、谁核销的"，审计日志是"谁改了什么"，
+ * 不是客户视角的消费记录，翻不动。 */
+function member_pkg_uses(PDO $pdo, int $orderId, int $limit = 100): array {
+    $limit = max(1, min(300, $limit));
+    $st = $pdo->prepare("SELECT * FROM member_pkg_uses WHERE order_id=? ORDER BY id DESC LIMIT {$limit}");
+    $st->execute([$orderId]);
+    return $st->fetchAll();
 }
 
 /* 搜索：按姓名/电话/卡号找会员（也返回未开卡的患者，方便现场直接开卡） */
