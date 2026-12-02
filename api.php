@@ -5861,6 +5861,46 @@ case 'member_search': {
     $kw = trim((string)($_GET['kw'] ?? $_POST['kw'] ?? ''));
     ok(['rows' => member_search($pdo, $kw, 50), 'levels' => member_levels()]);
 }
+/* 会员台账：筛选/排序/分页。参数全从 GET 取（页面要能收藏带筛选的链接），
+ * 非法值一律回退默认而不是报错——台账页刷新时带着一个拼错的参数不该整页 500。 */
+case 'member_list': {
+    require_perm('member_view');
+    $f = ['kw' => trim((string)($_GET['kw'] ?? '')), 'level' => (string)($_GET['level'] ?? ''),
+        'status' => (string)($_GET['status'] ?? ''), 'sort' => (string)($_GET['sort'] ?? ''),
+        'bmin' => trim((string)($_GET['bmin'] ?? '')), 'bmax' => trim((string)($_GET['bmax'] ?? ''))];
+    $page = max(1, (int)($_GET['page'] ?? 1));
+    $size = (int)($_GET['size'] ?? 20);
+    ok(member_list($pdo, $f, $page, $size) + ['levels' => member_levels(), 'settings' => member_settings($pdo)]);
+}
+/* 积分规则：改规则只影响之后的消费与兑换，已发出的积分不重算 */
+case 'member_setting_save': {
+    require_perm('member_edit');
+    $rate = (float)($_POST['points_rate'] ?? -1);
+    $value = (float)($_POST['points_value'] ?? 0);
+    $u = current_user();
+    $before = member_settings($pdo);
+    try { $s = member_setting_save($pdo, $rate, $value); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_setting_save', 'member', 'settings', [
+        'summary' => '积分规则：每消费 1 元返 ' . $s['points_rate'] . ' 分，' . $s['points_value'] . ' 分抵 1 元',
+        'before' => $before, 'after' => $s,
+    ]);
+    ok(['settings' => $s]);
+}
+case 'member_remark': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $remark = trim((string)($_POST['remark'] ?? ''));
+    $before = member_card($pdo, $pid);
+    if (!$before) fail('该患者还没有会员卡');
+    try { $c = member_remark($pdo, $pid, $remark); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_remark', 'member', (string)$pid, [
+        'summary' => '会员备注改为：' . ($remark !== '' ? $remark : '（空）'),
+        'before' => ['remark' => (string)$before['remark']], 'after' => ['remark' => (string)$c['remark']],
+    ]);
+    ok(['card' => $c]);
+}
 case 'member_get': {
     require_perm('member_view');
     $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);

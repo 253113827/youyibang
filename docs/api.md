@@ -2806,3 +2806,19 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - **过期卡不退**，剩余次数作废（特殊处理走 `member_adjust` 并在备注写明）。
 - **改价不改已购**：已购订单存名称/价格/次数快照，字典改价只影响之后购买。
 - **导出必须自带关联列**：单卡导出同样 join `member_cards`/`patients`，否则卡号/患者/电话三列全空。
+
+## 会员台账与规则设置（2026-12-02）
+
+### 新增动作
+
+| act | 权限 | 参数 | 说明 |
+| --- | --- | --- | --- |
+| `member_list` | member_view | kw, level, status, bmin, bmax, sort, page, size | 台账筛选/排序/分页。`status=none` 表示未开卡；`sort` 走白名单（balance/points/recharge/consume/recent/id），非法值回退默认 |
+| `member_setting_save` | member_edit | points_rate, points_value | 积分规则。只影响之后的消费与兑换，已发出的积分不重算 |
+| `member_remark` | member_edit | patient_id, remark | 会员备注（≤200 字），审计记 before/after |
+
+### 口径
+
+- **合计只统计当前筛选结果**，不是全库。
+- **关键词匹配复用盲索引**（`member_kw_filter`）：姓名/号码加密后 LIKE 失效，卡号仍走 LIKE。
+- **规则改动不追溯**：返积分比例与折算比例只作用于之后的动作。

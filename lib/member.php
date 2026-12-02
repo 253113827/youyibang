@@ -30,6 +30,33 @@ function member_settings(PDO $pdo): array {
     ];
 }
 
+/* 积分规则可配置：此前只能改建库脚本里的两行 appt_settings，诊所想调"返积分比例"
+ * 得进数据库。改规则只影响之后发生的消费/兑换——已经发出去的积分不按新规则重算，
+ * 否则改一次规则就等于改写历史账，客户攒的分凭空变多变少。 */
+function member_setting_save(PDO $pdo, float $rate, float $value): array {
+    if ($rate < 0 || $rate > 100) throw new InvalidArgumentException('返积分比例需在 0-100 之间');
+    if ($value < 1 || $value > 100000) throw new InvalidArgumentException('多少积分抵 1 元需在 1-100000 之间');
+    $rate = round($rate, 2);
+    $value = round($value, 2);
+    $pdo->prepare("INSERT INTO appt_settings (k, v) VALUES ('member_points_rate', ?) ON DUPLICATE KEY UPDATE v=VALUES(v)")
+        ->execute([number_format($rate, 2, '.', '')]);
+    $pdo->prepare("INSERT INTO appt_settings (k, v) VALUES ('member_points_value', ?) ON DUPLICATE KEY UPDATE v=VALUES(v)")
+        ->execute([number_format($value, 2, '.', '')]);
+    return member_settings($pdo);
+}
+
+/* 会员卡备注：开卡时能填一次，之后就没有入口了。备注是柜台记"这人有啥特殊情况"的地方
+ * （比如"只收现金""家属代付"），写不进去等于每次交接都要口头传。 */
+function member_remark(PDO $pdo, int $pid, string $remark): array {
+    $remark = trim($remark);
+    if (mb_strlen($remark) > 200) throw new InvalidArgumentException('备注不能超过 200 字');
+    $st = $pdo->prepare("SELECT id FROM member_cards WHERE patient_id=?");
+    $st->execute([$pid]);
+    if (!$st->fetch()) throw new InvalidArgumentException('该患者还没有会员卡');
+    $pdo->prepare("UPDATE member_cards SET remark=? WHERE patient_id=?")->execute([$remark, $pid]);
+    return member_card($pdo, $pid) ?: [];
+}
+
 function member_levels(): array {
     return [['level' => 'normal', 'name' => '普通会员', 'min' => 0.0],
         ['level' => 'silver', 'name' => '银卡会员', 'min' => 1000.0],
@@ -475,23 +502,25 @@ function member_kind_cn(string $k): string {
 }
 
 
+/* 姓名/号码/卡号匹配：加密之后姓名与号码只能走盲索引，抽出来给"搜索"与"台账"共用——
+ * 两处各写一份，迟早一处改了另一处没改（比如以后加证件号检索）。 */
+function member_kw_filter(PDO $pdo, string $kw, array &$args): string {
+    $args[] = '%' . $kw . '%';
+    $f = '(c.card_no LIKE ?';
+    $nids = name_search_ids($pdo, $kw);
+    if ($nids) { $f .= ' OR p.id IN (' . implode(',', array_fill(0, count($nids), '?')) . ')'; array_push($args, ...$nids); }
+    $kwi = phone_search_ids($pdo, $kw);
+    if ($kwi) { $f .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
+    return $f . ')';
+}
+
+/* 搜索：按姓名/电话/卡号找会员（也返回未开卡的患者，方便现场直接开卡） */
 function member_search(PDO $pdo, string $kw, int $limit = 30): array {
     $kw = trim($kw);
     $limit = max(1, min(100, $limit));
     $args = [];
     $w = 'p.is_deleted=0';
-    if ($kw !== '') {
-        $w .= ' AND (c.card_no LIKE ?';
-        $like = '%' . $kw . '%';
-        $args = [$like];
-        /* 姓名加密后 LIKE 一条都命中不了，改走子串盲索引（口径见 lib/name.php） */
-        $nids = name_search_ids($pdo, $kw);
-        if ($nids) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($nids), '?')) . ')'; array_push($args, ...$nids); }
-        /* 手机号走盲索引：输入 138 仍出所有 138 开头的号码，口径见 lib/phone.php */
-        $kwi = phone_search_ids($pdo, $kw);
-        if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }
-        $w .= ')';
-    }
+    if ($kw !== '') $w .= ' AND ' . member_kw_filter($pdo, $kw, $args);
     $sql = "SELECT p.id AS patient_id, p.name, p.phone, p.gender, p.age,
                    c.id AS card_id, c.card_no, c.level, c.balance, c.points, c.status AS card_status,
                    c.total_recharge, c.total_consume
@@ -500,6 +529,46 @@ function member_search(PDO $pdo, string $kw, int $limit = 30): array {
     $st = $pdo->prepare($sql);
     $st->execute($args);
     return $st->fetchAll();
+}
+
+/* 会员台账：按等级/状态/余额区间筛选 + 排序 + 分页。
+ * 原搜索只给一个关键词、最多 100 行，几百个会员的诊所没法"看看金卡都谁、余额还剩多少"。
+ * 排序键走白名单：拼进 SQL 的 ORDER BY 不能用外部字符串，否则一个笔误就是 500。 */
+function member_list(PDO $pdo, array $f, int $page = 1, int $size = 20): array {
+    $size = max(5, min(100, $size));
+    $page = max(1, $page);
+    $off = ($page - 1) * $size;
+    $args = [];
+    $w = 'p.is_deleted=0';
+    $kw = trim((string)($f['kw'] ?? ''));
+    if ($kw !== '') $w .= ' AND ' . member_kw_filter($pdo, $kw, $args);
+    $lv = (string)($f['level'] ?? '');
+    if (in_array($lv, ['normal', 'silver', 'gold', 'diamond'], true)) { $w .= ' AND c.level=?'; $args[] = $lv; }
+    $stt = (string)($f['status'] ?? '');
+    if ($stt === 'none') {
+        $w .= ' AND c.id IS NULL';
+    } elseif (in_array($stt, ['active', 'frozen', 'closed'], true)) {
+        $w .= ' AND c.status=?'; $args[] = $stt;
+    }
+    if (($f['bmin'] ?? '') !== '') { $w .= ' AND c.balance>=?'; $args[] = (float)$f['bmin']; }
+    if (($f['bmax'] ?? '') !== '') { $w .= ' AND c.balance<=?'; $args[] = (float)$f['bmax']; }
+    $sorts = ['balance' => 'c.balance DESC, c.id DESC', 'points' => 'c.points DESC, c.id DESC',
+        'recharge' => 'c.total_recharge DESC, c.id DESC', 'consume' => 'c.total_consume DESC, c.id DESC',
+        'recent' => 'c.opened_at DESC, c.id DESC', 'id' => 'p.id DESC'];
+    $order = $sorts[(string)($f['sort'] ?? '')] ?? $sorts['balance'];
+    $from = " FROM patients p LEFT JOIN member_cards c ON c.patient_id=p.id WHERE {$w}";
+    $st = $pdo->prepare("SELECT COUNT(*) AS n, IFNULL(SUM(c.balance),0) AS sum_balance, IFNULL(SUM(c.points),0) AS sum_points{$from}");
+    $st->execute($args);
+    $agg = $st->fetch() ?: [];
+    $total = (int)($agg['n'] ?? 0);
+    $st = $pdo->prepare("SELECT p.id AS patient_id, p.name, p.phone, p.gender, p.age,
+            c.id AS card_id, c.card_no, c.level, c.balance, c.points, c.status AS card_status,
+            c.total_recharge, c.total_consume, c.opened_at
+        {$from} ORDER BY {$order} LIMIT {$size} OFFSET {$off}");
+    $st->execute($args);
+    return ['rows' => $st->fetchAll(), 'total' => $total, 'page' => $page, 'size' => $size,
+        'pages' => (int)ceil($total / $size), 'sum_balance' => (float)($agg['sum_balance'] ?? 0),
+        'sum_points' => (int)($agg['sum_points'] ?? 0)];
 }
 
 function member_stats(PDO $pdo): array {

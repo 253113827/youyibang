@@ -48,6 +48,10 @@ $canEdit = can('member_edit');
 .card h3 .sp{margin-left:auto}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .filters select,.filters input{border:1px solid #d9dee3;border-radius:6px;padding:6px 8px;font-size:13px;background:#fff}
+/* 全局样式给 input/select 设了 width:100%，筛选条里的控件会各占一整行——
+ * 这里收回宽度，让筛选条保持一行排布（窄屏再折行）。 */
+.filters select{width:auto;min-width:104px;margin:0}
+.filters input{width:auto;margin:0}
 .filters input#kw{width:260px;max-width:100%}
 .utable{width:100%;border-collapse:collapse}
 .utable th,.utable td{padding:8px 9px;border-bottom:1px solid #f0f0f0;font-size:13px;text-align:left;vertical-align:middle}
@@ -107,14 +111,34 @@ $canEdit = can('member_edit');
   <div class="kpis" id="kpis"></div>
 
   <div class="card">
-    <h3>🔍 找会员<span class="sp"></span>
-      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">按姓名/电话/卡号搜；未开卡的患者也在列表里，可直接开卡</span></h3>
+    <h3>🔍 会员台账<span class="sp"></span>
+      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">按等级/状态/余额筛选，可排序分页；未开卡的患者也在台账里，可直接开卡</span></h3>
     <div class="filters">
-      <input id="kw" placeholder="姓名 / 电话 / 卡号" onkeydown="if(event.key==='Enter')doSearch()">
-      <button class="btn sm" onclick="doSearch()">查询</button>
+      <input id="kw" placeholder="姓名 / 电话 / 卡号" onkeydown="if(event.key==='Enter')doSearch(1)">
+      <select id="fLevel">
+        <option value="">全部等级</option>
+        <option value="normal">普通会员</option><option value="silver">银卡会员</option>
+        <option value="gold">金卡会员</option><option value="diamond">钻石会员</option>
+      </select>
+      <select id="fStatus">
+        <option value="">全部状态</option>
+        <option value="active">正常</option><option value="frozen">冻结</option>
+        <option value="closed">注销</option><option value="none">未开卡</option>
+      </select>
+      <input id="fBmin" type="number" step="0.01" placeholder="余额≥" style="width:90px">
+      <input id="fBmax" type="number" step="0.01" placeholder="余额≤" style="width:90px">
+      <select id="fSort">
+        <option value="balance">余额高→低</option><option value="points">积分高→低</option>
+        <option value="recharge">累计充值高→低</option><option value="consume">累计消费高→低</option>
+        <option value="recent">最近开卡</option><option value="id">编号</option>
+      </select>
+      <button class="btn sm" onclick="doSearch(1)">查询</button>
+      <button class="btn sm ghost" onclick="resetFilters()">重置</button>
+      <?php if ($canEdit): ?><button class="btn sm ghost" data-act="setting">积分规则</button><?php endif; ?>
       <a class="btn sm ghost" href="api.php?act=member_export">导出全部流水</a>
     </div>
     <div id="searchBox"><div class="empty">加载中…</div></div>
+    <div id="pager" class="filters" style="margin:8px 0 0"></div>
   </div>
 
   <div class="card" id="detailCard" style="display:none">
@@ -133,6 +157,7 @@ let CARD = null;       /* 当前会员卡 */
 let PKGS = [];         /* 卡项字典 */
 let PKG_ORDERS = [];   /* 该会员持有的卡项 */
 let LEVELS = [];
+let SETTINGS = { points_rate: 1, points_value: 100 };  /* 积分规则，页面只读，改在弹窗里 */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const money = n => Number(n || 0).toFixed(2);
 const LV = { normal: '普通会员', silver: '银卡会员', gold: '金卡会员', diamond: '钻石会员' };
@@ -161,6 +186,8 @@ async function loadStats() {
     const j = await api('member_stats');
     const s = j.stats || {};
     LEVELS = j.levels || [];
+    SETTINGS.points_rate = s.points_rate != null ? s.points_rate : 1;
+    SETTINGS.points_value = s.points_value != null ? s.points_value : 100;
     document.getElementById('kpis').innerHTML = [
       ['会员卡数', s.cards || 0, ''],
       ['储值余额合计（元）', money(s.balance_sum), 'money'],
@@ -174,12 +201,36 @@ async function loadStats() {
   } catch (e) { msg(e.message, false); }
 }
 
-async function doSearch() {
+function filters() {
+  return { kw: document.getElementById('kw').value.trim(), level: document.getElementById('fLevel').value,
+    status: document.getElementById('fStatus').value, sort: document.getElementById('fSort').value,
+    bmin: document.getElementById('fBmin').value, bmax: document.getElementById('fBmax').value };
+}
+function resetFilters() {
+  ['kw', 'fBmin', 'fBmax'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('fLevel').value = '';
+  document.getElementById('fStatus').value = '';
+  document.getElementById('fSort').value = 'balance';
+  doSearch(1);
+}
+/* 台账查询：筛选与分页都在服务端做（前端筛会把"第 2 页"算错），
+   合计余额/积分只统计当前筛选结果，不是全库——口径写在页面上。 */
+async function doSearch(page) {
   const box = document.getElementById('searchBox');
+  const f = filters();
+  const q = new URLSearchParams({ kw: f.kw, level: f.level, status: f.status, sort: f.sort,
+    bmin: f.bmin, bmax: f.bmax, page: String(page || 1), size: '20' });
   try {
-    const j = await api('member_search&kw=' + encodeURIComponent(document.getElementById('kw').value.trim()));
+    const j = await api('member_list&' + q.toString());
     const rows = j.rows || [];
-    if (!rows.length) { box.innerHTML = '<div class="empty">没有匹配的患者</div>'; return; }
+    document.getElementById('pager').innerHTML =
+      '<span class="sub" style="font-size:12px;color:#8a939b">共 ' + esc(j.total) + ' 人 · 筛选结果余额合计 '
+      + money(j.sum_balance) + ' 元 · 积分合计 ' + esc(j.sum_points) + ' 分</span>'
+      + '<span class="sp" style="margin-left:auto"></span>'
+      + (j.page > 1 ? '<button class="btn sm ghost" data-act="page" data-id="' + (j.page - 1) + '">上一页</button>' : '')
+      + '<span class="sub" style="font-size:12px;color:#66707a">第 ' + esc(j.page) + ' / ' + esc(j.pages || 1) + ' 页</span>'
+      + (j.page < (j.pages || 1) ? '<button class="btn sm ghost" data-act="page" data-id="' + (j.page + 1) + '">下一页</button>' : '');
+    if (!rows.length) { box.innerHTML = '<div class="empty">没有匹配的会员</div>'; return; }
     box.innerHTML = '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th class="hide">卡号</th>'
       + '<th>等级</th><th>余额/积分</th><th>状态</th><th>操作</th></tr></thead><tbody>'
       + rows.map(r => {
@@ -285,6 +336,9 @@ async function openMember(pid) {
     + '<div class="filters">' + acts + '</div>'
     + '<div class="hint" style="font-size:12px;color:#8a939b;line-height:1.6">积分规则：每消费 1 元返 '
     + esc(s.points_rate) + ' 分；' + esc(s.points_value) + ' 分可抵 1 元（兑换后直接存入余额）。</div>'
+    + '<div class="hint" style="font-size:12px;color:#66707a;margin-top:4px">备注：'
+    + (CARD.remark ? esc(CARD.remark) : '<span class="dim">（无）</span>')
+    + (CAN_EDIT ? ' <button class="btn sm ghost" data-act="remark">编辑备注</button>' : '') + '</div>'
     + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px;display:flex;align-items:center">卡项（套餐）'
     + (CAN_EDIT ? '<span style="margin-left:auto;font-weight:400"><button class="btn sm ghost" data-act="pkgmanage">卡项设置</button></span>' : '')
     + '</h3>' + pkgRows + pkgBuy
@@ -486,6 +540,38 @@ async function doPkgSave(id) {
   catch (e) { msg(e.message, false); }
 }
 
+/* 积分规则：改比例只影响之后的消费，改折算只影响之后的兑换；已发出的积分不重算 */
+function dlgSetting() {
+  openDlg('<h4>积分规则</h4>'
+    + '<div class="hint">改规则只影响之后发生的消费与兑换，<b>已经发出去的积分不按新规则重算</b>——'
+    + '否则改一次规则就等于改写历史账，客户攒的分凭空变多变少。</div>'
+    + row('每消费 1 元返', '<input id="fRate" type="number" step="0.01" min="0" max="100" value="'
+      + esc(SETTINGS.points_rate) + '" style="width:100px"> 分')
+    + row('多少积分抵 1 元', '<input id="fValue" type="number" step="0.01" min="1" max="100000" value="'
+      + esc(SETTINGS.points_value) + '" style="width:120px"> 分')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doSetting()">保存规则</button></div>');
+}
+async function doSetting() {
+  const d = { points_rate: document.getElementById('fRate').value, points_value: document.getElementById('fValue').value };
+  try { const j = await api('member_setting_save', d); SETTINGS.points_rate = j.settings.points_rate; SETTINGS.points_value = j.settings.points_value;
+    closeDlg(); msg('积分规则已更新', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+function dlgRemark() {
+  openDlg('<h4>会员备注</h4>'
+    + '<div class="hint">记柜台需要知道的事（如"只收现金""家属代付"），最多 200 字。</div>'
+    + row('备注', '<input id="fRemark" value="' + esc(CARD.remark || '') + '" style="width:340px">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doRemark()">保存</button></div>');
+}
+async function doRemark() {
+  const d = { patient_id: CUR, remark: document.getElementById('fRemark').value };
+  try { await api('member_remark', d); closeDlg(); msg('备注已保存', true); await openMember(CUR); }
+  catch (e) { msg(e.message, false); }
+}
+
 /* 事件委托：表格与面板按钮都从这里走，不在内联 onclick 里拼字符串 */
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-act]');
@@ -507,6 +593,9 @@ document.addEventListener('click', async ev => {
     else if (act === 'freeze') dlgStatus('frozen');
     else if (act === 'unfreeze') dlgStatus('active');
     else if (act === 'close') dlgClose();
+    else if (act === 'setting') dlgSetting();
+    else if (act === 'remark') dlgRemark();
+    else if (act === 'page') await doSearch(Number(id));
     else if (act === 'pkgmanage') await dlgPkgManage();
     else if (act === 'pkgrefund') dlgPkgRefund(id);
     else if (act === 'pkgextend') dlgPkgExtend(id);
@@ -534,6 +623,7 @@ doSearch();
 const QS = new URLSearchParams(location.search);
 if (QS.get('patient_id')) openMember(Number(QS.get('patient_id')));
 if (QS.get('pkg')) dlgPkgManage();
+if (QS.get('setting')) dlgSetting();
 </script>
 </body>
 </html>

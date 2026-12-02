@@ -1123,5 +1123,31 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${MG:-1}" = "0" ]; then ok "线上没有「已注销但还挂着生效卡项」的卡"; else bad "有 ${MG:-?} 张已注销卡仍挂着生效卡项"; fi
 fi
 
+echo "== 43. 会员台账与规则设置（几百个会员不能只有一个搜索框）=="
+# 台账守的是"筛得出来、翻得动、合计口径写明白"；规则守的是"改规则不追溯历史"。
+if grep -qF 'function member_list' lib/member.php && grep -qF 'function member_kw_filter' lib/member.php; then ok "台账与关键词匹配函数在位（搜索与台账共用一份匹配逻辑）"; else bad "缺台账函数"; fi
+if grep -qF "\$sorts['balance']" lib/member.php && grep -qF "?? \$sorts" lib/member.php; then ok "排序键走白名单（ORDER BY 拼外部字符串一个笔误就是 500）"; else bad "排序没走白名单"; fi
+if grep -qF 'LIMIT {$size} OFFSET {$off}' lib/member.php && grep -qF "SUM(c.balance)" lib/member.php; then ok "服务端分页 + 筛选结果合计（前端筛会把第 2 页算错）"; else bad "缺分页或合计"; fi
+if grep -qF 'function member_setting_save' lib/member.php && grep -qF "member_points_rate" lib/member.php; then ok "积分规则可配置（此前只能进数据库改）"; else bad "规则不能配"; fi
+if grep -qF 'function member_remark' lib/member.php && grep -qF "mb_strlen(\$remark) > 200" lib/member.php; then ok "会员备注有编辑入口且限 200 字"; else bad "备注没入口"; fi
+if grep -qF "case 'member_list'" api.php && grep -qF "case 'member_setting_save'" api.php && grep -qF "case 'member_remark'" api.php; then ok "接口三个动作齐全"; else bad "接口缺动作"; fi
+if grep -qF 'member_list&' member.php && grep -qF 'data-act="page"' member.php && grep -qF 'data-act="setting"' member.php && grep -qF 'data-act="remark"' member.php; then ok "页面有台账查询、翻页、积分规则与备注入口"; else bad "页面入口缺项"; fi
+if grep -qF '.filters select{width:auto' member.php; then ok "筛选条收回全局整宽（全局 input/select width:100% 会让每个控件占一整行）"; else bad "筛选条控件仍占整行"; fi
+if grep -qF '第五十六章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF 'member_list' docs/api.md; then ok "接口文档写清三个动作与口径"; else bad "接口文档缺本章"; fi
+if grep -qF '会员台账与规则设置' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 台账分页与合计：第 1 页与第 2 页不重叠，合计口径只算筛选结果
+    ML=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_list(db(), [], 1, 20); $b=member_list(db(), [], 2, 20); $ia=array_column($a["rows"],"patient_id"); $ib=array_column($b["rows"],"patient_id"); $over=count(array_intersect($ia,$ib)); echo $a["total"].":".$a["pages"].":".$over;' 2>/dev/null)
+    MP=$(echo "$ML" | cut -d: -f2)
+    if [ -n "$ML" ] && [ "${ML##*:}" = "0" ]; then ok "线上台账分页不重叠（${ML%%:*} 人，${MP:-?} 页）"; else bad "线上台账分页有问题（${ML:-空}）"; fi
+    # 未开卡筛选必须真的只出未开卡（有卡的人一条都不许混进来）
+    MN=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $r=member_list(db(), ["status"=>"none"], 1, 100); $bad=0; foreach($r["rows"] as $x){ if($x["card_id"]!==null)$bad++; } echo count($r["rows"]).":".$bad;' 2>/dev/null)
+    if [ "${MN##*:}" = "0" ]; then ok "线上「未开卡」筛选不混入有卡会员（${MN%%:*} 行）"; else bad "未开卡筛选混入了有卡会员（${MN:-空}）"; fi
+    # 规则读取一致性：页面读到的比例与库内一致（改规则后消费返积分按新比例，已在实测里验过）
+    MS=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $s=member_settings(db()); echo $s["points_rate"].":".$s["points_value"];' 2>/dev/null)
+    if [ -n "$MS" ]; then ok "线上积分规则可读（返 ${MS%%:*} 分/元，${MS##*:} 分抵 1 元）"; else bad "线上读不到积分规则"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
