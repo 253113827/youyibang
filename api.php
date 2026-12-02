@@ -5918,6 +5918,20 @@ case 'member_stats': {
     require_perm('member_view');
     ok(['stats' => member_stats($pdo), 'levels' => member_levels()]);
 }
+/* 会员经营分析：储值/消费逐月趋势（缺月补 0，骨架由 PHP 生成，SQL 只填有数据的月份） */
+case 'member_trend': {
+    require_perm('member_view');
+    $n = (int)($_GET['months'] ?? $_POST['months'] ?? 12);
+    ok(member_trend($pdo, $n));
+}
+/* 沉睡会员：有余额 + 正常状态 + 超过 N 天没消费（从未消费也算）。
+ * 余额是预收款负债，这份名单回答"沉淀了多少、哪些人该打电话"。 */
+case 'member_dormant': {
+    require_perm('member_view');
+    $d = (int)($_GET['days'] ?? $_POST['days'] ?? 90);
+    $lim = (int)($_GET['limit'] ?? $_POST['limit'] ?? 200);
+    ok(member_dormant($pdo, $d, $lim));
+}
 case 'member_search': {
     require_perm('member_view');
     $kw = trim((string)($_GET['kw'] ?? $_POST['kw'] ?? ''));

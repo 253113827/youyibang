@@ -663,3 +663,99 @@ function member_stats(PDO $pdo): array {
     $row['points_value'] = $s['points_value'];
     return $row;
 }
+
+/* ===== 会员经营分析：趋势与沉睡 =====
+ *
+ * 为什么需要：会员页此前只有"当下"的数字——余额合计、今日充值/消费、卡项在效。这三个数
+ * 回答不了经营者真正会问的两个问题：
+ *   1) 生意在往上还是往下？（储值进来多少、消费出去多少，近一年怎么走）
+ *   2) 哪些人卡里还有钱却已经很久不来了？（沉淀余额 = 预收款负债，也是流失前兆）
+ * 两个问题都要"按月"和"按人"看，所以拆成两个函数，不塞进 member_stats——那个函数是
+ * KPI 口径，多塞进去会让页面每刷新一次都跑一遍全表聚合。
+ *
+ * 口径（写死，不让人凭记忆猜）：
+ *  - 趋势按 member_logs 逐月聚合：recharge 取正额、consume 取负额的相反数（流水里消费记负数，
+ *    直接 SUM 会得到"负数消费"）；月份骨架用 PHP 生成而不是 SQL 生成，缺月补 0——
+ *    没有骨架的话"这个月没充值"会从图上消失，看起来像数据丢了；
+ *  - 沉睡按"有余额 + 正常状态 + 最近一次消费早于 N 天（或从未消费）"判定。**不看开卡时间**：
+ *    开卡后一直没消费的人也在沉睡名单里，那正是最该被唤醒的一批；
+ *  - 冻结/注销卡不进沉睡名单：它们不是"沉睡"，是"已处置"，混进去会让名单虚高。
+ *  - 余额是钱，不是积分：沉睡口径只看 balance>0，不看 points——积分沉淀不构成预收款负债。
+ */
+function member_trend(PDO $pdo, int $months = 12): array {
+    $months = max(1, min(36, $months));
+    /* 月份骨架：从本月往前推 N 个月，键为 YYYY-MM。用 PHP 生成而不是 SQL 递归，
+     * 因为 MySQL 版本差异下递归 CTE 不一定可用（本项目跑 5.7）。 */
+    $keys = [];
+    $y = (int)date('Y'); $m = (int)date('n');
+    for ($i = $months - 1; $i >= 0; $i--) {
+        $t = mktime(0, 0, 0, $m - $i, 1, $y);
+        $keys[] = date('Y-m', $t);
+    }
+    $from = $keys[0] . '-01 00:00:00';
+    $rows = [];
+    try {
+        $st = $pdo->prepare("SELECT DATE_FORMAT(created_at,'%Y-%m') AS m,
+                IFNULL(SUM(CASE WHEN kind='recharge' THEN amount ELSE 0 END),0) AS recharge,
+                IFNULL(SUM(CASE WHEN kind='consume' THEN -amount ELSE 0 END),0) AS consume,
+                IFNULL(SUM(CASE WHEN kind='recharge' THEN 1 ELSE 0 END),0) AS recharge_cnt,
+                IFNULL(SUM(CASE WHEN kind='consume' THEN 1 ELSE 0 END),0) AS consume_cnt,
+                IFNULL(SUM(CASE WHEN kind='consume' THEN -amount ELSE 0 END),0)
+                  - IFNULL(SUM(CASE WHEN kind='recharge' THEN amount ELSE 0 END),0) AS net_out
+            FROM member_logs WHERE created_at >= ? GROUP BY m");
+        $st->execute([$from]);
+        foreach ($st->fetchAll() as $r) $rows[(string)$r['m']] = $r;
+    } catch (Throwable $e) {}
+    $out = [];
+    $sumR = 0.0; $sumC = 0.0;
+    foreach ($keys as $k) {
+        $r = $rows[$k] ?? [];
+        $rec = round((float)($r['recharge'] ?? 0), 2);
+        $con = round((float)($r['consume'] ?? 0), 2);
+        $sumR += $rec; $sumC += $con;
+        $out[] = ['month' => $k, 'recharge' => $rec, 'consume' => $con,
+            'recharge_cnt' => (int)($r['recharge_cnt'] ?? 0), 'consume_cnt' => (int)($r['consume_cnt'] ?? 0),
+            'net_out' => round($con - $rec, 2)];
+    }
+    return ['months' => $out, 'sum_recharge' => round($sumR, 2), 'sum_consume' => round($sumC, 2),
+        'ratio' => $sumR > 0 ? round($sumC / $sumR, 3) : 0.0];
+}
+
+/* 沉睡会员：有余额、卡正常、最近一次消费早于 $days 天（或从未消费）。
+ * 返回明细 + 汇总（人数、余额合计、占全部余额的比例），页面据此说"沉淀了多少、能唤回多少"。
+ * 姓名/电话走取数层解密（列名在白名单里），所以这里不用显式解密。 */
+function member_dormant(PDO $pdo, int $days = 90, int $limit = 200): array {
+    $days = max(1, min(3650, $days));
+    $limit = max(1, min(500, $limit));
+    $cut = date('Y-m-d H:i:s', time() - $days * 86400);
+    /* 一次性把"有余额的正常卡"连同最近消费时间取出来，再在 PHP 侧按天数筛。
+     * 不在 SQL 里写 HAVING 子查询的原因：最近消费时间是子查询，重复算两遍没意义；
+     * 且这批卡的数量级（几百到几千）解密后过滤的代价远小于两次全表聚合。 */
+    $rows = [];
+    try {
+        $st = $pdo->prepare("SELECT c.id AS card_id, c.card_no, c.level, c.balance, c.points, c.opened_at,
+                p.id AS patient_id, p.name AS patient_name, p.phone AS patient_phone,
+                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='consume') AS last_consume,
+                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='recharge') AS last_recharge
+            FROM member_cards c JOIN patients p ON p.id=c.patient_id
+            WHERE c.status='active' AND c.balance>0 AND p.is_deleted=0");
+        $st->execute();
+        foreach ($st->fetchAll() as $r) {
+            $lc = (string)($r['last_consume'] ?? '');
+            $gap = $lc === '' ? null : (int)floor((time() - strtotime($lc)) / 86400);
+            /* 从未消费 = 沉睡（开卡后一直没动，正是最该唤醒的一批）；有消费但超过天数 = 沉睡 */
+            if ($gap !== null && $gap < $days) continue;
+            $r['days_gap'] = $gap;   /* null 表示从未消费，页面显示"从未消费"而不是"0 天" */
+            $rows[] = $r;
+        }
+    } catch (Throwable $e) { return ['rows' => [], 'cnt' => 0, 'balance' => 0.0, 'days' => $days]; }
+    /* 余额从高到低：先看钱多的——同样是沉睡，五千块的比五十块的更值得打一个电话 */
+    usort($rows, function ($a, $b) { return (float)$b['balance'] <=> (float)$a['balance']; });
+    $bal = 0.0;
+    foreach ($rows as $r) $bal += (float)$r['balance'];
+    $allBal = 0.0;
+    try { $allBal = (float)$pdo->query("SELECT IFNULL(SUM(balance),0) FROM member_cards WHERE status='active'")->fetchColumn(); } catch (Throwable $e) {}
+    return ['rows' => array_slice($rows, 0, $limit), 'cnt' => count($rows),
+        'balance' => round($bal, 2), 'all_balance' => round($allBal, 2),
+        'share' => $allBal > 0 ? round($bal / $allBal, 4) : 0.0, 'days' => $days];
+}

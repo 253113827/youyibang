@@ -1054,6 +1054,8 @@ session_revalidate():
 | `member_status` | `member_edit` | 冻结/解冻/注销，写审计 `member_status` |
 | `member_pkg_buy` | `member_edit` | 购买卡项，写审计 `member_pkg_buy` |
 | `member_pkg_use` | `member_edit` | 卡项核销，写审计 `member_pkg_use` |
+| `member_trend` | `member_view` | 按月趋势：`months`(1-36，默认 12) → `{months:[{month,recharge,consume,recharge_cnt,consume_cnt,net_out}],sum_recharge,sum_consume,ratio}`；骨架按月补齐，缺月补 0 |
+| `member_dormant` | `member_view` | 沉睡名单：`days`(默认 90) `limit`(默认 200) → `{rows:[{card_no,balance,last_consume,days_gap,...}],cnt,balance,all_balance,share,days}`；`days_gap=null` 表示从未消费 |
 
 权限矩阵：`member_view` 给 doctor/cashier/pharmacy/assistant；`member_edit` 只给 cashier。
 钱的事只在收费台动，医生和药房看得见但不能改。
@@ -2898,3 +2900,27 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - **加密后不许再对这些列做 SQL 运算**。目前唯一一处是 `csv_guard_check` 的风险计数，已改成 PHP 侧按解密后的值算（见上）。
 - **未加密的自由文本**：`patient_family`（家庭成员）、`followup_logs.note`（随访记录）、`therapy_logs`、`insurance_settlements` 等表仍是明文。
 - 密钥丢失 = 这十二列全部变成占位 `［密文无法解密］`（与病历同一风险）。
+
+## 会员维度消费/充值趋势与沉睡会员分析（2026-12-04）
+
+会员页此前只回答"此刻"：这张卡余额多少、上次什么时候来。新增两个接口回答经营方向问题——预收款是在进来还是在出去、谁卡里还有钱却很久不露面。
+
+### `member_trend`
+- 权限 `member_view`；`months` 取 1–36，默认 12。
+- 月份骨架由 PHP 按当前年月往前推生成（键 `YYYY-MM`），SQL 只做按月聚合，返回后按骨架逐月填充——**缺月补 0**，不会因为某月没有流水就跳过（跳过会把"空了半年"画成"连续两个月"）。
+- 不用 SQL 递归 CTE：线上跑 MySQL 5.7，`WITH RECURSIVE` 不一定可用；PHP 生成骨架不依赖数据库版本。
+- 口径：`recharge` 取 `amount` 原值，`consume` 取 `-amount`（消费流水记负数）；`net_out = consume - recharge`，正数表示该月在吃存量；`ratio = sum_consume / sum_recharge`，由汇总算，不逐月四舍五入后再除。
+- 线上实测（测试卡造数）：2026-06 充值 500、2026-05 消费 100、2026-09 充值 1000、2026-10 消费 200、2026-11 充值 300 → 逐月返回值与之一致，汇总 1800/300、比值 16.7%；其余月份为 0 且出现在骨架里。
+
+### `member_dormant`
+- 权限 `member_view`；`days` 默认 90（1–3650），`limit` 默认 200（1–500）。
+- 只取 `status='active' AND balance>0 AND is_deleted=0` 的卡：冻结/注销是已处置状态，不算沉睡。
+- 从未消费的卡也算沉睡，返回 `days_gap = null`——页面显示"从未消费"，**不能显示成 0 天**（0 天会被读成"刚来过"）。
+- 名单按余额降序，附 `balance`（沉睡余额合计）、`all_balance`（正常卡余额合计）、`share`（占比）。
+- **只看 `balance`，不看 `points`**：积分不构成预收款负债，并进金额会让"沉淀了多少钱"失去意义。
+- 线上实测：90 天阈值命中 2 人（200 天未消费 1 人 + 从未消费 1 人），余额 700、占正常卡余额 46.67%；切到 30 天命中 3 人（把 60 天未消费那张也算进来），证明阈值生效。90 天名单是 30 天名单的子集。
+
+### 边界
+- 趋势只到月粒度；日粒度需按 `member_logs.created_at` 另查（365 根柱子反而看不出方向）。
+- 沉睡不看卡项剩余次数：`member_pkg` 还有未用完次数的会员即使余额为 0 也不进名单——次数属于另一本账。
+- `member_logs` 暂无 `created_at` 月级索引，量级上万后应加索引或改按月预聚合。

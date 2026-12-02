@@ -1260,5 +1260,33 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${DR:-0}" -ge 1 ] 2>/dev/null; then ok "线上按收件人仍可检索（${DR} 条，走 PHP 侧匹配）"; else bad "线上按收件人搜不到（receiver LIKE 对密文恒不命中）"; fi
 fi
 
+echo "== 48. 会员维度消费/充值趋势与沉睡会员分析（生意在往上还是往下、谁卡里有钱却很久不来）=="
+# 口径：趋势按月聚合且缺月补 0（骨架由 PHP 生成，线上 MySQL 5.7 无递归 CTE）；
+# 沉睡只算"有余额 + 卡正常"，从未消费也算沉睡，只看 balance 不看 points。
+if grep -qF 'function member_trend(PDO $pdo, int $months = 12)' lib/member.php && grep -qF '/* 月份骨架：从本月往前推 N 个月' lib/member.php; then ok "趋势函数在位（月份骨架 PHP 生成，不依赖递归 CTE）"; else bad "缺 member_trend 或骨架生成方式"; fi
+if grep -qF "IFNULL(SUM(CASE WHEN kind='recharge' THEN amount ELSE 0 END),0) AS recharge" lib/member.php && grep -qF "IFNULL(SUM(CASE WHEN kind='consume' THEN -amount ELSE 0 END),0) AS consume" lib/member.php; then ok "充值取正额、消费取负额相反数（同号相加才是净流向）"; else bad "聚合口径不对"; fi
+if grep -qF "'ratio' => \$sumR > 0 ? round(\$sumC / \$sumR, 3) : 0.0" lib/member.php; then ok "消费/充值比值由汇总算出（不逐月四舍五入后再除）"; else bad "比值口径不对"; fi
+if grep -qF 'function member_dormant(PDO $pdo, int $days = 90, int $limit = 200)' lib/member.php && grep -qF "WHERE c.status='active' AND c.balance>0 AND p.is_deleted=0" lib/member.php; then ok "沉睡只算有余额的正常卡（冻结/注销是已处置，不算沉睡）"; else bad "沉睡口径含冻结/注销或漏余额条件"; fi
+if grep -qF 'if ($gap !== null && $gap < $days) continue;' lib/member.php && grep -qF "\$r['days_gap'] = \$gap;" lib/member.php; then ok "从未消费也算沉睡（显示「从未消费」，不伪装成 0 天）"; else bad "从未消费被漏掉或被当成 0 天"; fi
+if grep -qF 'usort($rows, function ($a, $b) { return (float)$b' lib/member.php && grep -qF "'share' => \$allBal > 0" lib/member.php; then ok "名单按余额降序 + 占正常卡余额比例（先看钱多的）"; else bad "排序或占比缺失"; fi
+if grep -qF "case 'member_trend': {" api.php && grep -qF "case 'member_dormant': {" api.php && grep -A1 -F "case 'member_trend': {" api.php | grep -qF "require_perm('member_view')" && grep -A1 -F "case 'member_dormant': {" api.php | grep -qF "require_perm('member_view')"; then ok "两个接口在位且各自第一行就要会员查看权限"; else bad "接口缺失或缺权限校验"; fi
+if grep -qF '会员经营分析' member.php && grep -qF 'async function loadTrend' member.php && grep -qF 'async function loadDormant' member.php; then ok "会员页有经营分析卡片（趋势图 + 沉睡名单）"; else bad "会员页缺分析卡片"; fi
+if grep -qF '纵轴刻度' member.php && grep -qF "const top = Math.ceil(max / nice) * nice" member.php; then ok "趋势图有纵轴刻度（否则只能看出哪个月高、看不出高多少）"; else bad "趋势图缺纵轴刻度"; fi
+if grep -qF '近 12 个月还没有会员充值与消费流水' member.php; then ok "全零时明确说明「没有发生」而不是加载失败"; else bad "全零时无说明"; fi
+if grep -qF '第六十一章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '会员维度消费/充值趋势与沉睡会员' docs/api.md && grep -qF 'member_dormant' docs/api.md; then ok "接口文档写清口径"; else bad "接口文档缺本章"; fi
+if grep -qF '会员维度消费/充值趋势与沉睡会员' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 骨架：12 个月连续且严格递增（缺月补 0 的前提是骨架本身不缺）
+    TR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $t=member_trend(db(),12); $k=array_column($t["months"],"month"); $ok=(count($k)===12); for($i=1;$i<12;$i++){ $a=explode("-",$k[$i-1]); $b=explode("-",$k[$i]); if((($b[0]*12+$b[1])-($a[0]*12+$a[1]))!==1) $ok=false; } $s=0.0; foreach($t["months"] as $m) $s+=$m["recharge"]; if(abs($s-$t["sum_recharge"])>0.01) $ok=false; if($t["sum_recharge"]>0 && abs($t["ratio"]-$t["sum_consume"]/$t["sum_recharge"])>0.01) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
+    if [ "$TR" = "OK" ]; then ok "线上趋势骨架连续 12 个月且汇总自洽（缺月补 0，不会跳月）"; else bad "线上趋势骨架或汇总不自洽（${TR:-空}）"; fi
+    # 沉睡判定：名单里每一条都必须"余额>0"且"从未消费或已超阈值"
+    DM=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $d=member_dormant(db(),90,50); $ok=true; foreach($d["rows"] as $r){ if((float)$r["balance"]<=0) $ok=false; $g=$r["days_gap"]; if($g!==null && $g<90) $ok=false; } if($d["cnt"]>0 && abs($d["balance"]-$d["all_balance"])>0.01 && $d["share"]<=0) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
+    if [ "$DM" = "OK" ]; then ok "线上沉睡名单判定正确（有余额 + 卡正常 + 超阈值或从未消费）"; else bad "线上沉睡名单含不该有的人（${DM:-空}）"; fi
+    # 阈值真的生效：90 天名单必是 30 天名单的子集（放宽天数只会多不会少）
+    SUB=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_dormant(db(),90,500); $b=member_dormant(db(),30,500); $ia=array_column($a["rows"],"card_id"); $ib=array_column($b["rows"],"card_id"); echo (count(array_diff($ia,$ib))===0)?"OK":"BAD";' 2>/dev/null)
+    if [ "$SUB" = "OK" ]; then ok "线上阈值生效（90 天名单包含于 30 天名单）"; else bad "阈值没起作用（90 天里有 30 天没算的人）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

@@ -111,6 +111,23 @@ $canEdit = can('member_edit');
   <div class="kpis" id="kpis"></div>
 
   <div class="card">
+    <h3>📈 会员经营分析<span class="sp"></span>
+      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">储值进来多少、消费出去多少（按月看走势）；卡里还有钱却长期不动的名单——那是预收款负债，也是流失前兆</span></h3>
+    <div class="body" id="trendBox"><div class="empty">加载中…</div></div>
+    <div class="filters" style="margin-top:8px">
+      <span class="sub" style="font-size:12px;color:#66707a">沉睡口径：</span>
+      <select id="dDays" onchange="loadDormant()">
+        <option value="90">90 天没消费</option>
+        <option value="180">180 天没消费</option>
+        <option value="365">365 天没消费</option>
+      </select>
+      <button class="btn sm ghost" onclick="loadDormant()">刷新名单</button>
+      <span class="sub" style="font-size:12px;color:#8a939b">只看「有余额 + 卡正常」，冻结/注销不算沉睡（那是已处置）；从未消费的也算——开卡后一直没动，正是最该唤醒的一批</span>
+    </div>
+    <div id="dormantBox"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="card">
     <h3>🔍 会员台账<span class="sp"></span>
       <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">按等级/状态/余额筛选，可排序分页；未开卡的患者也在台账里，可直接开卡</span></h3>
     <div class="filters">
@@ -679,8 +696,85 @@ document.getElementById('dlg').addEventListener('click', ev => { if (ev.target.i
    这样会员工作台一打开就有名单，不用先点一次查询。
    带 ?patient_id=N 时直接打开该会员详情——从收费/接诊页跳过来要能落到人身上，
    否则跳过来还得再搜一次名字。 */
+/* 会员经营分析：按月趋势 + 沉睡名单。
+   为什么按月：储值是低频动作（一个人一年充几次），按日看全是锯齿，按月才看得出
+   "这个月收进来多少、消费出去多少"。缺月补 0 由后端骨架保证，前端不补——
+   前端补会把"没有数据"和"数据为 0"混成一件事。
+   为什么沉睡只算"有余额 + 卡正常"：冻结/注销不是沉睡而是已处置，混进来会让名单虚高；
+   余额是预收款负债，积分沉淀不构成负债，故只看 balance。 */
+async function loadTrend() {
+  const box = document.getElementById('trendBox');
+  try {
+    const j = await api('member_trend&months=12');
+    const ms = j.months || [];
+    const W = 720, H = 220, padL = 34, padB = 26;
+    const bw = (W - padL - 10) / Math.max(1, ms.length);
+    let max = 1;
+    ms.forEach(m => { max = Math.max(max, Number(m.recharge) || 0, Number(m.consume) || 0); });
+    const base = H - padB;
+    /* 纵轴刻度：柱子高度不标数值的话，看图只能看出"哪个月高"，看不出"高多少" */
+    let bars = '', ticks = '', axes = '';
+    const nice = max <= 50 ? 5 : (max <= 100 ? 10 : (max <= 1000 ? 100 : (max <= 10000 ? 1000 : 5000)));
+    const top = Math.ceil(max / nice) * nice;
+    for (let v = 0; v <= top; v += nice) {
+      const y = base - (v / top) * (base - 12);
+      axes += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - 6) + '" y2="' + y + '" stroke="#eef1f4"/>';
+      axes += '<text x="' + (padL - 4) + '" y="' + (y + 3) + '" font-size="9" text-anchor="end" fill="#8a939b">' + (v >= 10000 ? (v / 10000) + '万' : v) + '</text>';
+    }
+    ms.forEach((m, i) => {
+      const x = padL + i * bw;
+      const r = Number(m.recharge) || 0, c = Number(m.consume) || 0;
+      const hR = r > 0 ? Math.max(2, (r / max) * (base - 12)) : 0;
+      const hC = c > 0 ? Math.max(2, (c / max) * (base - 12)) : 0;
+      bars += '<rect x="' + (x + bw * 0.10) + '" y="' + (base - hR) + '" width="' + (bw * 0.36) + '" height="' + hR + '" fill="#1565c0" opacity="0.85"><title>' + esc(m.month) + ' 充值 ' + money(r) + ' 元 / ' + esc(m.recharge_cnt) + ' 笔</title></rect>';
+      bars += '<rect x="' + (x + bw * 0.52) + '" y="' + (base - hC) + '" width="' + (bw * 0.36) + '" height="' + hC + '" fill="#e65100" opacity="0.75"><title>' + esc(m.month) + ' 消费 ' + money(c) + ' 元 / ' + esc(m.consume_cnt) + ' 笔</title></rect>';
+      ticks += '<text x="' + (x + bw * 0.5) + '" y="' + (H - 8) + '" font-size="10" text-anchor="middle" fill="#66707a">' + esc(String(m.month).slice(2)) + '</text>';
+    });
+    const ratio = Number(j.ratio) || 0;
+    box.innerHTML = '<div class="row" style="gap:14px;align-items:center;flex-wrap:wrap">'
+      + '<span class="tag">近 12 个月充值 ' + money(j.sum_recharge) + ' 元</span>'
+      + '<span class="tag">消费 ' + money(j.sum_consume) + ' 元</span>'
+      + '<span class="tag">消费/充值 ' + (ratio * 100).toFixed(1) + '%</span>'
+      + '</div>'
+      + '<div class="sub" style="font-size:12px;color:#8a939b;margin-top:4px">蓝=充值　橙=消费。比值低于 100% 说明预收款在沉淀（钱进来了、还没花出去），高于 100% 说明在消耗存量；两种都不是错，但要看得出方向。</div>'
+      + '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:220px;margin-top:6px">'
+      + axes
+      + '<line x1="' + padL + '" y1="' + base + '" x2="' + (W - 6) + '" y2="' + base + '" stroke="#d8dee4"/>'
+      + bars + ticks + '</svg>'
+      + ((Number(j.sum_recharge) || 0) === 0 && (Number(j.sum_consume) || 0) === 0
+        ? '<div class="sub" style="font-size:12px;color:#8a939b">近 12 个月还没有会员充值与消费流水，图上的空白是"没有发生"，不是加载失败。</div>' : '');
+  } catch (e) { box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
+
+async function loadDormant() {
+  const box = document.getElementById('dormantBox');
+  const days = document.getElementById('dDays').value;
+  try {
+    const j = await api('member_dormant&days=' + days);
+    const rows = j.rows || [];
+    const head = '<div class="sub" style="font-size:12px;color:#66707a;margin-bottom:6px">' + esc(j.cnt) + ' 人 · 沉淀余额 '
+      + money(j.balance) + ' 元（占正常卡余额 ' + ((Number(j.share) || 0) * 100).toFixed(1)
+      + '%，正常卡余额合计 ' + money(j.all_balance) + ' 元）</div>';
+    if (!rows.length) { box.innerHTML = head + '<div class="empty">没有超过 ' + esc(days) + ' 天没消费的有余额会员</div>'; return; }
+    box.innerHTML = head + '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th class="hide">卡号</th><th>等级</th><th>余额</th><th>最近消费</th><th>沉睡</th><th>操作</th></tr></thead><tbody>'
+      + rows.map(r => '<tr>'
+        + '<td>' + esc(r.patient_name || '—') + '</td>'
+        + '<td>' + esc(r.patient_phone || '—') + '</td>'
+        + '<td class="hide">' + esc(r.card_no) + '</td>'
+        + '<td>' + lvPill(r.level) + '</td>'
+        + '<td>' + money(r.balance) + '</td>'
+        + '<td>' + (r.last_consume ? esc(String(r.last_consume).slice(0, 10)) : '<span class="dim">从未消费</span>') + '</td>'
+        + '<td>' + (r.days_gap == null ? '<span class="tag">从未消费</span>' : '<span class="tag">' + esc(r.days_gap) + ' 天</span>') + '</td>'
+        + '<td><button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">打开会员</button></td>'
+        + '</tr>').join('')
+      + '</tbody></table>';
+  } catch (e) { box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
+
 loadStats();
 doSearch();
+loadTrend();
+loadDormant();
 const QS = new URLSearchParams(location.search);
 if (QS.get('patient_id')) openMember(Number(QS.get('patient_id')));
 if (QS.get('pkg')) dlgPkgManage();
