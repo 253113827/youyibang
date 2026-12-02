@@ -1082,6 +1082,7 @@ if grep -qF "'content' => 1" lib/fetch_decrypt.php; then ok "取数层白名单�
 if grep -qF "['cnt_min', '>=', 'int']" lib/mkt.php && grep -qF "['fee_min', '>=', 'num']" lib/mkt.php; then ok "人群筛选操作符不再拼成 cnt cnt>=（写成 'cnt>=' 会拼出语法错、直接 500）"; else bad "人群筛选操作符还是旧写法"; fi
 if grep -qF "'mkt_encrypted' =>" lib/crypt.php && grep -qF "'mkt_plain' =>" lib/crypt.php; then ok "加密状态带营销名单覆盖面字段"; else bad "加密状态没有营销名单字段"; fi
 if grep -qF '营销名单加密' sec.php; then ok "安全中心有营销名单加密 KPI"; else bad "安全中心看不到营销名单加密"; fi
+if grep -qF '营销名单（mkt_targets' lib/sec.php && ! grep -qF '仍明文的敏感项：营销名单' lib/sec.php; then ok "自评证据写入营销名单加密，且差距不再声称营销名单仍明文"; else bad "自评还在说营销名单是明文"; fi
 if grep -qF '第五十四章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
 if grep -qF '营销名单' docs/api.md; then ok "接口文档写清三列口径与不建索引的理由"; else bad "接口文档缺本章"; fi
 if grep -qF '营销名单' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
