@@ -107,8 +107,20 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
         $items[] = patrol_item('端口暴露面', 'ok', '监听 ' . (int)$exp['total'] . ' 个，无暴露不当项（采集于 ' . ($exp['at'] ?: '未采集') . '）');
     }
 
-    /* ⑤ 补丁（核心组件） */
+    /* ⑤ 补丁：先看"未打 CVE"，再看安全敏感组件待更新数。
+     * 顺序不能反：待更新 145 个里绝大多数是功能更新，按总数报警等于天天报警、等于没报警；
+     * 真正要人动手的是"装了但没打上的 CVE"（口径见 scripts/patch_scan.sh）。 */
     $pat = sec_patch_status();
+    $cve = (int)($pat['cve_total'] ?? -1);
+    if ($cve < 0) {
+        $items[] = patrol_item('安全补丁', 'warn', '未采集 CVE 口径（采集脚本未升级）');
+    } elseif ($cve > 0) {
+        $names = array_map(function ($x) { return (string)($x['n'] ?? '') . '(' . (int)($x['cve'] ?? 0) . ')'; },
+            array_slice((array)($pat['sec_pkgs'] ?? []), 0, 5));
+        $items[] = patrol_item('安全补丁', 'bad', $cve . ' 个 CVE 未打，涉及 ' . (int)($pat['cve_pkgs'] ?? 0) . ' 个组件：' . implode('、', $names));
+    } else {
+        $items[] = patrol_item('安全补丁', 'ok', '无未打 CVE（全库待更新 ' . (int)($pat['total'] ?? 0) . ' 个功能更新）');
+    }
     $core = (int)($pat['core_total'] ?? -1);
     if ($core < 0) {
         $items[] = patrol_item('补丁状态', 'warn', '核心组件未统计（采集脚本未升级）');
@@ -116,6 +128,13 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
         $items[] = patrol_item('补丁状态', 'warn', '核心组件待更新 ' . $core . ' 个：' . implode('、', array_slice((array)($pat['core'] ?? []), 0, 5)));
     } else {
         $items[] = patrol_item('补丁状态', 'ok', '核心组件无需更新（全库 ' . (int)($pat['total'] ?? 0) . ' 个）');
+    }
+    /* ⑤-b 业务组件：dnf 管不到，只报版本；它们到期（PHP 8.2 安全支持 2026-12-31、MySQL 5.7 已停更）
+     * 不会体现在任何 dnf 计数里，所以必须单列一行，否则巡检永远看不出这两颗定时炸弹 */
+    $biz = (array)($pat['biz'] ?? []);
+    if (!empty($biz['php'])) {
+        $items[] = patrol_item('业务组件版本', 'ok', 'PHP ' . $biz['php'] . ' / nginx ' . ($biz['nginx'] ?? '?')
+            . ' / MySQL ' . ($biz['mysql'] ?? '?') . '（源码编译，dnf 不含，走面板升级）');
     }
 
     /* ⑥ 登录失败是否异常集中 */

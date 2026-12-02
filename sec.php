@@ -176,11 +176,18 @@ function renderKpis(j){
         : ((j.audit_anchor && j.audit_anchor.ok === false) ? 'danger' : 'warn'),
       (j.audit_anchor ? ((j.audit_anchor.file && j.audit_anchor.file.last_id ? ('锚在第 ' + money0(j.audit_anchor.file.last_id) + ' 行　') : '')
         + (j.audit_anchor.msg || '—')) : '—')],
-    ['核心组件补丁', (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? ('待更新 ' + j.patch.core_total) : '无') : '未统计',
-      (j.patch && typeof j.patch.core_total === 'number') ? (j.patch.core_total > 0 ? 'warn' : 'good') : 'ok',
-      (j.patch && typeof j.patch.core_total === 'number')
-        ? (j.patch.core_total > 0 ? ('核心组件里要动的：' + (j.patch.core || []).slice(0, 3).join('、')) : ('全库待更新 ' + money0(j.patch.total || 0) + ' 个，核心组件无需动'))
+    ['安全补丁未打', (j.patch && typeof j.patch.cve_total === 'number') ? (j.patch.cve_total > 0 ? (money0(j.patch.cve_total) + ' 个 CVE') : '无') : '未统计',
+      (j.patch && typeof j.patch.cve_total === 'number') ? (j.patch.cve_total > 0 ? 'danger' : 'good') : 'warn',
+      (j.patch && typeof j.patch.cve_total === 'number')
+        ? (j.patch.cve_total > 0
+            ? ('涉及 ' + money0(j.patch.cve_pkgs || 0) + ' 个组件：' + (j.patch.sec_pkgs || []).slice(0, 3).map(function (x) { return x.n; }).join('、') + '　示例 ' + (j.patch.cve_samples || []).slice(0, 3).join('、'))
+            : ('按 changelog 差集核对，无未打 CVE（全库待更新 ' + money0(j.patch.total || 0) + ' 个功能更新）'))
         : '采集脚本未升级'],
+    ['业务组件版本', (j.patch && j.patch.biz && j.patch.biz.php) ? ('PHP ' + j.patch.biz.php) : '未采集',
+      (j.patch && j.patch.biz && j.patch.biz.php) ? 'good' : 'warn',
+      (j.patch && j.patch.biz && j.patch.biz.php)
+        ? ('nginx ' + (j.patch.biz.nginx || '?') + '　MySQL ' + (j.patch.biz.mysql || '?') + (j.patch.biz.panel ? ('　面板 ' + j.patch.biz.panel) : '') + '　（源码编译，不在 dnf 体系内，走面板升级）')
+        : '—'],
     ['病历正文加密', (j.crypt && j.crypt.key) ? (j.crypt.plain > 0 ? '部分明文' : '全密文') : '无密钥',
       (j.crypt && j.crypt.key && j.crypt.plain === 0) ? 'good' : 'warn',
       (j.crypt ? ('已加密 ' + money0(j.crypt.encrypted) + ' / 仍明文 ' + money0(j.crypt.plain)) : '—')],
@@ -364,24 +371,47 @@ function renderExposure(e, p){
       + esc((p && p.note) || '') + '　（cron 每日采集 <span class="mono">scripts/patch_scan.sh</span>）</div>';
     return;
   }
-  var tg = p.ok ? '<span class="tag g">无待更新</span>'
-    : (p.stale ? '<span class="tag y">结果已过期</span>' : '<span class="tag y">待更新 ' + esc(p.total) + ' 个</span>');
+  var tg = (typeof p.cve_total === 'number' && p.cve_total === 0)
+    ? '<span class="tag g">安全补丁已打齐</span>'
+    : (p.stale ? '<span class="tag y">结果已过期</span>'
+      : (typeof p.cve_total === 'number' && p.cve_total > 0
+          ? '<span class="tag r">未打 ' + esc(p.cve_total) + ' 个 CVE</span>'
+          : '<span class="tag y">待更新 ' + esc(p.total) + ' 个</span>'));
   var t = '<div class="hint">补丁状态 ' + tg + '　采集于 ' + esc(p.at || '—')
     + (p.os ? '　系统 ' + esc(p.os) : '') + '　' + esc(p.note || '') + '</div>';
+  /* 未打 CVE：这才是"安全补丁到底打没打"的直接答案。待更新个数不等于有漏洞
+   * （内核更新就没有 CVE 修复），两个数不能互相替代，所以单独一行。 */
+  if (typeof p.cve_total === 'number') {
+    t += '<div style="font-size:12px;margin-top:4px">未打 CVE：'
+      + (p.cve_total > 0
+          ? '<span class="tag r">' + money0(p.cve_total) + ' 个</span>　涉及 ' + money0(p.cve_pkgs || 0) + ' 个组件：<span class="mono">'
+            + esc((p.sec_pkgs || []).slice(0, 6).map(function (x) { return x.n + '(' + x.cve + ')'; }).join('、')) + '</span>'
+          : '<span class="tag g">无</span>')
+      + '<span style="color:#999">（口径：可更新版 changelog 里的 CVE 集合减已装版的差集'
+      + (p.updateinfo === 0 ? '；本机仓库不带 updateinfo 公告元数据，<span class="mono">dnf --security</span> 恒报「无安全更新」不可信' : '')
+      + '）</span></div>';
+  }
+  /* 业务组件：dnf 管不到的那几个，单独报真实二进制版本，别让人以为补丁计数把它们算进去了 */
+  if (p.biz && p.biz.php) {
+    t += '<div style="font-size:12px;margin-top:4px">业务组件（源码编译，不在 dnf 体系内，走面板升级）：<span class="mono">'
+      + 'PHP ' + esc(p.biz.php) + '　nginx ' + esc(p.biz.nginx || '?') + '　MySQL ' + esc(p.biz.mysql || '?')
+      + (p.biz.panel ? ('　面板 ' + esc(p.biz.panel)) : '') + '</span></div>';
+  }
   /* 核心组件单列：216 这个数字没有可操作性，运维真正要判断的是"核心组件里有没有要动的" */
   if (typeof p.core_total === 'number') {
     t += '<div style="font-size:12px;margin-top:4px">核心组件：'
       + (p.core_total > 0
           ? '<span class="tag r">待更新 ' + p.core_total + ' 个</span> <span class="mono">' + esc((p.core || []).join('、')) + '</span>'
           : '<span class="tag g">无待更新</span>')
-      + '<span style="color:#999">（PHP/MySQL/nginx/内核/SSH/glibc 等，按包名前缀判定，不做依赖分析）</span></div>';
+      + '<span style="color:#999">（内核/glibc/openssh/systemd/curl/mysql 客户端库 等，按包名前缀判定，不做依赖分析；'
+      + 'PHP/nginx 是源码编译，不在这一栏里，见下面的业务组件）</span></div>';
   } else {
     t += '<div style="font-size:11.5px;color:#999;margin-top:4px">核心组件未统计（采集脚本未升级到含核心分类的版本）</div>';
   }
   if (p.samples && p.samples.length) {
     t += '<div style="font-size:11.5px;color:#888;margin-top:4px">示例：' + esc(p.samples.join('、')) + '</div>';
   }
-  t += '<div style="font-size:11.5px;color:#999;margin-top:4px">不自动安装：CentOS Stream 是滚动发行版，'
+  t += '<div style="font-size:11.5px;color:#999;margin-top:4px">不自动安装：本机是 OpenCloudOS 9.6（滚动更新的发行版），'
     + '自动升级可能动到 PHP/MySQL，装不装由人定（<span class="mono">dnf upgrade</span>）</div>';
   pb.innerHTML = t;
 }

@@ -2062,3 +2062,96 @@ function rx_items_has_sql(string $col = 'items'): string {
 - **内容禁改是"拒绝改"，不是"改不了"。** 知道 `@yyb_audit_allow` 的人（任何有 UPDATE 权限的人）都能显式放行；所以它是"防手滑与防顺手改"，不是"防恶意"。恶意篡改仍然由链 + 签名 + 库外锚三方兜。
 - **触发器要求 `log_bin_trust_function_creators=1`。** 换服务器/重装 MySQL 时这条必须配上，否则触发器建不出来（`verify.sh` 会报）。
 - **锚点文件的"落后"是常态而非故障。** 网页写入若因权限失败没锚上，会显示"落后 N 行"（保护降级）；cron 每天补一次，也可以随时 `--sync`。
+
+## 第五十章　漏洞与补丁：发行版没给安全公告时，"无安全更新"是假干净
+
+### 缺口
+
+这一条原来的判定是"待更新总数为 0 才算满足"。本机是 OpenCloudOS 9.6（滚动更新的发行版，见踩坑里的发行版身份一节），这个条件永远不成立——于是整项被永久钉在"部分满足"，`gap` 只能写"无漏洞扫描器（靠发行版仓库自身的更新）"。更要紧的是，216 个待更新里混着功能更新与安全更新，测评问一句"有没有安全补丁没打"，答不清。
+
+摸现状时挖出两个比"没有扫描器"严重得多的问题：
+
+**一、`dnf check-update --security` 是假干净信号。** 本机仓库是 OpenCloudOS 9 镜像（AppStream/BaseOS/EPOL/extras），`repodata` 里**根本没有 updateinfo 公告元数据**。于是这条命令恒报：
+
+```
+No security updates needed, but 216 updates available
+```
+
+缺数据不等于没漏洞。运维看到这句话会以为补丁打完了，实际一个都没打。**拿它当判定，等于把"看不见"当成"没有"。**
+
+**二、业务组件根本不在 dnf 体系内。** PHP 8.2.33、nginx 1.30.4、MySQL 5.7.44 都是宝塔源码编译的（`/www/server/php/82`、`/www/server/nginx`、`/www/server/mysql`），`rpm -q php nginx` 直接报"未安装"。旧脚本的"核心组件"清单写着 `php|nginx|mysql` 前缀，实际只匹配到 `mysql-common`/`mysql-libs` 两个**客户端库**——真正跑业务的三个组件一个都没覆盖。也就是说，那份清单看着覆盖了业务组件，其实一个都没覆盖。
+
+### 做法一：CVE 差集（不依赖发行版公告）
+
+既然仓库不给公告，就从包自带的变更记录里算。每个 RPM 的 changelog 都写着这版修了哪些 CVE：
+
+- 已装版 changelog（`rpm -q --changelog <pkg>`）里的 CVE 集合 = **已经打上的**
+- 可更新版 changelog（`dnf repoquery --latest-limit 1 --changelog <pkg>`）里的 CVE 集合 = **打上以后会修掉的**
+- 两者差集 = **这台机器装了、但还没打上的 CVE**
+
+实测能对上（升级前）：
+
+| 包 | 已装 → 可更新 | 差集出的 CVE |
+| --- | --- | --- |
+| openssl-libs | 3.0.12-27.oc9 → -28 | CVE-2026-54874、CVE-2026-63072、CVE-2026-63076 |
+| glibc | 2.38-49.oc9 → -49.oc9.2 | CVE-2026-6368、CVE-2026-6791 |
+| sudo | 1.9.15p5-6 → -7 | CVE-2026-96512 |
+| krb5-libs | 1.21.2-8 → -10 | 15 个 |
+| expat | 2.6.4-5 → -11 | 8 个 |
+
+这个口径的好处是不需要任何外部依赖：不要 updateinfo、不要联网漏洞库、不要扫描器，只读包自带的记录。坏处是只覆盖厂商写进 changelog 的 CVE（见"已知边界"）。
+
+**不设"安全敏感包"白名单。** 这是本章最重要的一个教训。第一版按包名前缀挑"安全上出事会出事"的那批（openssl/glibc/kernel/ssh/sudo…）去算差集，看着合理，实测漏报：
+
+| 白名单外的包 | 未打 CVE |
+| --- | --- |
+| mysql-common / mysql-libs | 各 1 个 |
+| rsyslog | 5 个 |
+| bind-libs | 6 个 |
+
+安全项上**漏报比误报严重得多**：误报只是多看一眼，漏报是"以为打完了"。所以改成对**全部**待更新包做差集——145 个包扫出 91 个包、94 个 CVE。代价是慢（每包约 0.9 秒，全量 2 分 20 秒），但 cron 一天一次，这个代价换"不漏报"值得；web 侧只读结果文件，不受影响。
+
+### 做法二：业务组件单列（biz）
+
+`patch_state.json` 增加 `biz` 字段，采的是**正在跑的那份二进制**报的版本，不是 rpm 数据库里的（rpm 里没有它们）：
+
+- PHP：`/www/server/php/*/bin/php -v`
+- nginx：`/www/server/nginx/sbin/nginx -v`
+- MySQL：`/www/server/mysql/bin/mysqld --version`
+- 面板：`class/common.py` 里的 `g.version`（这台机器没有 `data/version.pl`，实测只有这一处）
+
+页面与自评都明确写：这四个不在 dnf 体系内，补丁路径是**面板/源码升级**，不是 dnf。不写清楚的话，dnf 的"待更新 0 个"会被读成"所有组件都是最新"。
+
+### 做法三：把补丁真打上
+
+口径有了，动作也得有。按差集先升 58 个安全敏感组件（openssl 3.0.12-27→-28、glibc 2.38-49→-49.2、sudo 1.9.15p5-6→-7、expat 2.6.4-5→-11、krb5 1.21.2-8→-10、openssh 9.3p2-15→-16、systemd 255-20.ap.3→ap.10、python3 3.11.6-30→-31、util-linux 2.39.1-13→-15 等），随后把剩余 145 个一并升到仓库最新。
+
+结果：**未打 CVE 62+94 → 0，全库待更新 216 → 0，采集耗时 2 分 20 秒 → 2 秒**（没有待更新包就不抓 changelog）。
+
+冒烟（升级后逐项实测）：站点 `login.php` 200；`nginx/mysqld/php-fpm-82/bt` 四个服务 active；PHP 8.2.33 / nginx 1.30.4 / MySQL 5.7.44 版本**不变**（源码组件确实没被 dnf 动到，反过来印证了盲区）；登录 302、`api.php?act=reg_stats` 返回正常；`sshd` 升级后重启，22 端口在听、`sshd -t` 通过、会话接口仍可用。
+
+### 踩坑
+
+- **`%{changelog}` 在 `repoquery --qf` 里不被替换**，会原样打印 `%{changelog}` 字面量。想批量取 changelog 只能用 `--changelog` 参数，不能用 queryformat。
+- **`--changelog` 不带 `--latest-limit 1` 会把多个版本的 changelog 串在一起**（同一 CVE 出现两次，还夹着老版本的条目）。必须限最新版。
+- **版本比较不能用 `sort -V`。** glibc 装的是 `2.38-49.oc9`、公告头写的是 `2.38-49.2`，`sort -V` 按"数字排在字母前"判 `49.2 < 49.oc9`，于是把新版本的 CVE 判成"已装"→ 直接漏报。改用**集合差集**（可更新版 CVE 集减已装版），绕开版本算术，也不再依赖 dist tag 的写法。
+- **白名单漏报**（见上）。前缀匹配看着"精准"，实际是猜。
+- **`--security` 假干净**（见上）。缺元数据时它报"无安全更新"，而不是报"不知道"。
+- **面板版本不在 `data/version.pl`**。这台机器上那份文件不存在，`grep` 遍之后只有 `class/common.py` 的 `g.version = '11.8.0'` 一处。
+- **发行版身份不能照 `os-release` 抄。** 升级完成后 `os-release` 的 `PRETTY_NAME` 从 "CentOS Stream 9" 变成了 "OpenCloudOS 9.6"——一查才发现这台机器**本来就是 OpenCloudOS**：`opencloudos-release-9.6` 在位、`centos-stream-release` 根本没装，此前写的 "CentOS Stream 9" 是旧 release 包的残留值。所以口径要写"仓库实际是 OpenCloudOS 镜像 + `os-release` 实时值"，两者对不上时说清来源，别把残留值当事实——这正是"补丁状态由采集脚本读实时值、不在文档里写死"的又一个理由。
+
+### 验收
+
+- 采集：`patch_state.json` 含 `updateinfo`(0)、`cve_pkgs`、`cve_total`、`cve_samples`、`sec_pkgs`、`biz`(php/nginx/mysql/panel)；升级后 `cve_total=0`、`total=0`
+- 自评：该项由"部分满足"转为**满足**，`ev` 写入口径（不取 `--security`、changelog 差集、全量扫不设白名单、58+145 个组件的升级清单），`gap` 写入剩余边界
+- 安全中心 KPI：「安全补丁未打 · 无」「业务组件版本 · PHP 8.2.33 · nginx 1.30.4 · MySQL 5.7.44 · 面板 11.8.0」；补丁面板显示"安全补丁已打齐"、口径说明、业务组件行
+- 巡检台账：新增「安全补丁」项（按未打 CVE 报警，不按待更新总数——145 个功能更新天天报警等于没报警）与「业务组件版本」项
+- `verify.sh` 第 37 组十七项，本地与服务器均 `RESULT: PASS（0 项失败）`
+
+### 已知边界
+
+- **changelog 只覆盖厂商写明的 CVE。** 没写进变更记录的漏洞看不到——没有联网 CVE 库比对，也没有漏洞扫描器（等保二级不强制，三级才要求）。这一层是"能看见大部分"，不是"能看见全部"。
+- **内核已装新版本但未重启。** 内核侧 CVE 修复要重启才生效，排维护窗口（本次不重启：门诊在营业时段）。
+- **业务组件到期是另一类问题。** PHP 8.2 上游安全支持到 2026-12-31、MySQL 5.7 上游 2023-10 已停更，这两项到期后只能升大版本（PHP 8.3/8.4、MySQL 8.0），属兼容性评估范围，补丁解决不了。
+- **仍然不自动装。** 本机是 OpenCloudOS 9.6（滚动更新的发行版），`dnf upgrade` 可能连带动到 PHP/MySQL，所以 cron 只报不装，装不装由人在窗口里定；本次是人工执行的两次升级。
+- **同一 CVE 会在多个子包明细里重复出现**（固件包、vim 子包共用同一份变更记录），`cve_total` 按唯一号计数，明细按包列，两者不相等是正常的。

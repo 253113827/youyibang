@@ -2601,3 +2601,26 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 文件与密钥仍同机，root 两个都改仍能瞒；彻底解决要独立日志服务器（等保三级建议，二级非必需）
 - 内容禁改是"拒绝改"不是"改不了"：有 UPDATE 权限的人都能显式放行；恶意篡改仍由链+签名+库外锚兜
 - 锚点文件"落后"是常态（网页写入没锚上时），属保护降级，cron 每日补写
+
+### 补丁与漏洞口径（`act=sec_stats` 的 `patch` 字段）
+
+补丁状态由 cron 每日采集（`scripts/patch_scan.sh` → `/www/backup/yyb/patch_state.json`，站点根之外），页面只读文件。字段：
+
+```json
+{"patch": {"scanned": true, "at": "2026-12-03 07:30:18", "os": "CentOS Stream 9",
+  "total": 0, "samples": [], "core_total": 0, "core": [],
+  "updateinfo": 0,
+  "cve_pkgs": 0, "cve_total": 0, "cve_samples": [], "sec_pkgs": [],
+  "biz": {"php": "8.2.33", "nginx": "1.30.4", "mysql": "5.7.44", "panel": "11.8.0"},
+  "note": "安全补丁已打齐（未发现未打 CVE；全库待更新 0 个功能更新）"}}
+```
+
+- `updateinfo`：仓库有没有安全公告元数据。**0 = 没有**（本机仓库是 OpenCloudOS 9 镜像，`repodata` 不带 updateinfo）。此时 `dnf check-update --security` 恒报"无安全更新"，是缺数据不是真干净——**不要拿它的结论当判定**。
+- `cve_total` / `cve_pkgs`：**未打 CVE** 的个数与分布包数。口径是 RPM changelog 差集（可更新版 changelog 的 CVE 集合减已装版的），只读包自带记录，不需要 updateinfo、不需要联网漏洞库。全量扫全部待更新包，不设"安全敏感包"白名单（白名单会漏报：实测白名单外的 `mysql-common`/`rsyslog`/`bind-libs` 各有 1~6 个未打 CVE）。
+- `sec_pkgs`：明细，每项 `{"n":包名,"i":已装版本,"a":可更新版本,"cve":个数,"cves":[…]}`。同一 CVE 会在多个子包（固件包、vim 子包）里重复出现，`cve_total` 按唯一号计数，两者不相等是正常的。
+- `biz`：业务组件的**真实二进制版本**。这四个不在 dnf 体系内（宝塔源码编译，`rpm -q php nginx` 报未安装），dnf 计数永远不含它们；升级路径是面板/源码，不是 `dnf`。
+- 采集失败不写假数据：保留上一份状态并在 `/var/log/yyb_patch.log` 记 FAIL，页面按"过期"处理。
+
+判定口径：`ok=true` 仅当 `cve_total=0` 且采集未过期——**不再按"待更新总数为 0"判**（滚动发行版永远有功能更新，按总数判会永远"部分满足"，那个结论没有信息量）。
+
+**已知边界**：changelog 只覆盖厂商写明的 CVE，没写进变更记录的漏洞看不到（没有联网 CVE 库比对、没有扫描器，等保二级不强制）；内核新版本装完要重启才生效；PHP 8.2 上游安全支持到 2026-12-31、MySQL 5.7 上游 2023-10 已停更，到期只能升大版本；仍然不自动装（本机是 OpenCloudOS 9.6 滚动更新的发行版，`dnf upgrade` 可能连带动到 PHP/MySQL），cron 只报不装，装不装由人在窗口里定。

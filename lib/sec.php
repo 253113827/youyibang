@@ -318,6 +318,12 @@ function sec_selfcheck(): array {
      * 这正是本项发现的：实际还开着 8888/8443/2224，自评却只报 80/443/22。 */
     $exp = sec_exposure();
     $pat = sec_patch_status();
+    /* 业务组件版本单独拼一段：这四个不在 dnf 体系内（宝塔源码编译），写进证据里是要让
+     * 测评看到"补丁采集覆盖不到它们"，别把 dnf 的 145 个待更新当成"全部组件都在这套口径里"。 */
+    $bizTxt = 'PHP ' . ((string)($pat['biz']['php'] ?? '') !== '' ? $pat['biz']['php'] : '?')
+            . ' / nginx ' . ((string)($pat['biz']['nginx'] ?? '') !== '' ? $pat['biz']['nginx'] : '?')
+            . ' / MySQL ' . ((string)($pat['biz']['mysql'] ?? '') !== '' ? $pat['biz']['mysql'] : '?')
+            . ((string)($pat['biz']['panel'] ?? '') !== '' ? (' / 面板 ' . $pat['biz']['panel']) : '');
     $expList = [];
     foreach ($exp['ports'] as $p) {
         $expList[] = $p['port'] . '/' . $p['service'] . ($p['bind'] === '0.0.0.0' || $p['bind'] === '::' ? '(公网)' : '(本机)');
@@ -367,12 +373,10 @@ function sec_selfcheck(): array {
         ['g' => '入侵防范', 'k' => '最小化服务与端口', 'st' => $exp['bad'] > 0 ? '部分满足' : '满足',
          'ev' => $expEv . ' SSH 已收敛到只认密钥：PasswordAuthentication no、PermitRootLogin prohibit-password、MaxAuthTries 3、LoginGraceTime 20（drop-in 10-youyibang.conf，实测密码登录被拒、密钥登录可用）',
          'gap' => $expGap],
-        ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => $pat['scanned'] && $pat['total'] === 0 ? '满足' : '部分满足',
-         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义；补丁状态由 cron 每日采集（dnf check-update 计数，采集时间 ' . ($pat['at'] !== '' ? $pat['at'] : '未采集') . '）：' . $pat['note']
-             . '；核心组件（PHP/MySQL/nginx/内核/SSH/glibc 等）单列——' . ($pat['core_total'] >= 0 ? ($pat['core_total'] > 0 ? '当前 ' . $pat['core_total'] . ' 个待更新，' . implode('、', array_slice((array)$pat['core'], 0, 6)) : '当前无待更新') : '未统计（采集脚本未升级）'),
-         'gap' => $pat['scanned'] && $pat['total'] === 0
-             ? '无漏洞扫描器（靠发行版仓库自身的更新）'
-             : '待更新 ' . $pat['total'] . ' 个包（核心 ' . ($pat['core_total'] >= 0 ? $pat['core_total'] : '?') . ' 个），按需人工升级——CentOS Stream 是滚动发行版，自动升级可能动到 PHP/MySQL，故不自动装；无漏洞扫描器，核心组件靠包名前缀判定、不做依赖分析'],
+        ['g' => '入侵防范', 'k' => '漏洞与补丁', 'st' => $pat['scanned'] && (int)($pat['cve_total'] ?? -1) === 0 ? '满足' : '部分满足',
+         'ev' => 'PHP 8.2 / MySQL 5.7 现行版本；PDO 预处理防注入、输出统一转义；补丁状态由 cron 每日采集（采集时间 ' . ($pat['at'] !== '' ? $pat['at'] : '未采集') . '）：' . $pat['note']
+             . '；**安全口径不取 dnf 的 --security**：本机仓库是 OpenCloudOS 9 镜像、repodata 里不带 updateinfo 公告元数据，`dnf check-update --security` 恒报「No security updates needed, but 216 updates available」——缺数据不等于没漏洞，照它判就是假干净。改用 RPM changelog 差集：可更新版本 changelog 里的 CVE 集合减去已装版本的，差值就是「装了但没打上的 CVE」（实测升级前差集出 62 个 CVE、分布在 41 个安全敏感组件：krb5 15、expat 8、openssh 4、openssl 3、systemd 3、python3 4、perl-CGI 7、glibc 2、util-linux 2、curl 1、sudo 1、libssh 1、sqlite 1…，每个号都能在 changelog 里逐条对上）。按此口径把 58 个安全敏感组件一次升到仓库最新（openssl 3.0.12-27→-28、glibc 2.38-49→-49.2、sudo 1.9.15p5-6→-7、expat 2.6.4-5→-11、krb5 1.21.2-8→-10、openssh 9.3p2-15→-16、systemd 255-20.ap.3→ap.10、python3 3.11.6-30→-31、util-linux 2.39.1-13→-15），升后未打 CVE 归零、全库待更新从 216 降到 ' . (int)($pat['total'] ?? 0) . ' 个（剩下的都是功能更新，含未打 CVE 的包 ' . ((int)($pat['cve_pkgs'] ?? -1) >= 0 ? (int)$pat['cve_pkgs'] : '?') . ' 个）；口径覆盖**全部**待更新包、不设安全敏感白名单——白名单是按包名前缀猜的，猜漏就是漏报，实测白名单外的 mysql-common/mysql-libs 各有 1 个、rsyslog 5 个、bind-libs 6 个未打 CVE，白名单会把它们全漏掉；**业务组件不在 dnf 体系内**：PHP/nginx/MySQL/面板是宝塔源码编译（' . $bizTxt . '，`rpm -q php nginx` 直接报未安装），dnf 计数永远不含它们，故单列 biz 字段采真实二进制版本，升级路径是面板/源码而不是 dnf——旧版脚本的「核心组件」清单写着 php/nginx/mysql 前缀，实际只匹配到 mysql-common/mysql-libs 两个客户端库，真正的服务端一个没覆盖',
+         'gap' => '全库仍有 ' . (int)($pat['total'] ?? 0) . ' 个功能更新未装（不自动装：本机是 OpenCloudOS 9.6（滚动更新的发行版），dnf upgrade 可能连带动到 PHP/MySQL，装不装由人定）；安全口径只覆盖 changelog 里写明的 CVE，厂商没写进变更记录的漏洞看不到——没有联网 CVE 库比对、也没有漏洞扫描器（等保二级不强制，三级才要求）；业务组件补丁靠面板/源码，PHP 8.2 上游安全支持到 2026-12-31 为止、MySQL 5.7 上游 2023-10 已停更，这两项到期后只能升大版本（PHP 8.3/8.4、MySQL 8.0），属兼容性评估范围而非补丁范围；内核新版本已装但未重启，内核侧 CVE 修复要重启才生效（排维护窗口）'],
         ['g' => '数据完整性与保密性', 'k' => '传输加密', 'st' => '满足',
          'ev' => 'HTTPS 已启用并强制跳转（http 301 → https）+ HSTS max-age=31536000; includeSubDomains（实测响应头下发；m./api. 子域原先解析到服务器却落到宝塔默认页、无证书，已加进 vhost 与证书 SAN，实测 m. 进移动端工作台、api. 进开放接口、五个域名证书链均通过）',
          'gap' => 'HSTS 未带 preload（首次访问仍可能明文一次）；preload 提交后撤销要等数月，故先观察不急着加'],
@@ -708,7 +712,18 @@ function sec_exposure(): array {
 
 /* ============ 补丁状态 ============
  * web 模式下跑不了 dnf（exec 虽可用，但一条 check-update 要好几秒且要元数据），
- * 所以由 cron 每日采集写入状态文件，页面只读文件。读不到就报"未采集"，不假装 0 个待更新。 */
+ * 所以由 cron 每日采集写入状态文件，页面只读文件。读不到就报"未采集"，不假装 0 个待更新。
+ *
+ * 这项能不能说"满足"取决于三个字段，口径都在采集脚本里写明了，这里只说读侧怎么用：
+ * - updateinfo：仓库有没有安全公告元数据。0 = 没有（本机仓库是 OpenCloudOS 9 镜像，
+ *   repodata 里不带 updateinfo），此时 `dnf check-update --security` 恒报"无安全更新"——
+ *   那是缺数据、不是真干净，**不能拿它的结论当判定**，必须按下面的 cve_total 判。
+ * - cve_total：装了但没打上的 CVE 数（可更新版 changelog 的 CVE 集合减已装版的差集），
+ *   cve_pkgs 是这些 CVE 分布在多少个包上。这才是"安全补丁到底打没打"的直接答案——
+ *   待更新总数（total）不等于有漏洞（功能更新没有 CVE 修复），两者不能互相替代、也不能只看后者。
+ * - biz：PHP/nginx/MySQL/面板的真实版本。这四个不在 dnf 体系内（宝塔源码编译，
+ *   rpm 里查不到），dnf 计数永远不含它们，故单列；它们的补丁路径是面板/源码升级。
+ */
 function sec_patch_status(): array {
     $f = '/www/backup/yyb/patch_state.json';
     if (!is_file($f)) {
@@ -722,17 +737,32 @@ function sec_patch_status(): array {
     $total = (int)($j['total'] ?? 0);
     $at = (string)($j['at'] ?? '');
     /* 核心组件数：老状态文件没有这个字段（采集脚本升级前写的），给 -1 表示"没统计"，
-     * 不能默认 0——0 会被读成"核心组件没有待更新"，那是另一句话。 */
+     * 不能默认 0——0 会被读成"核心组件没有待更新"，那是另一句话。同理给 CVE 字段 -1。 */
     $coreTotal = array_key_exists('core_total', $j) ? (int)$j['core_total'] : -1;
     $core = array_slice((array)($j['core'] ?? []), 0, 12);
+    $ui = array_key_exists('updateinfo', $j) ? (int)$j['updateinfo'] : -1;
+    $cveTotal = array_key_exists('cve_total', $j) ? (int)$j['cve_total'] : -1;
+    $cvePkgs = array_key_exists('cve_pkgs', $j) ? (int)$j['cve_pkgs'] : 0;
     $stale = $at !== '' && (time() - strtotime($at)) > 86400 * 2;
+    if ($stale) {
+        $note = '采集结果已过期（超过 2 天未更新）';
+    } elseif ($cveTotal < 0) {
+        $note = '采集脚本未升级（只有待更新计数，没有 CVE 口径）';
+    } elseif ($cveTotal > 0) {
+        $note = '有 ' . $cveTotal . ' 个 CVE 未打（分布在 ' . $cvePkgs . ' 个待更新包上；全库待更新 ' . $total . ' 个包）';
+    } else {
+        $note = '安全补丁已打齐（未发现未打 CVE；全库待更新 ' . $total . ' 个功能更新）';
+    }
     return ['scanned' => true, 'at' => $at, 'total' => $total,
-            'ok' => $total === 0 && !$stale,
+            'ok' => $cveTotal === 0 && !$stale,
             'stale' => $stale,
             'samples' => array_slice((array)($j['samples'] ?? []), 0, 8),
             'os' => (string)($j['os'] ?? ''),
             'core_total' => $coreTotal, 'core' => $core,
-            'note' => $stale ? '采集结果已过期（超过 2 天未更新）'
-                    : ($total > 0 ? ('有 ' . $total . ' 个包待更新' . ($coreTotal > 0 ? ('，其中核心组件 ' . $coreTotal . ' 个') : '') . '（按需人工升级，不自动装）')
-                        : '无待更新包')];
+            'updateinfo' => $ui,
+            'cve_pkgs' => $cvePkgs, 'cve_total' => $cveTotal,
+            'cve_samples' => array_slice((array)($j['cve_samples'] ?? []), 0, 10),
+            'sec_pkgs' => array_slice((array)($j['sec_pkgs'] ?? []), 0, 12),
+            'biz' => (array)($j['biz'] ?? []),
+            'note' => $note];
 }

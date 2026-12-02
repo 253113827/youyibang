@@ -639,7 +639,7 @@ if grep -qF '实时盘点监听面' lib/sec.php || grep -qF '监听面来自 cro
 # 只看真实代码，注释里引用原文（"写死的对外仅 80/443 迟早脱节"）不算
 if grep -vE '^[[:space:]]*#' lib/sec.php | grep -qF '对外仅 80/443'; then bad "自评里还留着「对外仅 80/443」的死文案"; else ok "自评无「对外仅 80/443」死文案"; fi
 # 补丁只采集不自动装，理由要写在代码里（否则下一个人会以为漏了自动化）
-if grep -qF '不自动安装' sec.php && grep -qF '滚动发行版' scripts/patch_scan.sh; then ok "补丁口径写明「只采集不自动装」及原因"; else bad "补丁口径没写明"; fi
+if grep -qF '不自动安装' sec.php && grep -qE '滚动(发行版|更新的发行版)' scripts/patch_scan.sh; then ok "补丁口径写明「只采集不自动装」及原因"; else bad "补丁口径没写明"; fi
 
 echo "== 26. 登录失败处理（用户名维度 + 来源 IP 维度）=="
 # 历史缺陷：锁定只按用户名计数，同一来源换个账号名继续猜就不受约束——扫描器正是这么干的。
@@ -746,8 +746,8 @@ echo "== 30. 补丁状态分类（216 个这个数字没有可操作性）=="
 if grep -qF "CORE_PAT=" scripts/patch_scan.sh && grep -qF 'kernel' scripts/patch_scan.sh && grep -qF 'nginx' scripts/patch_scan.sh; then ok "采集脚本有核心组件前缀清单"; else bad "采集脚本没区分核心组件"; fi
 if grep -qF '"core_total":%s' scripts/patch_scan.sh && grep -qF '"core":%s' scripts/patch_scan.sh; then ok "状态文件写核心组件数与清单"; else bad "状态文件没写核心组件"; fi
 # 老状态文件没有 core_total：给 -1 表示"未统计"，不能默认 0（0 会被读成"核心组件无需更新"）
-if grep -qF "array_key_exists('core_total'" lib/sec.php && grep -qF '未统计' lib/sec.php; then ok "缺字段时报未统计（不假报 0）"; else bad "缺字段时当成 0（假报无需更新）"; fi
-if grep -qF '核心组件' sec.php && grep -qF "'核心组件补丁'" sec.php; then ok "页面有核心组件补丁 KPI 与清单"; else bad "页面看不到核心组件"; fi
+if grep -qF "array_key_exists('core_total'" lib/sec.php && grep -qF "array_key_exists('cve_total'" lib/sec.php && grep -qF '$cveTotal < 0' lib/sec.php; then ok "缺字段时给 -1 不假报 0（老状态文件不会被读成无需更新）"; else bad "缺字段时当成 0（假报无需更新）"; fi
+if grep -qF '核心组件：' sec.php && grep -qF 'core_total' sec.php; then ok "页面有核心组件清单（补丁面板，按前缀判定不做依赖分析）"; else bad "页面看不到核心组件"; fi
 if grep -qF '核心组件' lib/sec.php; then ok "自评证据写明核心组件单列"; else bad "自评没提核心组件"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if grep -qF '"core_total"' /www/backup/yyb/patch_state.json; then ok "线上状态文件已含核心组件分类"; else bad "线上状态文件仍是旧格式（重跑 scripts/patch_scan.sh）"; fi
@@ -922,6 +922,40 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 改链/签名维护列必须放行（回填脚本要靠它）
     OKC=$(mysql -uyouyibang -pxiaomao youyibang -e "SET @id=(SELECT MAX(id) FROM audit_logs); UPDATE audit_logs SET row_hash=row_hash WHERE id=@id;" 2>&1 | grep -c "ERROR")
     if [ "${OKC:-1}" = "0" ]; then ok "线上改链/签名维护列放行（回填脚本能跑）"; else bad "线上改链列也被拒（回填脚本会坏）"; fi
+fi
+
+echo "== 37. 漏洞与补丁（安全公告口径 + 业务组件盲区）=="
+# 缺口：原来这条判的是"待更新总数为 0 才算满足"——CentOS Stream 是滚动发行版，这个条件永远
+# 不成立，于是整项被永久钉在"部分满足"；更要紧的是 216 个待更新里混着功能更新与安全更新，
+# 测评问"有没有安全补丁没打"根本答不清。这一组把口径换成"未打 CVE"，并补两个盲区：
+# ① 不信 dnf 的 --security：本机仓库是 OpenCloudOS 9 镜像、不带 updateinfo，它恒报"无安全更新"，
+#    那是缺数据不是真干净，照它判就是假干净；
+# ② 未打 CVE 用 RPM changelog 差集（可更新版减已装版），且全量扫不设白名单——白名单会漏报；
+# ③ 业务组件 PHP/nginx/MySQL/面板是源码编译、不在 dnf 体系内，单列 biz 字段。
+if grep -qF 'updateinfo list --available' scripts/patch_scan.sh; then ok "先探仓库有没有安全公告元数据（不盲信 --security）"; else bad "没探 updateinfo 元数据，等于盲信 --security"; fi
+if ! grep -qE '\$\(dnf[^)]*check-update --security' scripts/patch_scan.sh; then ok "不拿 --security 的结论当判定（缺元数据时会假干净）"; else bad "仍在用 --security 判定（假干净）"; fi
+if grep -qF 'comm -23' scripts/patch_scan.sh && grep -qF -e '--changelog' scripts/patch_scan.sh; then ok "未打 CVE 走 changelog 差集（可更新版减已装版）"; else bad "没有 changelog 差集，算不出未打 CVE"; fi
+if ! grep -qF 'SEC_PAT' scripts/patch_scan.sh; then ok "CVE 提取全量扫（不设安全敏感白名单）"; else bad "还在用白名单（实测会漏掉 mysql-common/rsyslog/bind-libs）"; fi
+if grep -qF 'biz_pick' scripts/patch_scan.sh && grep -qF '/www/server/php' scripts/patch_scan.sh; then ok "业务组件采真实二进制版本（源码编译，dnf 看不到）"; else bad "业务组件没采集，dnf 计数会被当成全覆盖"; fi
+if grep -qF 'g\.version' scripts/patch_scan.sh; then ok "面板版本从 class/common.py 取（data/version.pl 这台没有）"; else bad "面板版本取不到"; fi
+if grep -qF "'cve_total' =>" lib/sec.php && grep -qF "'cve_pkgs' =>" lib/sec.php && grep -qF "'updateinfo' =>" lib/sec.php && grep -qF "'biz' =>" lib/sec.php; then ok "读侧暴露 CVE 口径与业务组件"; else bad "读侧缺 CVE/业务组件字段"; fi
+if grep -qF "(int)(\$pat['cve_total'] ?? -1) === 0 ? '满足'" lib/sec.php; then ok "自评按「无未打 CVE」判满足（不再按待更新总数）"; else bad "自评还按待更新总数判，滚动发行版永远部分满足"; fi
+if grep -qF '安全补丁未打' sec.php && grep -qF '业务组件版本' sec.php; then ok "安全中心有未打 CVE 与业务组件两块"; else bad "安全中心看不到未打 CVE"; fi
+if grep -qF '安全补丁' lib/patrol.php; then ok "巡检按未打 CVE 报警（不按待更新总数）"; else bad "巡检还按待更新总数报警"; fi
+if grep -qF '第五十章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF 'changelog' docs/security-policy.md; then ok "制度文档写入 CVE 差集口径"; else bad "制度没写口径（测评看不到你怎么算的）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    for k in cve_total cve_pkgs updateinfo biz; do
+        if grep -qF "\"$k\":" /www/backup/yyb/patch_state.json; then ok "线上状态文件含 ${k}"; else bad "线上状态文件缺 ${k}"; fi
+    done
+    CV=$(python3 -c "import json;print(json.load(open('/www/backup/yyb/patch_state.json')).get('cve_total'))" 2>/dev/null)
+    if [ "${CV:-x}" = "0" ]; then ok "线上未打 CVE 为 0（安全补丁已打齐）"; else bad "线上还有 ${CV:-取不到} 个未打 CVE"; fi
+    # 业务组件不在 rpm 体系内：这条不是"应该"，是盲区的证据（盲区真存在，biz 字段才不是多余）
+    if ! rpm -q php >/dev/null 2>&1; then ok "业务组件确实不在 dnf 体系内（rpm 里没有 php）"; else bad "php 在 rpm 里，盲区判断失效"; fi
+    BJ=$(python3 -c "import json;d=json.load(open('/www/backup/yyb/patch_state.json'));print(d['biz']['php'])" 2>/dev/null)
+    RV=$(/www/server/php/82/bin/php -v 2>/dev/null | head -1 | awk '{print $2}')
+    if [ -n "${BJ:-}" ] && [ "${BJ:-}" = "${RV:-}" ]; then ok "业务组件版本与真实二进制一致（${BJ}）"; else bad "业务组件版本与二进制不符（状态 ${BJ:-?} / 实际 ${RV:-?}）"; fi
+    if crontab -l 2>/dev/null | grep -qF 'patch_scan.sh'; then ok "线上 cron 每日采集在位"; else bad "线上 cron 没有 patch_scan"; fi
 fi
 
 echo

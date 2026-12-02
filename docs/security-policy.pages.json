@@ -1,7 +1,7 @@
 {
-  "md_sha256": "ce664c9ecb25ef3b8ee4f26e755b6188b121fdac3da8e0e798dd8a5fdaacd5ff",
-  "generated_at": "2026-12-02 06:52:30",
-  "pdf_pages": 10,
+  "md_sha256": "c42c325485bb9941973460bff8288e7077e7521b93b099208280ab63e1b97f79",
+  "generated_at": "2026-12-02 07:59:26",
+  "pdf_pages": 11,
   "pages": {
     "c0": 3,
     "c1": 3,
@@ -9,7 +9,7 @@
     "c3": 4,
     "c4": 7,
     "c5": 7,
-    "c6": 8
+    "c6": 9
   },
   "titles": [
     "一、安全管理制度（总纲）",
