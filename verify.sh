@@ -1266,9 +1266,9 @@ echo "== 48. 会员维度消费/充值趋势与沉睡会员分析（生意在往
 if grep -qF 'function member_trend(PDO $pdo, int $months = 12)' lib/member.php && grep -qF '/* 月份骨架：从本月往前推 N 个月' lib/member.php; then ok "趋势函数在位（月份骨架 PHP 生成，不依赖递归 CTE）"; else bad "缺 member_trend 或骨架生成方式"; fi
 if grep -qF "IFNULL(SUM(CASE WHEN kind='recharge' THEN amount ELSE 0 END),0) AS recharge" lib/member.php && grep -qF "IFNULL(SUM(CASE WHEN kind='consume' THEN -amount ELSE 0 END),0) AS consume" lib/member.php; then ok "充值取正额、消费取负额相反数（同号相加才是净流向）"; else bad "聚合口径不对"; fi
 if grep -qF "'ratio' => \$sumR > 0 ? round(\$sumC / \$sumR, 3) : 0.0" lib/member.php; then ok "消费/充值比值由汇总算出（不逐月四舍五入后再除）"; else bad "比值口径不对"; fi
-if grep -qF 'function member_dormant(PDO $pdo, int $days = 90, int $limit = 200)' lib/member.php && grep -qF "WHERE c.status='active' AND c.balance>0 AND p.is_deleted=0" lib/member.php; then ok "沉睡只算有余额的正常卡（冻结/注销是已处置，不算沉睡）"; else bad "沉睡口径含冻结/注销或漏余额条件"; fi
+if grep -qF 'function member_dormant(PDO $pdo, int $days = 90, int $limit = 200)' lib/member.php && grep -qF "WHERE c.status='active' AND p.is_deleted=0" lib/member.php && grep -qF "AND (c.balance>0 OR EXISTS" lib/member.php; then ok "沉睡只算卡正常的（冻结/注销是已处置），且必须真有「已付未取」（余额或未核销次数）"; else bad "沉睡口径含冻结/注销或漏「已付未取」条件"; fi
 if grep -qF 'if ($gap !== null && $gap < $days) continue;' lib/member.php && grep -qF "\$r['days_gap'] = \$gap;" lib/member.php; then ok "从未消费也算沉睡（显示「从未消费」，不伪装成 0 天）"; else bad "从未消费被漏掉或被当成 0 天"; fi
-if grep -qF 'usort($rows, function ($a, $b) { return (float)$b' lib/member.php && grep -qF "'share' => \$allBal > 0" lib/member.php; then ok "名单按余额降序 + 占正常卡余额比例（先看钱多的）"; else bad "排序或占比缺失"; fi
+if grep -qF 'usort($rows, function ($a, $b) {' lib/member.php && grep -qF "return ((float)\$b['balance'] + (float)\$b['pkg_value'])" lib/member.php && grep -qF "'share' => \$allBal > 0" lib/member.php; then ok "名单按余额 + 卡项折算价值降序 + 占正常卡余额比例（先看欠得多的）"; else bad "排序或占比缺失"; fi
 if grep -qF "case 'member_trend': {" api.php && grep -qF "case 'member_dormant': {" api.php && grep -A1 -F "case 'member_trend': {" api.php | grep -qF "require_perm('member_view')" && grep -A1 -F "case 'member_dormant': {" api.php | grep -qF "require_perm('member_view')"; then ok "两个接口在位且各自第一行就要会员查看权限"; else bad "接口缺失或缺权限校验"; fi
 if grep -qF '会员经营分析' member.php && grep -qF 'async function loadTrend' member.php && grep -qF 'async function loadDormant' member.php; then ok "会员页有经营分析卡片（趋势图 + 沉睡名单）"; else bad "会员页缺分析卡片"; fi
 if grep -qF '纵轴刻度' member.php && grep -qF "const top = Math.ceil(max / nice) * nice" member.php; then ok "趋势图有纵轴刻度（否则只能看出哪个月高、看不出高多少）"; else bad "趋势图缺纵轴刻度"; fi
@@ -1280,9 +1280,9 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 骨架：12 个月连续且严格递增（缺月补 0 的前提是骨架本身不缺）
     TR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $t=member_trend(db(),12); $k=array_column($t["months"],"month"); $ok=(count($k)===12); for($i=1;$i<12;$i++){ $a=explode("-",$k[$i-1]); $b=explode("-",$k[$i]); if((($b[0]*12+$b[1])-($a[0]*12+$a[1]))!==1) $ok=false; } $s=0.0; foreach($t["months"] as $m) $s+=$m["recharge"]; if(abs($s-$t["sum_recharge"])>0.01) $ok=false; if($t["sum_recharge"]>0 && abs($t["ratio"]-$t["sum_consume"]/$t["sum_recharge"])>0.01) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
     if [ "$TR" = "OK" ]; then ok "线上趋势骨架连续 12 个月且汇总自洽（缺月补 0，不会跳月）"; else bad "线上趋势骨架或汇总不自洽（${TR:-空}）"; fi
-    # 沉睡判定：名单里每一条都必须"余额>0"且"从未消费或已超阈值"
-    DM=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $d=member_dormant(db(),90,50); $ok=true; foreach($d["rows"] as $r){ if((float)$r["balance"]<=0) $ok=false; $g=$r["days_gap"]; if($g!==null && $g<90) $ok=false; } if($d["cnt"]>0 && abs($d["balance"]-$d["all_balance"])>0.01 && $d["share"]<=0) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
-    if [ "$DM" = "OK" ]; then ok "线上沉睡名单判定正确（有余额 + 卡正常 + 超阈值或从未消费）"; else bad "线上沉睡名单含不该有的人（${DM:-空}）"; fi
+    # 沉睡判定：名单里每一条都必须真有「已付未取」（余额或未核销次数）且"从未消费或已超阈值"
+    DM=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $d=member_dormant(db(),90,50); $ok=true; foreach($d["rows"] as $r){ if((float)$r["balance"]<=0 && (int)$r["pkg_left"]<=0) $ok=false; $g=$r["days_gap"]; if($g!==null && $g<90) $ok=false; } if($d["cnt"]>0 && abs($d["balance"]-$d["all_balance"])>0.01 && $d["share"]<=0) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
+    if [ "$DM" = "OK" ]; then ok "线上沉睡名单判定正确（有已付未取 + 卡正常 + 超阈值或从未消费）"; else bad "线上沉睡名单含不该有的人（${DM:-空}）"; fi
     # 阈值真的生效：90 天名单必是 30 天名单的子集（放宽天数只会多不会少）
     SUB=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_dormant(db(),90,500); $b=member_dormant(db(),30,500); $ia=array_column($a["rows"],"card_id"); $ib=array_column($b["rows"],"card_id"); echo (count(array_diff($ia,$ib))===0)?"OK":"BAD";' 2>/dev/null)
     if [ "$SUB" = "OK" ]; then ok "线上阈值生效（90 天名单包含于 30 天名单）"; else bad "阈值没起作用（90 天里有 30 天没算的人）"; fi
@@ -1336,6 +1336,40 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 自评分数与结论仍在（文案改写不该把结论也改掉）
     SC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $c=sec_check_summary(sec_selfcheck()); echo (int)$c["count"]["满足"]."/".(int)$c["count"]["部分满足"]."/".(int)$c["count"]["未满足"];' 2>/dev/null)
     if [ "${SC:-x}" = "13/3/0" ]; then ok "线上自评结论未被改写（满足 13 / 部分 3 / 未满足 0）"; else bad "线上自评结论变了（${SC:-空}）"; fi
+fi
+
+echo "== 51. 卡项未核销负债与沉睡口径扩到次数（钱已付、服务未取也是负债）=="
+# 第六十一章把沉睡口径写死为余额>0，并在已知边界里记了「不看卡项剩余次数」。扩口径后
+# 又暴露出买卡项被记成到店消费的故障——症状是名单永远偏少，接口和页面都不报错。
+if grep -qF "AND (l.ref IS NULL OR l.ref NOT LIKE 'PKG%')" lib/member.php; then ok "最近消费排除买卡项那条 consume（否则一年没来只买了卡的人被判成刚消费过）"; else bad "买卡项流水仍在刷新最近消费时间（沉睡名单永远漏人）"; fi
+if grep -qF "c.balance>0 OR EXISTS" lib/member.php && grep -qF "o.times_total>o.times_used" lib/member.php; then ok "沉睡入选条件扩到「余额或未核销次数」（只算未过期）"; else bad "沉睡仍只看余额"; fi
+if grep -qF "AS pkg_left" lib/member.php && grep -qF "AS pkg_value" lib/member.php && grep -qF "\$r['reason'] = (\$bal > 0 && \$pk > 0)" lib/member.php; then ok "名单下发未核销次数与「为何在名单」判据"; else bad "缺 pkg_left/pkg_value/reason"; fi
+if grep -qF "function member_pkg_exposure" lib/member.php && grep -qF "status='expired' AND times_total>times_used" lib/member.php; then ok "卡项负债按可用/将到期/已过期三档分开报"; else bad "缺 member_pkg_exposure 或过期档未单列"; fi
+if grep -qF "price / NULLIF(times_total,0)" lib/member.php; then ok "折算按原价均摊到次数（估值口径，不是退款承诺）"; else bad "折算口径不明"; fi
+if grep -qF "case 'member_pkg_exposure':" api.php && grep -A1 -F "case 'member_pkg_exposure': {" api.php | grep -qF "require_perm('member_view')"; then ok "接口 member_pkg_exposure 权限 member_view"; else bad "接口缺失或权限不对"; fi
+if grep -qF "未核销次数（已付未取）" member.php && grep -qF "为何在名单" member.php; then ok "页面有卡项负债卡片与「为何在名单」列"; else bad "页面缺卡项负债区块或名单列"; fi
+if grep -qF ".tag{display:inline-block" member.php; then ok ".tag 有样式定义（原先裸文字挤成一行）"; else bad ".tag 无样式，判定结果会和相邻列混在一起"; fi
+if grep -qF '第六十四章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '卡项未核销负债与沉睡口径扩到次数' docs/api.md && grep -qF 'member_pkg_exposure' docs/api.md; then ok "接口文档写清口径变更"; else bad "接口文档缺本章"; fi
+if grep -qF '卡项未核销负债与沉睡口径扩到次数' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为回归：找出「消费流水全部是买卡项」且还有未核销次数的卡——旧口径会把它们判成
+    # 刚消费过、永远不进名单。阈值放到最大天数，只要口径对就必须全部命中。
+    PK=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $ids=$p->query("SELECT c.id FROM member_cards c WHERE c.status=\"active\" AND EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\") AND NOT EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\" AND (l.ref IS NULL OR l.ref NOT LIKE \"PKG%\")) AND EXISTS(SELECT 1 FROM member_package_orders o WHERE o.patient_id=c.patient_id AND o.status=\"active\" AND o.times_total>o.times_used AND (o.valid_until IS NULL OR o.valid_until>=CURDATE()))")->fetchAll(PDO::FETCH_COLUMN); if(!$ids){ echo "NOSAMPLE"; exit; } $d=member_dormant($p,3650,500); $h=[]; foreach($d["rows"] as $r) $h[(int)$r["card_id"]]=1; $m=0; foreach($ids as $i) if(!isset($h[$i])) $m++; echo $m===0 ? "OK(" . count($ids) . ")" : ("BAD:" . $m);' 2>/dev/null)
+    case "${PK:-x}" in
+        OK*) ok "线上「只买过卡、没到店」的卡全部进名单（${PK} 张样本）" ;;
+        NOSAMPLE) ok "线上无样本（当前没有只买卡没到店的卡），口径已写进 SQL" ;;
+        *) bad "线上仍有只买卡没到店的卡漏在名单外（${PK:-空}）" ;;
+    esac
+    # 负债口径自洽：接口数字必须等于按同一口径直接算出的数字（防止漏档或串档）
+    EX=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $w="status=\"active\" AND times_total>times_used AND (valid_until IS NULL OR valid_until>=CURDATE())"; $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE $w")->fetchColumn(); $v=round((float)$p->query("SELECT IFNULL(SUM((times_total-times_used)*price/NULLIF(times_total,0)),0) FROM member_package_orders WHERE $w")->fetchColumn(),2); $x=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE status=\"expired\" AND times_total>times_used")->fetchColumn(); echo ($e["times"]===$t && abs($e["value"]-$v)<0.01 && $e["expired_times"]===$x) ? "OK" : "BAD";' 2>/dev/null)
+    if [ "$EX" = "OK" ]; then ok "线上卡项负债数字与口径自洽（次数/折算/过期三档不串）"; else bad "线上卡项负债数字与口径不符（${EX:-空}）"; fi
+    # 名单自洽：每一行都必须真有「已付未取」，reason 必须与之一致
+    DC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $d=member_dormant($p,90,500); $bad=0; foreach($d["rows"] as $r){ $b=(float)$r["balance"]>0; $k=(int)$r["pkg_left"]>0; if(!$b && !$k) $bad++; $want=($b&&$k)?"both":($b?"balance":"pkg"); if($r["reason"]!==$want) $bad++; } echo $bad===0 ? "OK(" . count($d["rows"]) . ")" : ("BAD:" . $bad);' 2>/dev/null)
+    case "${DC:-x}" in
+        OK*) ok "线上沉睡名单每行都有「已付未取」且 reason 自洽（${DC} 行）" ;;
+        *) bad "线上沉睡名单有行没有已付未取，或 reason 与之一致性不成立（${DC:-空}）" ;;
+    esac
 fi
 
 echo

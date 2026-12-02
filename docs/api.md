@@ -1055,7 +1055,8 @@ session_revalidate():
 | `member_pkg_buy` | `member_edit` | 购买卡项，写审计 `member_pkg_buy` |
 | `member_pkg_use` | `member_edit` | 卡项核销，写审计 `member_pkg_use` |
 | `member_trend` | `member_view` | 按月趋势：`months`(1-36，默认 12) → `{months:[{month,recharge,consume,recharge_cnt,consume_cnt,net_out}],sum_recharge,sum_consume,ratio}`；骨架按月补齐，缺月补 0 |
-| `member_dormant` | `member_view` | 沉睡名单：`days`(默认 90) `limit`(默认 200) → `{rows:[{card_no,balance,last_consume,days_gap,...}],cnt,balance,all_balance,share,days}`；`days_gap=null` 表示从未消费 |
+| `member_dormant` | `member_view` | 沉睡名单：`days`(默认 90) `limit`(默认 200) → `{rows:[{card_no,balance,pkg_left,pkg_value,last_consume,days_gap,reason}],cnt,balance,all_balance,pkg_times,pkg_value,share,days}`；`days_gap=null` 表示从未消费，`reason` 为 `balance`/`pkg`/`both` |
+| `member_pkg_exposure` | `member_view` | 卡项未核销负债：`soon_days`(1-180，默认 30) → `{orders,patients,times,value,expiring,expiring_times,expired_times,expired_value,soon_days,list}`；`list` 为 30 天内到期的逐条明细 |
 
 权限矩阵：`member_view` 给 doctor/cashier/pharmacy/assistant；`member_edit` 只给 cashier。
 钱的事只在收费台动，医生和药房看得见但不能改。
@@ -2914,16 +2915,24 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 
 ### `member_dormant`
 - 权限 `member_view`；`days` 默认 90（1–3650），`limit` 默认 200（1–500）。
-- 只取 `status='active' AND balance>0 AND is_deleted=0` 的卡：冻结/注销是已处置状态，不算沉睡。
+- 只取 `status='active' AND is_deleted=0`，且**确有"已付未取"**（`balance>0` 或存在未过期、还有剩余次数的 `active` 卡项）：冻结/注销是已处置状态，不算沉睡；余额和次数都没有的卡也不欠客户什么。
+- `last_consume` 取 `kind='consume'` 里**排除 `ref LIKE 'PKG%'`** 的最大时间：买卡项那条 consume 是从余额扣款，不是到店消费——不排除的话，一年没来只买了张卡的人会被判成刚消费过。
 - 从未消费的卡也算沉睡，返回 `days_gap = null`——页面显示"从未消费"，**不能显示成 0 天**（0 天会被读成"刚来过"）。
-- 名单按余额降序，附 `balance`（沉睡余额合计）、`all_balance`（正常卡余额合计）、`share`（占比）。
-- **只看 `balance`，不看 `points`**：积分不构成预收款负债，并进金额会让"沉淀了多少钱"失去意义。
-- 线上实测：90 天阈值命中 2 人（200 天未消费 1 人 + 从未消费 1 人），余额 700、占正常卡余额 46.67%；切到 30 天命中 3 人（把 60 天未消费那张也算进来），证明阈值生效。90 天名单是 30 天名单的子集。
+- 名单按余额 + 卡项折算价值降序，附 `balance`（沉睡余额合计）、`all_balance`（正常卡余额合计）、`share`（占比）、`pkg_times`/`pkg_value`（未核销次数与折算金额）、`reason`（`balance`/`pkg`/`both`，页面据此显示"有余额/有次数/余额+次数"）。
+- **只看 `balance` 与卡项次数，不看 `points`**：积分不构成预收款负债，并进金额会让"沉淀了多少钱"失去意义。
+- 线上实测（造数）：旧口径（未排除 `PKG` 流水）`cnt=0`——三张测试卡全被买卡流水判成刚消费过；修复后 `cnt=5`，`reason` 覆盖 `both`(余额 20+9 次)/`pkg`(余额 0+5 次)/`balance`(余额 300)，`pkg_times=28`、`pkg_value=2544`，`days_gap` 全为 `null`。
+
+### `member_pkg_exposure`
+- 权限 `member_view`；`soon_days` 取 1–180，默认 30。
+- 三档分开报：可用（`active` 且未过期，`valid_until` 为空视为长期有效）、`soon_days` 天内到期且还有次数、已过期未用完（`status='expired'` 且 `times_total>times_used`）。
+- 折算金额按 `price/times_total × 剩余次数`，是估值不是退款承诺——只用于排序与估量级。
+- 已过期未用完的次数单列一档而不并进"未核销"：那部分已经作废，叫醒他也做不了了，但要说得出浪费了多少。
+- 线上实测（造数）：`orders=4`、`patients=4`、`times=28`、`value=2544`、`expiring=4`、`expiring_times=28`、`expired_times=4`、`expired_value=384`，与造数逐项吻合。
 
 ### 边界
 - 趋势只到月粒度；日粒度需按 `member_logs.created_at` 另查（365 根柱子反而看不出方向）。
-- 沉睡不看卡项剩余次数：`member_pkg` 还有未用完次数的会员即使余额为 0 也不进名单——次数属于另一本账。
-- `member_logs` 暂无 `created_at` 月级索引，量级上万后应加索引或改按月预聚合。
+- 沉睡口径已扩到"余额或未核销次数"（第六十四章），过期未用完的次数不计入 `pkg_left`——那部分在 `member_pkg_exposure` 里单列。
+- `member_logs` 已有 `(kind,created_at)` 与 `(card_id,created_at)` 索引，月级聚合与最近消费查询都有覆盖。
 
 ## 患者隐私剩余四列加密（2026-12-04）
 
@@ -2975,3 +2984,26 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 剩余明文必须写清是哪几类：`cases` 表（早期演示模块）、`import_rows.reason`（系统文案）、`audit_logs.summary`（设计上要能被人读）。
 - 只对账"存储保密"：端口/补丁/备份三条都有实时数据驱动，脱节直接体现在数字上。
 - 不校验定性判断：检查只看有没有点名，说得对不对仍要人看。
+
+## 卡项未核销负债与沉睡口径扩到次数（2026-12-04）
+
+第六十四章。第六十一章做沉睡会员时口径写死为"余额 > 0"，把"钱已付、服务未取"的另一半负债漏在名单外；扩口径后又暴露出买卡项被记成到店消费的故障。
+
+### 沉睡口径变更（`member_dormant`）
+- 入选条件由 `balance>0` 扩为 `balance>0` **或** 存在未过期、还有剩余次数的 `active` 卡项（SQL 用 `EXISTS`，不 `JOIN`，避免一张卡多张卡项时行数翻倍）。
+- `last_consume` 子查询加 `AND (l.ref IS NULL OR l.ref NOT LIKE 'PKG%')`：`member_pkg_buy()` 写的是 `kind='consume'` + `ref='PKG'+订单id`，那是从余额扣款、不是到店消费。
+- 新增返回字段 `pkg_left`、`pkg_value`、`reason`，页面据此显示"未核销次数"与"为何在名单"两列。
+- 排序由"余额降序"改为"余额 + 卡项折算价值降序"。
+
+### 为什么"买卡项"会污染最近消费
+`member_pkg_buy()` 复用 `consume` 流水类型（新增类型要改 enum 和一串统计口径，当时选了复用），区分只能靠 `ref` 前缀。**复用的代价是每个"最近消费"判据都要记得排除它**——这次就是漏了一处，症状表现为沉睡名单永远偏少，接口和页面都不报错。
+
+### 页面
+- 会员页新增「🎫 卡项未核销负债」卡片（四个 KPI：未核销次数、折算金额、`soon_days` 天内到期、已过期未用完 + 到期明细表）。
+- 沉睡名单加"未核销次数""为何在名单"两列。
+- 修了两处样式缺陷：`#pkgBox` 原先用 `.row`/`.tag`，但 `.row` 只在 `.modal` 作用域内定义、`.tag` 根本没有定义——四个数字挤成一行连写。改用页面既有的 `.kpis/.kpi`，并补 `.tag` 样式。
+
+### 边界
+- "到店消费"与"卡项核销"未区分：`member_pkg_use()` 核销时也写 `consume`，目前算到店（人确实来了）；若出现线上核销，口径要跟着改。
+- `ref` 前缀是唯一区分手段，属隐式约定不是约束；当前库里 `ref` 只由系统写入，风险为零。
+- 沉睡名单的折算价值不含过期卡项，与卡项负债卡片口径不同，**不能相加当总负债**。

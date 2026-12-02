@@ -721,41 +721,121 @@ function member_trend(PDO $pdo, int $months = 12): array {
         'ratio' => $sumR > 0 ? round($sumC / $sumR, 3) : 0.0];
 }
 
-/* 沉睡会员：有余额、卡正常、最近一次消费早于 $days 天（或从未消费）。
- * 返回明细 + 汇总（人数、余额合计、占全部余额的比例），页面据此说"沉淀了多少、能唤回多少"。
- * 姓名/电话走取数层解密（列名在白名单里），所以这里不用显式解密。 */
+/* 沉睡会员：卡正常、最近一次消费早于 $days 天（或从未消费），且**还有已付未取的东西**——
+ * 要么卡里有钱，要么卡项还有没做完的次数。
+ *
+ * 口径为什么从"只看余额"扩到"余额或次数"：卡项的钱在购买那一刻就从余额扣走了，
+ * 余额因此变成 0，可服务一次都还没取——按旧口径这种人根本进不了名单，等于把
+ * "钱已付、服务未取"那一半负债漏掉。次数也是预收款，只是记在另一本账上。
+ *
+ * 返回每行的 reason 说明为什么进名单：balance（有钱）/ pkg（有次数）/ both。
+ */
 function member_dormant(PDO $pdo, int $days = 90, int $limit = 200): array {
     $days = max(1, min(3650, $days));
     $limit = max(1, min(500, $limit));
-    $cut = date('Y-m-d H:i:s', time() - $days * 86400);
-    /* 一次性把"有余额的正常卡"连同最近消费时间取出来，再在 PHP 侧按天数筛。
+    /* 一次性把"卡正常且还有已付未取"的卡连同最近消费时间取出来，再在 PHP 侧按天数筛。
      * 不在 SQL 里写 HAVING 子查询的原因：最近消费时间是子查询，重复算两遍没意义；
-     * 且这批卡的数量级（几百到几千）解密后过滤的代价远小于两次全表聚合。 */
+     * 且这批卡的数量级（几百到几千）解密后过滤的代价远小于两次全表聚合。
+     * 卡项剩余次数按"active 且未过期"算——过期没做完的次数不该再算作可唤醒的服务。 */
     $rows = [];
     try {
         $st = $pdo->prepare("SELECT c.id AS card_id, c.card_no, c.level, c.balance, c.points, c.opened_at,
                 p.id AS patient_id, p.name AS patient_name, p.phone AS patient_phone,
-                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='consume') AS last_consume,
-                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='recharge') AS last_recharge
+                /* 最近到店消费：必须排除买卡项那条 consume——卡项购买是从余额扣款，
+                 * 流水记成 consume + ref=PKGxx，但它不是到店消费。不排除的话，一个一年
+                 * 没来、只是买了张卡的人会被判成「刚消费过」，沉睡名单永远漏掉他。 */
+                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='consume'
+                    AND (l.ref IS NULL OR l.ref NOT LIKE 'PKG%')) AS last_consume,
+                (SELECT MAX(l.created_at) FROM member_logs l WHERE l.card_id=c.id AND l.kind='recharge') AS last_recharge,
+                (SELECT IFNULL(SUM(GREATEST(o.times_total-o.times_used,0)),0) FROM member_package_orders o
+                    WHERE o.patient_id=c.patient_id AND o.status='active'
+                      AND (o.valid_until IS NULL OR o.valid_until>=CURDATE())) AS pkg_left,
+                (SELECT IFNULL(SUM(GREATEST(o.times_total-o.times_used,0) * o.price / NULLIF(o.times_total,0)),0)
+                    FROM member_package_orders o
+                    WHERE o.patient_id=c.patient_id AND o.status='active'
+                      AND (o.valid_until IS NULL OR o.valid_until>=CURDATE())) AS pkg_value
             FROM member_cards c JOIN patients p ON p.id=c.patient_id
-            WHERE c.status='active' AND c.balance>0 AND p.is_deleted=0");
+            WHERE c.status='active' AND p.is_deleted=0
+              AND (c.balance>0 OR EXISTS (SELECT 1 FROM member_package_orders o
+                    WHERE o.patient_id=c.patient_id AND o.status='active' AND o.times_total>o.times_used))");
         $st->execute();
         foreach ($st->fetchAll() as $r) {
             $lc = (string)($r['last_consume'] ?? '');
             $gap = $lc === '' ? null : (int)floor((time() - strtotime($lc)) / 86400);
             /* 从未消费 = 沉睡（开卡后一直没动，正是最该唤醒的一批）；有消费但超过天数 = 沉睡 */
             if ($gap !== null && $gap < $days) continue;
+            $bal = (float)$r['balance'];
+            $pk = (int)$r['pkg_left'];
+            if ($bal <= 0 && $pk <= 0) continue;   /* 两种"已付未取"都没有，不算沉睡 */
             $r['days_gap'] = $gap;   /* null 表示从未消费，页面显示"从未消费"而不是"0 天" */
+            $r['reason'] = ($bal > 0 && $pk > 0) ? 'both' : ($bal > 0 ? 'balance' : 'pkg');
             $rows[] = $r;
         }
-    } catch (Throwable $e) { return ['rows' => [], 'cnt' => 0, 'balance' => 0.0, 'days' => $days]; }
-    /* 余额从高到低：先看钱多的——同样是沉睡，五千块的比五十块的更值得打一个电话 */
-    usort($rows, function ($a, $b) { return (float)$b['balance'] <=> (float)$a['balance']; });
-    $bal = 0.0;
-    foreach ($rows as $r) $bal += (float)$r['balance'];
+    } catch (Throwable $e) { return ['rows' => [], 'cnt' => 0, 'balance' => 0.0, 'pkg_times' => 0, 'pkg_value' => 0.0, 'days' => $days]; }
+    /* 排序：折算价值从高到低——余额加未核销次数折价。同样是沉睡，五千块的比五十块的
+     * 更值得打一个电话；只有次数的也一样，那几次是他已经付过钱的服务。 */
+    usort($rows, function ($a, $b) {
+        return ((float)$b['balance'] + (float)$b['pkg_value']) <=> ((float)$a['balance'] + (float)$a['pkg_value']);
+    });
+    $bal = 0.0; $pk = 0; $pkv = 0.0;
+    foreach ($rows as $r) { $bal += (float)$r['balance']; $pk += (int)$r['pkg_left']; $pkv += (float)$r['pkg_value']; }
     $allBal = 0.0;
     try { $allBal = (float)$pdo->query("SELECT IFNULL(SUM(balance),0) FROM member_cards WHERE status='active'")->fetchColumn(); } catch (Throwable $e) {}
     return ['rows' => array_slice($rows, 0, $limit), 'cnt' => count($rows),
         'balance' => round($bal, 2), 'all_balance' => round($allBal, 2),
+        'pkg_times' => $pk, 'pkg_value' => round($pkv, 2),
         'share' => $allBal > 0 ? round($bal / $allBal, 4) : 0.0, 'days' => $days];
+}
+
+/* 卡项未核销总览：已售出、还没做完的次数，按"预付负债"口径统计。
+ *
+ * 为什么单列一份：卡项的钱在购买时就从余额扣走了，于是余额表看着很干净，
+ * 而未核销的次数既不在余额里、也不在积分里——它是另一本账上的负债。只报
+ * "余额合计"等于告诉老板"欠客户这么多"，却漏掉"还欠着这些次服务"。
+ * 折算金额按原价均摊到次数（price/times_total × 剩余次数），是估值不是退款承诺。
+ *
+ * 三个数字分开报：可用的（active 未过期）、即将过期的（30 天内到期）、已过期未用完的
+ * （过期后次数作废，但值得知道有多少"浪费掉了"——它解释客诉，也提示该提前提醒）。
+ */
+function member_pkg_exposure(PDO $pdo, int $soonDays = 30): array {
+    $soonDays = max(1, min(180, $soonDays));
+    $out = ['orders' => 0, 'patients' => 0, 'times' => 0, 'value' => 0.0,
+            'expiring' => 0, 'expiring_times' => 0, 'expired_times' => 0, 'expired_value' => 0.0,
+            'soon_days' => $soonDays, 'list' => []];
+    try {
+        /* 可用：active 且未过期（valid_until 为空视为长期有效） */
+        $r = $pdo->query("SELECT COUNT(*) o, COUNT(DISTINCT patient_id) p,
+                IFNULL(SUM(times_total-times_used),0) t,
+                IFNULL(SUM((times_total-times_used) * price / NULLIF(times_total,0)),0) v
+            FROM member_package_orders
+            WHERE status='active' AND times_total>times_used
+              AND (valid_until IS NULL OR valid_until>=CURDATE())")->fetch();
+        $out['orders'] = (int)$r['o']; $out['patients'] = (int)$r['p'];
+        $out['times'] = (int)$r['t']; $out['value'] = round((float)$r['v'], 2);
+        /* 即将过期：30 天内到期且还有次数——这批该提前打电话，过期就作废 */
+        $r2 = $pdo->query("SELECT COUNT(*) o, IFNULL(SUM(times_total-times_used),0) t
+            FROM member_package_orders
+            WHERE status='active' AND times_total>times_used
+              AND valid_until IS NOT NULL AND valid_until>=CURDATE()
+              AND valid_until<=DATE_ADD(CURDATE(), INTERVAL {$soonDays} DAY)")->fetch();
+        $out['expiring'] = (int)$r2['o']; $out['expiring_times'] = (int)$r2['t'];
+        /* 已过期未用完：次数已经作废，但要说得出"浪费了多少" */
+        $r3 = $pdo->query("SELECT IFNULL(SUM(times_total-times_used),0) t,
+                IFNULL(SUM((times_total-times_used) * price / NULLIF(times_total,0)),0) v
+            FROM member_package_orders
+            WHERE status='expired' AND times_total>times_used")->fetch();
+        $out['expired_times'] = (int)$r3['t']; $out['expired_value'] = round((float)$r3['v'], 2);
+        /* 明细：即将过期的逐条列出（按到期日升序，最急的在前） */
+        $st = $pdo->prepare("SELECT o.id, o.patient_id, p.name AS patient_name, p.phone AS patient_phone,
+                o.name AS package_name, o.times_total, o.times_used, o.valid_until
+            FROM member_package_orders o JOIN patients p ON p.id=o.patient_id
+            WHERE o.status='active' AND o.times_total>o.times_used
+              AND o.valid_until IS NOT NULL AND o.valid_until>=CURDATE()
+              AND o.valid_until<=DATE_ADD(CURDATE(), INTERVAL {$soonDays} DAY)
+              AND p.is_deleted=0
+            ORDER BY o.valid_until ASC LIMIT 100");
+        $st->execute();
+        $out['list'] = $st->fetchAll();
+    } catch (Throwable $e) {}
+    return $out;
 }

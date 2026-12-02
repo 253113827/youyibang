@@ -60,6 +60,9 @@ $canEdit = can('member_edit');
 .utable .dim{color:#8a939b;font-size:12px}
 .utable .ops{display:flex;gap:5px;flex-wrap:wrap}
 .pill{display:inline-block;padding:1px 7px;border-radius:3px;font-size:12px;white-space:nowrap}
+/* .tag 是沉睡名单里标「从未消费 / N 天 / 有余额」这类判定结果用的。
+ * 它原先没有样式定义，落在页面上就是一段裸文字，跟旁边的日期分不开。 */
+.tag{display:inline-block;padding:1px 7px;border-radius:3px;font-size:12px;white-space:nowrap;background:#f2f4f7;color:#66707a}
 .lv-normal{background:#f2f4f7;color:#66707a}
 .lv-silver{background:#eef2f7;color:#4a6fa5}
 .lv-gold{background:#fff7e6;color:#d48806}
@@ -112,7 +115,7 @@ $canEdit = can('member_edit');
 
   <div class="card">
     <h3>📈 会员经营分析<span class="sp"></span>
-      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">储值进来多少、消费出去多少（按月看走势）；卡里还有钱却长期不动的名单——那是预收款负债，也是流失前兆</span></h3>
+      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">储值进来多少、消费出去多少（按月看走势）；卡里还有钱、或者还有没做完的次数却长期不动的名单——两种都是已付未取，也都是流失前兆</span></h3>
     <div class="body" id="trendBox"><div class="empty">加载中…</div></div>
     <div class="filters" style="margin-top:8px">
       <span class="sub" style="font-size:12px;color:#66707a">沉睡口径：</span>
@@ -122,9 +125,15 @@ $canEdit = can('member_edit');
         <option value="365">365 天没消费</option>
       </select>
       <button class="btn sm ghost" onclick="loadDormant()">刷新名单</button>
-      <span class="sub" style="font-size:12px;color:#8a939b">只看「有余额 + 卡正常」，冻结/注销不算沉睡（那是已处置）；从未消费的也算——开卡后一直没动，正是最该唤醒的一批</span>
+      <span class="sub" style="font-size:12px;color:#8a939b">只看「卡正常」且「还有已付未取」（余额 &gt; 0 或卡项还有未核销次数），冻结/注销不算沉睡（那是已处置）；从未消费的也算——开卡后一直没动，正是最该唤醒的一批</span>
     </div>
     <div id="dormantBox"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="card">
+    <h3>🎫 卡项未核销负债<span class="sp"></span>
+      <span class="sub" style="font-size:12px;color:#8a939b;font-weight:400">卡项的钱在购买时已从余额扣走，未做完的次数是另一本账上的负债——余额表看着干净，不代表不欠服务</span></h3>
+    <div class="body" id="pkgBox"><div class="empty">加载中…</div></div>
   </div>
 
   <div class="card">
@@ -754,17 +763,50 @@ async function loadDormant() {
     const rows = j.rows || [];
     const head = '<div class="sub" style="font-size:12px;color:#66707a;margin-bottom:6px">' + esc(j.cnt) + ' 人 · 沉淀余额 '
       + money(j.balance) + ' 元（占正常卡余额 ' + ((Number(j.share) || 0) * 100).toFixed(1)
-      + '%，正常卡余额合计 ' + money(j.all_balance) + ' 元）</div>';
-    if (!rows.length) { box.innerHTML = head + '<div class="empty">没有超过 ' + esc(days) + ' 天没消费的有余额会员</div>'; return; }
-    box.innerHTML = head + '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th class="hide">卡号</th><th>等级</th><th>余额</th><th>最近消费</th><th>沉睡</th><th>操作</th></tr></thead><tbody>'
+      + '%，正常卡余额合计 ' + money(j.all_balance) + ' 元）· 未核销 ' + esc(j.pkg_times || 0) + ' 次（折 ' + money(j.pkg_value || 0) + ' 元）</div>';
+    if (!rows.length) { box.innerHTML = head + '<div class="empty">没有超过 ' + esc(days) + ' 天没消费、且还有已付未取（余额或未核销次数）的会员</div>'; return; }
+    box.innerHTML = head + '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th class="hide">卡号</th><th>等级</th><th>余额</th><th>未核销次数</th><th>最近消费</th><th>沉睡</th><th>为何在名单</th><th>操作</th></tr></thead><tbody>'
       + rows.map(r => '<tr>'
         + '<td>' + esc(r.patient_name || '—') + '</td>'
         + '<td>' + esc(r.patient_phone || '—') + '</td>'
         + '<td class="hide">' + esc(r.card_no) + '</td>'
         + '<td>' + lvPill(r.level) + '</td>'
         + '<td>' + money(r.balance) + '</td>'
+        + '<td>' + ((Number(r.pkg_left) || 0) > 0 ? esc(r.pkg_left) + ' 次（折 ' + money(r.pkg_value) + ' 元）' : '<span class="dim">—</span>') + '</td>'
         + '<td>' + (r.last_consume ? esc(String(r.last_consume).slice(0, 10)) : '<span class="dim">从未消费</span>') + '</td>'
-        + '<td>' + (r.days_gap == null ? '<span class="tag">从未消费</span>' : '<span class="tag">' + esc(r.days_gap) + ' 天</span>') + '</td>'
+        + '<td>' + (r.days_gap == null ? '<span class="dim">—</span>' : '<span class="tag">' + esc(r.days_gap) + ' 天</span>') + '</td>'
+        + '<td>' + ({balance: '<span class="tag">有余额</span>', pkg: '<span class="tag">有次数</span>', both: '<span class="tag">余额+次数</span>'}[r.reason] || '—') + '</td>'
+        + '<td><button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">打开会员</button></td>'
+        + '</tr>').join('')
+      + '</tbody></table>';
+  } catch (e) { box.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
+
+/* 卡项未核销负债：余额表干净不代表不欠服务——卡项的钱在购买时就扣走了，
+   未做完的次数记在另一本账上。三个数字分开说：可用的、30 天内到期的（该提前提醒）、
+   已过期未用完的（次数作废，解释客诉也提示提醒机制缺位）。 */
+async function loadPkgExposure() {
+  const box = document.getElementById('pkgBox');
+  try {
+    const j = await api('member_pkg_exposure&soon_days=30');
+    const rows = j.list || [];
+    /* 四个数字用页面既有的 .kpis/.kpi 规格：.row/.tag 是弹窗作用域里的东西，
+     * 用在这里会让四个标签挤成一行、没有间距，读起来像一串连写的字。 */
+    const head = '<div class="kpis">'
+      + '<div class="kpi"><b>' + esc(j.times) + ' 次</b><span>未核销次数（已付未取）</span></div>'
+      + '<div class="kpi money"><b>' + money(j.value) + '</b><span>折算金额（元，估值）</span></div>'
+      + '<div class="kpi"><b>' + esc(j.expiring_times) + ' 次</b><span>' + esc(j.soon_days) + ' 天内到期（' + esc(j.expiring) + ' 单）</span></div>'
+      + '<div class="kpi money"><b>' + esc(j.expired_times) + ' 次</b><span>已过期未用完（折 ' + money(j.expired_value) + ' 元）</span></div>'
+      + '</div>'
+      + '<div class="sub" style="font-size:12px;color:#8a939b">折算金额按原价均摊到次数（估值，不是退款承诺）。过期未用完的次数已作废，列出来是为了知道浪费了多少、以及提醒机制该提前几天。</div>';
+    if (!rows.length) { box.innerHTML = head + '<div class="empty">30 天内没有到期且还有次数的卡项</div>'; return; }
+    box.innerHTML = head + '<table class="utable"><thead><tr><th>患者</th><th>电话</th><th>卡项</th><th>剩余次数</th><th>到期日</th><th>操作</th></tr></thead><tbody>'
+      + rows.map(r => '<tr>'
+        + '<td>' + esc(r.patient_name || '—') + '</td>'
+        + '<td>' + esc(r.patient_phone || '—') + '</td>'
+        + '<td>' + esc(r.package_name || '—') + '</td>'
+        + '<td>' + esc(r.times_total - r.times_used) + ' / ' + esc(r.times_total) + '</td>'
+        + '<td>' + esc(String(r.valid_until).slice(0, 10)) + '</td>'
         + '<td><button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">打开会员</button></td>'
         + '</tr>').join('')
       + '</tbody></table>';
@@ -775,6 +817,7 @@ loadStats();
 doSearch();
 loadTrend();
 loadDormant();
+loadPkgExposure();
 const QS = new URLSearchParams(location.search);
 if (QS.get('patient_id')) openMember(Number(QS.get('patient_id')));
 if (QS.get('pkg')) dlgPkgManage();

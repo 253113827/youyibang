@@ -5932,6 +5932,11 @@ case 'member_trend': {
 }
 /* 沉睡会员：有余额 + 正常状态 + 超过 N 天没消费（从未消费也算）。
  * 余额是预收款负债，这份名单回答"沉淀了多少、哪些人该打电话"。 */
+case 'member_pkg_exposure': {
+    require_perm('member_view');
+    $n = (int)($_GET['soon_days'] ?? $_POST['soon_days'] ?? 30);
+    ok(member_pkg_exposure($pdo, $n));
+}
 case 'member_dormant': {
     require_perm('member_view');
     $d = (int)($_GET['days'] ?? $_POST['days'] ?? 90);
