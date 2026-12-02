@@ -1670,8 +1670,8 @@ case 'export': {
 }
 
 /* ---------- 导出 OFD-H 病历版式文档（GB/T 48666-2026） ----------
- * 单文档 OFD 容器 + OFD-H 类型标识 + 机读信息附件；字体引用系统字体（未嵌入字形），
- * 国密签名未接（留待后续），其余按规范组织包内目录。 */
+ * 单文档 OFD 容器 + OFD-H 类型标识 + 机读信息附件 + 国密签名（SM2-SM3，
+ * 签名覆盖内容文件摘要，见 lib/ofd_sign.php）；字体引用系统字体（未嵌入字形）。 */
 case 'export_ofd': {
     require_once __DIR__ . '/lib/ofd.php';
     $vid = (int)($_GET['visit_id'] ?? 0);
@@ -1744,7 +1744,7 @@ case 'export_ofd': {
     $lines[] = ['text' => '接诊医生：' . labels_doctor_row($v, labels_doctor_map($pdo))
         . '　　归档时间：' . date('Y-m-d H:i:s'), 'size' => 4];
     $lines[] = ['text' => '内容哈希（SHA-256 前 16 位）：' . substr($contentHash, 0, 16), 'size' => 3.2];
-    $lines[] = ['text' => '国密签名：待接入（SM2/SM3 预留位）', 'size' => 3.2];
+    $lines[] = ['text' => '国密签名：SM2-SM3（签名见包内 Signatures/Signature_0.xml，摘要清单见其 References）', 'size' => 3.2];
     $lines[] = ['text' => ''];
     $lines[] = ['text' => '免责声明：本病历由 AI 辅助整理并经执业医师审核确认，仅供参考，不构成对任何人的诊疗指令。', 'size' => 3.0];
     $lines[] = ['text' => '有医帮 youyibang.com', 'size' => 3.0];
@@ -1785,6 +1785,33 @@ case 'export_ofd': {
     readfile($tmp);
     @unlink($tmp);
     exit;
+}
+
+/* ---------- 校验 OFD 包签名 ----------
+ * 场景：文件交出去再拿回来（医保报送、患者索取、审计抽检），要能就地判断"这份文件
+ * 还是不是我们当初签的那份"。验的是包内摘要与 SM2 签名，不看库——换台机器、换个
+ * 环境也能验。签名无效不是接口错误，故 HTTP 200 + verified=false（别让前端把
+ * "验不过"读成"请求失败"）。 */
+case 'ofd_verify': {
+    require_perm('export_data');
+    if (empty($_FILES['file']) || (int)($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        fail('没有收到文件（选一个 .ofd）');
+    }
+    $f = $_FILES['file'];
+    if ((int)$f['size'] <= 0) fail('文件是空的');
+    if ((int)$f['size'] > 64 * 1024 * 1024) fail('文件超过 64MB');
+    require_once __DIR__ . '/lib/ofd_sign.php';
+    $r = ofd_verify_package((string)$f['tmp_name']);
+    ok([
+        'verified' => (bool)$r['ok'],
+        'reason' => (string)($r['reason'] ?? ''),
+        'files' => (int)($r['files'] ?? 0),
+        'signer' => (string)($r['signer'] ?? ''),
+        'signed_at' => (string)($r['at'] ?? ''),
+        'sm2_id' => (string)($r['id'] ?? ''),
+        'bad' => (array)($r['bad'] ?? []),
+        'filename' => (string)($f['name'] ?? ''),
+    ]);
 }
 
 /* ---------- 追问：推荐诊断与方剂依据 ---------- */

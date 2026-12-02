@@ -60,7 +60,9 @@ textarea { resize: vertical; }
 .subbar .rtabs span { font-size:12px; color:#666; padding:4px 10px; cursor:pointer; border-radius:4px; position:relative; }
 .subbar .rtabs span.on { color:var(--primary); font-weight:600; }
 .subbar .rtabs span sup { color:#ff4d4f; font-size:10px; }
-.subbar .actions { display:flex; gap:6px; margin-left:14px; }
+.subbar .actions { display:flex; gap:6px; margin-left:14px; flex-wrap:wrap; }
+/* 按钮多了以后默认会被挤扁（文字折成两行），故禁止折行、允许换到第二行 */
+.subbar .actions .btn { white-space:nowrap; flex:none; }
 
 /* ===== 按钮 ===== */
 .btn { border:1px solid transparent; border-radius:4px; padding:6px 14px; cursor:pointer; font-size:13px; background:#fff; color:#333; }
@@ -438,6 +440,8 @@ table.rx .rowdel:hover { color:var(--danger); }
     <button class="btn outline sm" onclick="cancelOpd()">取消</button>
     <button class="btn outline sm" onclick="printOpd()">🖨 打印</button>
     <button class="btn outline sm" onclick="exportOfd()">📄 OFD-H</button>
+    <button class="btn outline sm" onclick="verifyOfd()">🔏 校验 OFD</button>
+    <input type="file" id="ofdFile" accept=".ofd" style="display:none" onchange="doVerifyOfd(this)">
   </div>
 </div>
 
@@ -2416,6 +2420,25 @@ function printOpd() {
 function exportOfd() {
   if (!CUR.visit) return alert('未选择患者');
   location.href = A + 'export_ofd&visit_id=' + CUR.visit;
+}
+/* 校验 OFD 包签名：文件交出去再拿回来时（医保报送/患者索取/审计抽检）要能就地判断
+   这份还是不是当初签的那份。验不过不是"请求失败"，要原样告诉人哪几个文件被改了。 */
+function verifyOfd() { const el = $('ofdFile'); if (el) el.click(); }
+async function doVerifyOfd(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  inp.value = '';
+  const r = await fetch(A + 'ofd_verify', { method: 'POST', body: fd });
+  const j = await r.json().catch(() => ({ ok: false, error: '返回不是 JSON' }));
+  if (!j.ok) return alert('校验失败：' + (j.error || '未知错误'));
+  if (j.verified) {
+    alert('签名有效\n\n文件：' + j.filename + '\n签名方：' + (j.signer || '—')
+      + '\n签名时间：' + (j.signed_at || '—') + '\n覆盖文件：' + j.files + ' 个'
+      + (j.sm2_id ? '\nSM2 ID：' + j.sm2_id : ''));
+  } else {
+    const bad = (j.bad || []).length ? '\n被改动的文件：\n' + j.bad.join('\n') : '';
+    alert('签名无效：' + (j.reason || '未知原因') + bad);
+  }
 }
 async function finishVisit() {
   if (!CUR.visit) return alert('未选择患者');

@@ -1198,5 +1198,33 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${DB##*:}" = "0" ]; then ok "线上已存牙位号全部合法（${DB%%:*} 颗，脏号 0）"; else bad "线上有 ${DB##*:} 颗脏牙位号"; fi
 fi
 
+echo "== 46. OFD 国密签名（文件交出去以后还能证明没被改过）=="
+# 此前只写「国密签名：待接入」——包内没有凭证，改一个字没人证得了。
+if grep -qF 'function sm3_hex' lib/sm3.php && grep -qF '66c7f0f462eeedd9d1f2d46bdc10e4e2' lib/sm3.php && grep -qF 'function sm3_selftest' lib/sm3.php; then ok "SM3 实现带标准向量（hash() 不认 sm3，只能自己实现）"; else bad "SM3 实现或向量缺失"; fi
+if grep -qF 'function sm2_sign' lib/sm2.php && grep -qF 'function sm2_verify' lib/sm2.php && grep -qF 'function sm2_der_encode' lib/sm2.php && grep -qF 'bcpowmod' lib/sm2.php; then ok "SM2 签名/验签/DER 齐全（openssl_sign 对 SM2 键静默失败）"; else bad "SM2 实现不全"; fi
+if grep -qF 'function sm2_za' lib/sm2.php && grep -qF '1234567812345678' lib/sm2.php; then ok "ZA 预处理与默认 ID 在位"; else bad "缺 ZA 或默认 ID"; fi
+if grep -qF 'SM2ID=' lib/ofd_sign.php && grep -qF "'PUB=' . strtolower" lib/ofd_sign.php && grep -qF 'ofd_sign_payload' lib/ofd_sign.php; then ok "被签载荷写死且含公钥（换公钥必破签名）"; else bad "载荷口径没写死或公钥未纳入"; fi
+if grep -qF "ofd_sign_key_path" lib/ofd_sign.php && grep -qF "/www/backup/yyb_keys/ofd_sign.key" lib/ofd_sign.php && grep -qF "function_exists('chgrp')" lib/ofd_sign.php; then ok "签名密钥库外存放且改属组失败不致命"; else bad "密钥路径或属组防护缺失"; fi
+if grep -qF 'ofd_sign_files($files' lib/ofd.php && grep -qF "Signatures/Signature_0.xml" lib/ofd.php && grep -qF "'Signatures.xml'" lib/ofd.php; then ok "打包流程写入签名索引与签名文件"; else bad "打包没写签名"; fi
+if grep -qF "case 'ofd_verify'" api.php && grep -qF "'verified' => (bool)" api.php && grep -qF "'bad' => (array)" api.php; then ok "校验接口在位（无效签名回 200+verified:false，不是接口错误）"; else bad "缺校验接口"; fi
+if grep -qF 'function verifyOfd' reception.php && grep -qF 'function doVerifyOfd' reception.php && grep -qF "'ofd_verify'" reception.php; then ok "接诊页有校验入口（按钮 + 上传 + 结果回读）"; else bad "页面没校验入口"; fi
+if grep -qF '.subbar .actions .btn { white-space:nowrap' reception.php; then ok "动作按钮不折行（6 个按钮会被挤成两行字）"; else bad "按钮仍会折行"; fi
+if [ -f scripts/ofd_key_init.php ] && grep -qF '不重建' scripts/ofd_key_init.php && grep -qF 'clearstatcache' scripts/ofd_key_init.php; then ok "密钥初始化脚本在位（存在就不重建，重建会让已签的 OFD 全验不过）"; else bad "缺密钥初始化脚本或会重建密钥"; fi
+if grep -qF 'ofd_sign.key' scripts/fix_key_perm.sh; then ok "权限修复脚本纳入签名密钥"; else bad "权限修复脚本不管签名密钥"; fi
+if grep -qF '第五十九章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF 'ofd_verify' docs/api.md && grep -qF 'Signatures/Signature_0.xml' docs/api.md; then ok "接口文档写清签名口径与校验接口"; else bad "接口文档缺本章"; fi
+if grep -qF 'OFD 国密签名' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 线上端到端：生成 → 验签通过 → 改一字节 → 验签失败且指出文件（用真实密钥，不新建密钥）
+    OV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/ofd.php"; require "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $r=ofd_build([["text"=>"签名验收"],[["text"=>""]][0]], ["doc_id"=>"EMR-V46","creator"=>"verify","title"=>"验收"], ["visit_id"=>0], "/tmp/v46.ofd"); if(!$r["ok"]){echo "genfail"; exit;} $v=ofd_verify_package("/tmp/v46.ofd"); copy("/tmp/v46.ofd","/tmp/v46_bad.ofd"); $z=new ZipArchive(); $z->open("/tmp/v46_bad.ofd"); $n=$z->getNameIndex(0); $c=$z->getFromName($n); $z->addFromString($n, substr($c,0,10)."X".substr($c,11)); $z->close(); $vb=ofd_verify_package("/tmp/v46_bad.ofd"); echo ($v["ok"]?1:0).":".($v["files"]??0).":".($vb["ok"]?1:0).":".count($vb["bad"]??[]); @unlink("/tmp/v46.ofd"); @unlink("/tmp/v46_bad.ofd");' 2>/dev/null)
+    if [ "$OV" = "1:7:0:1" ] || [ "$OV" = "1:8:0:1" ] || [ "$OV" = "1:9:0:1" ]; then ok "线上签名端到端正确（通过 → 改一字节 → 被拒并指出文件）"; else bad "线上签名端到端异常（${OV:-空}）"; fi
+    KP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $p=ofd_sign_key_path(); echo is_file($p)?("ok:".(is_readable($p)?1:0)):"missing";' 2>/dev/null)
+    if [ "${KP%%:*}" = "ok" ]; then ok "线上签名密钥在位（站点根之外）"; else bad "线上没有签名密钥文件"; fi
+    # SM3 与 openssl 的摘要必须一致：不一致就说明自己的实现有偏差
+    SH=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/sm3.php"; echo sm3_hex("abc").":".(sm3_selftest()?1:0);' 2>/dev/null)
+    OS=$(printf "abc" | openssl dgst -sm3 2>/dev/null | sed "s/.*= //")
+    if [ "${SH%%:*}" = "$OS" ] && [ "${SH##*:}" = "1" ]; then ok "线上 SM3 与 openssl 摘要一致（自检通过）"; else bad "线上 SM3 与 openssl 不一致（${SH:-空} vs ${OS:-空}）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

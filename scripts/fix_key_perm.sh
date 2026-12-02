@@ -19,7 +19,7 @@ set -u
 
 KEYDIR=/www/backup/yyb_keys
 WEBGROUP=www
-FILES="data.key audit.key audit_anchor.json"
+FILES="data.key audit.key audit_anchor.json ofd_sign.key"
 CHECK=0
 [ "${1:-}" = "--check" ] && CHECK=1
 

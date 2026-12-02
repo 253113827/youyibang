@@ -10,10 +10,12 @@
  *   - 病历版式内容（人读）：标题、患者信息、主诉、现病史、体格检查、诊断、处方、牙位、签名区
  *   - 机读信息：结构化病历数据以 XML 附件形式随包分发（Attachments/emr_data.xml）
  *   - 文档类型标识 OFD-H（DocInfo/CustomDatas 标注，DocType 保持 OFD 以保证阅读器兼容）
+ *   - 国密签名：内容文件 SM3 摘要 + SM2 签名，随包带 Signatures.xml 索引与
+ *     Signatures/Signature_0.xml（口径见 lib/ofd_sign.php）
  *
  * 未实现（预留）：
  *   - 字体嵌入：当前引用系统字体（SimSun/SimHei），未做 TTF 子集嵌入
- *   - 国密签名/签章（SM2/SM3）：标准要求，当前未接，留 signature 占位
+ *   - 签章（印章图形）：只做了签名，没有把印章图片盖进版面（Seal 位未占）
  *   - 线性化与数据压缩组织方式未做特殊处理（走普通 zip deflate）
  */
 
@@ -166,24 +168,38 @@ function ofd_paginate(array $lines): array {
  */
 function ofd_build(array $lines, array $meta, array $machine, string $outPath): array {
     if (!class_exists('ZipArchive')) return ['ok' => false, 'error' => 'zip 扩展不可用'];
+    require_once __DIR__ . '/ofd_sign.php';
     $pages = ofd_paginate($lines);
+    /* 先把包内文件收进一个数组再签名：签名要覆盖这些文件的摘要，边写边签拿不到内容 */
+    $files = [];
+    $files['OFD.xml'] = ofd_entry_xml($meta['doc_id'] ?? '', $meta['creator'] ?? '', $meta['title'] ?? '');
+    $files['Doc_0/Document.xml'] = ofd_document_xml(count($pages));
+    $files['Doc_0/PublicRes.xml'] = ofd_publicres_xml();
+    $files['Doc_0/DocumentRes.xml'] = ofd_documentres_xml();
+    foreach ($pages as $i => $pl) {
+        $files['Doc_0/Pages/Page_' . $i . '/Content.xml'] = ofd_content_xml($pl, $i);
+        $files['Doc_0/Pages/Page_' . $i . '/Page.xml'] = ofd_page_xml();
+    }
+    $files['Doc_0/Attachments/emr_data.xml'] = ofd_emr_data_xml($machine);
+
+    /* 国密签名（SM2-SM3）：内容文件摘要 + SM2 签名，签名失败整份导出失败——
+       宁可让人看到"没签成"，也不要交出"看起来签了、其实没签"的文件 */
+    $sig = ofd_sign_files($files, (string)($meta['doc_id'] ?? ''));
+    if (!$sig['ok']) return ['ok' => false, 'error' => $sig['error']];
+    $files['Signatures.xml'] = ofd_signatures_index_xml($sig);
+    $files['Signatures/Signature_0.xml'] = ofd_signature_xml($sig);
+
     @unlink($outPath);
     $zip = new ZipArchive();
     if ($zip->open($outPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
         return ['ok' => false, 'error' => '无法创建文件'];
     }
-    $zip->addFromString('OFD.xml', ofd_entry_xml($meta['doc_id'] ?? '', $meta['creator'] ?? '', $meta['title'] ?? ''));
-    $zip->addFromString('Doc_0/Document.xml', ofd_document_xml(count($pages)));
-    $zip->addFromString('Doc_0/PublicRes.xml', ofd_publicres_xml());
-    $zip->addFromString('Doc_0/DocumentRes.xml', ofd_documentres_xml());
-    foreach ($pages as $i => $pl) {
-        $zip->addFromString('Doc_0/Pages/Page_' . $i . '/Content.xml', ofd_content_xml($pl, $i));
-        $zip->addFromString('Doc_0/Pages/Page_' . $i . '/Page.xml', ofd_page_xml());
-    }
-    $zip->addFromString('Doc_0/Attachments/emr_data.xml', ofd_emr_data_xml($machine));
+    foreach ($files as $name => $content) $zip->addFromString($name, $content);
     $ok = $zip->close();
     if (!$ok) return ['ok' => false, 'error' => '写入失败'];
-    return ['ok' => true, 'path' => $outPath, 'pages' => count($pages), 'error' => ''];
+    return ['ok' => true, 'path' => $outPath, 'pages' => count($pages),
+            'signed' => true, 'sign_files' => count($sig['refs']), 'sign_at' => $sig['at'],
+            'sign_pub' => $sig['pub'], 'error' => ''];
 }
 
 /** 按宽度切分文本：必须先按换行符分段，再逐段按字数切——TextCode 内的换行符

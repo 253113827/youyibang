@@ -553,18 +553,38 @@ Doc_0/Pages/Page_0/Content.xml          页面内容流（文字对象）
 Doc_0/Pages/Page_0/Page.xml             页面区域定义
 Doc_0/Pages/Page_N/...                  多页按此结构递增
 Doc_0/Attachments/emr_data.xml          机读信息（17 个结构化字段）
+Signatures.xml                          签名索引（阅读器从这里找签名）
+Signatures/Signature_0.xml              国密签名（References 摘要清单 + SM2 SignedValue）
 ```
 
 ### 接口
 | act | 方法 | 入参 | 返回 |
 | --- | --- | --- | --- |
-| `export_ofd` | GET | `visit_id` | `application/ofd` 附件下载（`EMR_<vid>_<时间>.ofd`） |
+| `export_ofd` | GET | `visit_id` | `application/ofd` 附件下载（`EMR_<vid>_<时间>.ofd`，包内带签名） |
+| `ofd_verify` | POST multipart | `file`（.ofd） | `{ok:true, verified:bool, reason, files, signer, signed_at, sm2_id, bad[]}`；**签名无效不是接口错误**，仍 HTTP 200 + `verified:false`，`bad` 列出被改动的文件 |
 
 ### 版式内容（人读）
-标题「门诊病历（OFD-H）」+ 类型标识行 + 医疗机构/就诊号/挂号时间/患者/建档号/联系电话/过敏史 + 主诉 + 现病史 + 体格检查 + 诊断 + 牙位记录（FDI）+ 处方逐条 + 接诊医生与归档时间 + 内容哈希（SHA-256 前 16 位）+ 国密签名预留位 + 免责声明。
+标题「门诊病历（OFD-H）」+ 类型标识行 + 医疗机构/就诊号/挂号时间/患者/建档号/联系电话/过敏史 + 主诉 + 现病史 + 体格检查 + 诊断 + 牙位记录（FDI）+ 处方逐条 + 接诊医生与归档时间 + 内容哈希（SHA-256 前 16 位）+ 国密签名说明行 + 免责声明。
 
 ### 机读信息
 `Attachments/emr_data.xml` 以独立命名空间 `urn:youyibang:emr:1.0` 承载 17 个字段：`visit_id/patient_id/patient_name/gender/age/archive_no/allergy/registered_at/chief_complaint/present_illness/physical_exam/diagnosis/dental_chart/prescriptions/content_hash/doc_type/standard`。人读与机读同包，符合标准「兼顾人读与机读」要求。
+
+### 国密签名（2026-12-03 补齐）
+
+此前只写「国密签名：待接入」，包内没有可校验凭证——文件交出去后改一个字也没人证得了。现按 GB/T 33190 的签名组织方式补齐：
+
+| 项 | 口径 |
+| --- | --- |
+| 摘要 | 对内容文件（`OFD.xml`、`Doc_*/Document.xml`、各页 `Content.xml`/`Page.xml`、资源与附件）逐个算 SM3，写进 `References` 的 `DigestValue` |
+| 签名 | 被签载荷 `canonical = "SM2ID=<id>\nPUB=<公钥hex>\n" + 逐行 "URI|SM3摘要\n"`，`SignedValue` = SM2(canonical) 的 DER 后 base64 |
+| ID | 默认 `1234567812345678`（GB/T 32918 附录 A）。openssl CLI 的 `dgst` 路径用空 ID，两者不互认；`ofd_verify` 先按包内声明 ID 验，验不过再用空 ID 兜底并报出实际用的 ID |
+| 公钥 | 写进 `SignedInfo/CustomDatas` 且纳入被签载荷——只放 XML 里会被"换公钥+换签名"绕过 |
+| 密钥 | `/www/backup/yyb_keys/ofd_sign.key`（0640 root:www、站点根之外）；首次部署用 root 跑 `php scripts/ofd_key_init.php` 生成（密钥已存在则不重建）；可用 `OFD_KEY_FILE` 覆盖 |
+| 失败策略 | 签名失败则整份导出失败（不降级成无签名包） |
+
+实现不依赖 openssl 扩展：`lib/sm3.php`（标准向量自检）、`lib/sm2.php`（bcmath，Jacobian 坐标）。正确性用双向交叉验证证明：空 ID 口径下 openssl CLI 验我们的签名 `Verified OK`、我们验 openssl CLI 的签名通过、篡改消息被拒。
+
+实测（线上）：visit 42 导出 7645 字节包，`ofd_verify` 回 `verified:true`（覆盖 9 个文件）；改 `Doc_0/Pages/Page_0/Content.xml` 一个字节 → `verified:false` 且 `bad` 精确指到该文件；只换公钥不动内容 → 同样被拒。
 
 ### 关键实现约束
 - **文字对象 ID 必须文档内唯一**：按页号分段编号（页号×1000+序号），避免跨页重复导致严格阅读器拒收。
