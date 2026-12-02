@@ -1142,7 +1142,8 @@ CREATE TABLE IF NOT EXISTS `member_package_orders` (
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_patient` (`patient_id`,`status`),
-  KEY `idx_pkg` (`package_id`)
+  KEY `idx_pkg` (`package_id`),
+  KEY `idx_status_until` (`status`,`valid_until`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会员持有卡项';
 
 CREATE TABLE IF NOT EXISTS `member_pkg_uses` (

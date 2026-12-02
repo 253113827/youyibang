@@ -363,7 +363,27 @@ function member_packages(PDO $pdo, bool $activeOnly = true): array {
     return $pdo->query("SELECT * FROM member_packages{$w} ORDER BY id")->fetchAll();
 }
 
+/* 卡项过期惰性流转：查的时候把过期未用完的卡项置 expired，不依赖定时任务
+ * （诊所服务器没有 cron 也得出正确状态）。跟 therapy_expire_lazy() 同一套思路——
+ * 过期是个事实，不该等柜台去核销它才被记下来。
+ *
+ * 不流转的后果有两条，都是静默的：
+ * ① 卡项负债总览里"已过期未用完"那一档按 status='expired' 筛，过期但没人碰过的
+ *    卡项落在三档之外——少报负债，也少报"浪费了多少"；
+ * ② 退卡退款只拒 status='expired'，于是同一张过期卡，被核销碰过的不能退、
+ *    没人碰过的按未过期退钱——制度写"过期不退"，代码里一半能退。
+ *
+ * 只在读卡项时顺带跑一次，不进调用方的事务：先流转再锁行，状态已经是事实，
+ * 省掉"锁住→改状态→commit→再抛错"这种别扭的写法。
+ */
+function member_pkg_expire_lazy(PDO $pdo): int {
+    $n = $pdo->exec("UPDATE member_package_orders SET status='expired'
+        WHERE status='active' AND valid_until IS NOT NULL AND valid_until < CURDATE()");
+    return (int)$n;
+}
+
 function member_pkg_orders(PDO $pdo, int $pid): array {
+    member_pkg_expire_lazy($pdo);   /* 打开会员卡时顺手把过期卡项标掉，页面才不会把过期卡显示成"生效" */
     $st = $pdo->prepare("SELECT o.*, p.name AS package_name FROM member_package_orders o
         LEFT JOIN member_packages p ON p.id=o.package_id WHERE o.patient_id=? ORDER BY o.id DESC");
     $st->execute([$pid]);
@@ -405,6 +425,7 @@ function member_pkg_buy(PDO $pdo, int $pid, int $pkgId, int $uid, string $uname,
 
 /* 核销一次卡项：次数用尽自动置 used；过期或已用完的拒 */
 function member_pkg_use(PDO $pdo, int $orderId, int $uid, string $uname, string $note = ''): array {
+    member_pkg_expire_lazy($pdo);   /* 先流转再锁行：过期卡项必须给出"已过期"，不能显示成"生效"再报错 */
     $pdo->beginTransaction();
     try {
         $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=? FOR UPDATE");
@@ -441,6 +462,7 @@ function member_pkg_use(PDO $pdo, int $orderId, int $uid, string $uname, string 
  * 这条口径写在制度里，免得柜台各说各话。金额按剩余比例向下取整到分：
  * 宁可少退几分钱，也不能出现「退完比原价多」的账。 */
 function member_pkg_refund(PDO $pdo, int $orderId, int $uid, string $uname, string $note = ''): array {
+    member_pkg_expire_lazy($pdo);   /* 过期未流转的卡项若按 active 退钱，就成了"过期不退"制度里的例外 */
     $pdo->beginTransaction();
     try {
         $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=? FOR UPDATE");
@@ -450,6 +472,10 @@ function member_pkg_refund(PDO $pdo, int $orderId, int $uid, string $uname, stri
         if ($o['status'] === 'refunded') throw new InvalidArgumentException('该卡项已经退过');
         if ($o['status'] === 'used') throw new InvalidArgumentException('次数已全部核销，无可退');
         if ($o['status'] === 'expired') throw new InvalidArgumentException('卡项已过期，按制度不退（特殊处理请用手工调整）');
+        /* 兜底：万一流转没跑（比如别的路径直接调这个函数），按有效期再判一次——
+         * 制度写的是"过期不退"，不能因为状态字段没跟上就退出去。 */
+        if ($o['valid_until'] !== null && $o['valid_until'] < date('Y-m-d'))
+            throw new InvalidArgumentException('卡项已过期（有效期至 ' . $o['valid_until'] . '），按制度不退');
         $total = max(1, (int)$o['times_total']);
         $remain = $total - (int)$o['times_used'];
         if ($remain <= 0) throw new InvalidArgumentException('次数已全部核销，无可退');
@@ -480,6 +506,7 @@ function member_pkg_refund(PDO $pdo, int $orderId, int $uid, string $uname, stri
 /* 延期：只改有效期，不动钱。已过期的卡延期后回到生效（前提是还有剩余次数）——
  * 「客户出差两个月回来，卡过期了」是柜台最常见的诉求；已用完的卡延期没有意义，拒掉。 */
 function member_pkg_extend(PDO $pdo, int $orderId, int $days, int $uid, string $uname, string $note = ''): array {
+    member_pkg_expire_lazy($pdo);   /* 过期卡延期是允许的，但得先让状态与事实一致，否则续完还是"生效" */
     $days = (int)$days;
     if ($days <= 0) throw new InvalidArgumentException('延期天数必须大于 0');
     if ($days > 365) throw new InvalidArgumentException('单次延期不能超过 365 天');
@@ -801,8 +828,10 @@ function member_pkg_exposure(PDO $pdo, int $soonDays = 30): array {
     $soonDays = max(1, min(180, $soonDays));
     $out = ['orders' => 0, 'patients' => 0, 'times' => 0, 'value' => 0.0,
             'expiring' => 0, 'expiring_times' => 0, 'expired_times' => 0, 'expired_value' => 0.0,
-            'soon_days' => $soonDays, 'list' => []];
+            'soon_days' => $soonDays, 'swept' => 0, 'list' => []];
     try {
+        /* 统计前先做一次惰性流转，让 status 与有效期一致（页面读卡项时也会跑，这里再兜一次） */
+        $out['swept'] = member_pkg_expire_lazy($pdo);
         /* 可用：active 且未过期（valid_until 为空视为长期有效） */
         $r = $pdo->query("SELECT COUNT(*) o, COUNT(DISTINCT patient_id) p,
                 IFNULL(SUM(times_total-times_used),0) t,
@@ -819,11 +848,14 @@ function member_pkg_exposure(PDO $pdo, int $soonDays = 30): array {
               AND valid_until IS NOT NULL AND valid_until>=CURDATE()
               AND valid_until<=DATE_ADD(CURDATE(), INTERVAL {$soonDays} DAY)")->fetch();
         $out['expiring'] = (int)$r2['o']; $out['expiring_times'] = (int)$r2['t'];
-        /* 已过期未用完：次数已经作废，但要说得出"浪费了多少" */
+        /* 已过期未用完：次数已经作废，但要说得出"浪费了多少"。
+         * 判据不依赖 status——只按有效期与剩余次数算。流转是"让状态追上事实"，
+         * 统计口径不能反过来依赖流转有没有跑（第 64 章的教训：口径不能挂在另一个动作上）。 */
         $r3 = $pdo->query("SELECT IFNULL(SUM(times_total-times_used),0) t,
                 IFNULL(SUM((times_total-times_used) * price / NULLIF(times_total,0)),0) v
             FROM member_package_orders
-            WHERE status='expired' AND times_total>times_used")->fetch();
+            WHERE times_total>times_used AND status IN ('active','expired')
+              AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetch();
         $out['expired_times'] = (int)$r3['t']; $out['expired_value'] = round((float)$r3['v'], 2);
         /* 明细：即将过期的逐条列出（按到期日升序，最急的在前） */
         $st = $pdo->prepare("SELECT o.id, o.patient_id, p.name AS patient_name, p.phone AS patient_phone,

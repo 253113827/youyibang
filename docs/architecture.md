@@ -2880,3 +2880,53 @@ OFD-H 导出此前只写"国密签名：待接入（SM2/SM3 预留位）"——�
 - **"到店消费"与"卡项核销"没有区分开**：`member_pkg_use()` 核销次数时也写一条 `consume` 流水，于是"用卡项"算不算到店——目前算（人确实来了）。如果以后出现线上核销，这条口径要跟着改。
 - **`ref` 前缀是唯一区分手段**：`ref` 是自由文本列，历史数据里可能有手填的 `PKG` 开头备注被误排除。当前库里 `ref` 只由系统写入，风险为零，但这是隐式约定，不是约束。
 - **折算价值不含过期卡项**：沉睡名单只报可唤醒的部分，过期未用完的损失在卡项负债卡片里单列——两张表口径不同，是有意为之，不能相加当"总负债"。
+
+## 第六十五章　卡项过期惰性流转：过期了却还停在"生效"
+
+第六十四章把卡项未核销次数算进负债时，用的过期档判据是 `status='expired'`。当时没注意一件事：**这个状态没有人负责写**。
+
+理疗执行单那边早就有 `therapy_expire_lazy()`——"惰性过期，查的时候把过期的置 expired，不依赖定时任务（诊所服务器没有 cron 也得出正确状态）"。会员卡项没有对应实现：`member_package_orders.status` 只在 `member_pkg_use()` 撞上一张过期卡项时才被改成 `expired`，逐条、被动、还要有人先去核销它。
+
+于是一张过期卡项，只要没人碰，就永远停在 `active`。
+
+### 问题
+
+- **负债总览少报**：过期档按 `status='expired'` 筛，过期但没人碰过的卡项落在"可用/将到期/已过期"三档之外。客户实际已经浪费掉的那几次，报表里一次都不算。
+- **退卡口径自相矛盾**：`member_pkg_refund()` 只拒 `status==='expired'`，而"是否过期"这个事实只有 `member_pkg_use()` 会去写。于是同一张过期卡有两种命运——被核销碰过的不能退，没人碰过的按未过期退钱。制度写的是"过期不退"，代码里一半能退。
+- **页面把过期卡显示成"生效"**：卡项列表的状态列直接读 `status`，过期未流转的卡显示"生效"，还带着"核销一次""退卡退款"两个按钮。柜台点核销才被告知已过期，点退卡则真的退出去。
+
+三个症状都不报错，全是"数字和按钮在说谎"。
+
+### 做法
+
+- 新增 `member_pkg_expire_lazy(PDO $pdo): int`，照 `therapy_expire_lazy()` 的写法：`UPDATE member_package_orders SET status='expired' WHERE status='active' AND valid_until IS NOT NULL AND valid_until < CURDATE()`。
+- 在四个入口先流转再继续：`member_pkg_orders()`（打开会员卡）、`member_pkg_use()`（核销）、`member_pkg_refund()`（退卡）、`member_pkg_extend()`（延期）。流转放在 `beginTransaction()` **之前**——先让状态追上事实，再锁行，省掉 `member_pkg_use()` 里"锁住→改状态→commit→再抛错"那种别扭写法。
+- **统计口径不依赖 status**：过期档改成按有效期与剩余次数算（`times_total>times_used AND status IN ('active','expired') AND valid_until<CURDATE()`）。流转是"让状态追上事实"，口径不能反过来挂在流转有没有跑上——这是第六十四章的教训：口径不能依赖另一个动作是否发生。
+- 退卡再加一道按有效期的判定：`valid_until < today` 直接拒，不看状态字段。
+- 加 `(status, valid_until)` 索引（`sql/migrate_pkg_expire_index.sql`）：流转语句会在每次打开会员卡、每次统计负债时跑一次，原索引只有 `idx_patient(patient_id,status)`，`status` 在第二列用不上。
+
+### 口径
+
+- **过期是事实，不是动作的结果**：卡项到期那天就过期了，与有没有人来核销无关。状态字段是事实的缓存，不是事实本身。
+- **过期未用完仍可延期**：延期是给客户的补救，不是否定过期。流转后 `status='expired'`，`member_pkg_extend()` 照旧允许（它只拒 `refunded`/`used`），续完回到 `active`——实测延期后有效期 2027-01-02、状态回到生效，随后退卡成功。
+- **流转是"读时顺手做"，不是定时任务**：诊所服务器不一定有 cron；放在读入口能保证"只要有人看，状态就是对的"，而统计口径不依赖它，两条腿走路。
+
+### 踩坑清单
+
+- **"过期"这件事原先只有一个写点，而且是副作用**：`member_pkg_use()` 里那条 `UPDATE ... status='expired'` 写在抛错之前、`commit()` 之后——先落库再报错，是刻意的，但把它当成唯一写点就成了漏洞。**一个事实如果只有一个被动写点，它就等于没有写点**。
+- **状态字段被当成判据用**：退卡判 `status`、统计判 `status`、页面显示判 `status`，三处都假设它是对的。加流转时得同时改这三处，漏一处就留下"能退钱的过期卡"。
+- **`(status, valid_until)` 这种索引容易被漏**：原表有 `(patient_id,status)`，看着"有 status 索引"，但组合顺序不对，等值在前、范围在后才是这条查询的形状。
+
+### 验收
+
+- **流转**：直接写库造一张 `valid_until=2026-11-30`（三天前）、`status='active'`、`1/5` 已用的卡项 → 调 `member_pkg_exposure` 返回 `swept=1`，库内该条 `status` 变为 `expired`，"已过期未用完"报 4 次折 384 元（流转前这一档是 0）。
+- **退卡拒绝**：同一张卡调 `member_pkg_refund` → `卡项已过期，按制度不退（特殊处理请用手工调整）`。
+- **延期复活**：调 `member_pkg_extend&days=30` → 有效期 2027-01-02、状态回到 `active`；再调退卡成功，`status='refunded'`、余额增加 384.00（480×4/5 向下取整）。
+- **口径独立**：把该条强制改回 `status='active'` 且有效期在过去，直接跑过期档 SQL 仍报 4 次——证明口径不挂在流转上。
+- **`verify.sh` 第 52 组**，本地与服务器均 `RESULT: PASS`。
+
+### 已知边界
+
+- **流转只处理 `active`**：`used`/`refunded` 不参与（已用完的不会再"过期"，已退的更不能被改写）。
+- **有效期为空视为长期有效**：`valid_until IS NULL` 的卡项不流转——那是"不设有效期"的约定，不是"已过期"。
+- **流转不写审计**：批量改状态不逐条写 `audit_logs`，否则一次打开会员卡就是十几条。要追溯某张卡何时被标过期，看 `updated_at`（该列 `ON UPDATE CURRENT_TIMESTAMP`）。

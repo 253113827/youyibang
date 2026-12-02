@@ -1056,7 +1056,7 @@ session_revalidate():
 | `member_pkg_use` | `member_edit` | 卡项核销，写审计 `member_pkg_use` |
 | `member_trend` | `member_view` | 按月趋势：`months`(1-36，默认 12) → `{months:[{month,recharge,consume,recharge_cnt,consume_cnt,net_out}],sum_recharge,sum_consume,ratio}`；骨架按月补齐，缺月补 0 |
 | `member_dormant` | `member_view` | 沉睡名单：`days`(默认 90) `limit`(默认 200) → `{rows:[{card_no,balance,pkg_left,pkg_value,last_consume,days_gap,reason}],cnt,balance,all_balance,pkg_times,pkg_value,share,days}`；`days_gap=null` 表示从未消费，`reason` 为 `balance`/`pkg`/`both` |
-| `member_pkg_exposure` | `member_view` | 卡项未核销负债：`soon_days`(1-180，默认 30) → `{orders,patients,times,value,expiring,expiring_times,expired_times,expired_value,soon_days,list}`；`list` 为 30 天内到期的逐条明细 |
+| `member_pkg_exposure` | `member_view` | 卡项未核销负债：`soon_days`(1-180，默认 30) → `{orders,patients,times,value,expiring,expiring_times,expired_times,expired_value,soon_days,swept,list}`；`swept` 为本次惰性流转的过期卡项张数；`list` 为 30 天内到期的逐条明细 |
 
 权限矩阵：`member_view` 给 doctor/cashier/pharmacy/assistant；`member_edit` 只给 cashier。
 钱的事只在收费台动，医生和药房看得见但不能改。
@@ -3007,3 +3007,30 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - "到店消费"与"卡项核销"未区分：`member_pkg_use()` 核销时也写 `consume`，目前算到店（人确实来了）；若出现线上核销，口径要跟着改。
 - `ref` 前缀是唯一区分手段，属隐式约定不是约束；当前库里 `ref` 只由系统写入，风险为零。
 - 沉睡名单的折算价值不含过期卡项，与卡项负债卡片口径不同，**不能相加当总负债**。
+
+## 卡项过期惰性流转（2026-12-04）
+
+第六十五章。第六十四章的过期档按 `status='expired'` 筛，而这个状态原先只有一个写点——`member_pkg_use()` 撞上过期卡项时的副作用。于是过期卡项只要没人碰就永远停在 `active`：负债总览少报、页面显示"生效"、退卡还能按未过期退钱。
+
+### `member_pkg_expire_lazy`
+- 新增函数（非接口），在四个入口先跑一次：`member_pkg_orders()`（打开会员卡）、`member_pkg_use()`（核销）、`member_pkg_refund()`（退卡）、`member_pkg_extend()`（延期）。流转在 `beginTransaction()` 之前，不进调用方事务。
+- 语句：`UPDATE member_package_orders SET status='expired' WHERE status='active' AND valid_until IS NOT NULL AND valid_until < CURDATE()`。
+- 索引 `idx_status_until(status,valid_until)`（`sql/migrate_pkg_expire_index.sql`），原 `idx_patient(patient_id,status)` 的组合顺序用不上这条查询。
+
+### `member_pkg_exposure` 口径变更
+- 过期档不再按 `status='expired'` 筛，改为按有效期与剩余次数：`times_total>times_used AND status IN ('active','expired') AND valid_until<CURDATE()`——流转是让状态追上事实，统计口径不能反过来依赖它。
+- 返回新增 `swept`：本次流转的卡项张数，便于验收。
+
+### 退卡口径
+- `member_pkg_refund()` 除 `status='expired'` 外，再按 `valid_until < today` 判一次：制度写的是"过期不退"，不能因为状态字段没跟上就退出去。
+
+### 实测
+- 造一张 `valid_until=2026-11-30`、`status='active'`、`1/5` 已用的卡项 → `member_pkg_exposure` 返回 `swept=1`、`expired_times=4`、`expired_value=384`，库内状态变 `expired`（流转前该档为 0）。
+- 该卡退卡 → 报"卡项已过期，按制度不退"。
+- 延期 30 天 → 有效期 2027-01-02、状态回到 `active`，再退卡成功（`status='refunded'`、余额 +384.00）。
+- 强制改回 `status='active'` + 过去有效期 → 过期档 SQL 仍报 4 次，证明口径独立于流转。
+
+### 边界
+- 只流转 `active`；`used`/`refunded` 不参与。
+- `valid_until IS NULL` 视为长期有效，不流转。
+- 批量流转不逐条写审计，追溯用 `updated_at`。

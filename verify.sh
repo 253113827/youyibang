@@ -1344,7 +1344,7 @@ echo "== 51. 卡项未核销负债与沉睡口径扩到次数（钱已付、服�
 if grep -qF "AND (l.ref IS NULL OR l.ref NOT LIKE 'PKG%')" lib/member.php; then ok "最近消费排除买卡项那条 consume（否则一年没来只买了卡的人被判成刚消费过）"; else bad "买卡项流水仍在刷新最近消费时间（沉睡名单永远漏人）"; fi
 if grep -qF "c.balance>0 OR EXISTS" lib/member.php && grep -qF "o.times_total>o.times_used" lib/member.php; then ok "沉睡入选条件扩到「余额或未核销次数」（只算未过期）"; else bad "沉睡仍只看余额"; fi
 if grep -qF "AS pkg_left" lib/member.php && grep -qF "AS pkg_value" lib/member.php && grep -qF "\$r['reason'] = (\$bal > 0 && \$pk > 0)" lib/member.php; then ok "名单下发未核销次数与「为何在名单」判据"; else bad "缺 pkg_left/pkg_value/reason"; fi
-if grep -qF "function member_pkg_exposure" lib/member.php && grep -qF "status='expired' AND times_total>times_used" lib/member.php; then ok "卡项负债按可用/将到期/已过期三档分开报"; else bad "缺 member_pkg_exposure 或过期档未单列"; fi
+if grep -qF "function member_pkg_exposure" lib/member.php && grep -qF "times_total>times_used AND status IN ('active','expired')" lib/member.php; then ok "卡项负债按可用/将到期/已过期三档分开报"; else bad "缺 member_pkg_exposure 或过期档未单列"; fi
 if grep -qF "price / NULLIF(times_total,0)" lib/member.php; then ok "折算按原价均摊到次数（估值口径，不是退款承诺）"; else bad "折算口径不明"; fi
 if grep -qF "case 'member_pkg_exposure':" api.php && grep -A1 -F "case 'member_pkg_exposure': {" api.php | grep -qF "require_perm('member_view')"; then ok "接口 member_pkg_exposure 权限 member_view"; else bad "接口缺失或权限不对"; fi
 if grep -qF "未核销次数（已付未取）" member.php && grep -qF "为何在名单" member.php; then ok "页面有卡项负债卡片与「为何在名单」列"; else bad "页面缺卡项负债区块或名单列"; fi
@@ -1370,6 +1370,37 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         OK*) ok "线上沉睡名单每行都有「已付未取」且 reason 自洽（${DC} 行）" ;;
         *) bad "线上沉睡名单有行没有已付未取，或 reason 与之一致性不成立（${DC:-空}）" ;;
     esac
+fi
+
+echo "== 52. 卡项过期惰性流转（过期了还停在生效，既少报负债又能退钱）=="
+# 理疗执行单有 therapy_expire_lazy()，会员卡项没有对应实现：status 只在被核销撞上时才置
+# expired。后果是过期卡项落在三档之外（少报负债），且退卡只拒 status='expired'，
+# 于是同一张过期卡，被碰过的不能退、没人碰过的按未过期退钱。
+if grep -qF 'function member_pkg_expire_lazy(PDO $pdo): int' lib/member.php && grep -qF "WHERE status='active' AND valid_until IS NOT NULL AND valid_until < CURDATE()" lib/member.php; then ok "卡项惰性过期在位（照 therapy_expire_lazy 的思路，不依赖定时任务）"; else bad "缺 member_pkg_expire_lazy"; fi
+N=$(grep -cF 'member_pkg_expire_lazy($pdo);' lib/member.php)
+if [ "${N:-0}" -ge 4 ]; then ok "四个入口都先流转（读卡项/核销/退卡/延期，${N} 处）"; else bad "流转入口不全（只有 ${N} 处）"; fi
+if grep -qF "times_total>times_used AND status IN ('active','expired')" lib/member.php && grep -qF 'AND valid_until<CURDATE()' lib/member.php; then ok "已过期未用完按有效期判、不依赖 status（口径不挂在另一个动作上）"; else bad "过期档仍依赖 status（流转没跑就少报）"; fi
+if grep -qF "卡项已过期（有效期至" lib/member.php; then ok "退卡按有效期再判一次（制度是过期不退，不看状态字段）"; else bad "退卡只看 status，流转没跑就会退错"; fi
+if [ -f sql/migrate_pkg_expire_index.sql ] && grep -qF 'idx_status_until' sql/migrate_pkg_expire_index.sql && grep -qF 'idx_status_until' db.sql; then ok "流转语句有 (status,valid_until) 索引（否则每次开会员卡都全表扫）"; else bad "缺 idx_status_until"; fi
+if grep -qF "'swept' => 0" lib/member.php && grep -qF "\$out['swept'] = member_pkg_expire_lazy(\$pdo);" lib/member.php; then ok "负债总览下发本次流转张数（可验收，不是黑盒）"; else bad "流转张数不下发"; fi
+if grep -qF '第六十五章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '卡项过期惰性流转' docs/api.md && grep -qF 'swept' docs/api.md; then ok "接口文档写清流转与口径"; else bad "接口文档缺本章"; fi
+if grep -qF '卡项过期惰性流转' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：临时插一张"已过期但状态 active"的卡项，跑一次负债总览必须把它流转掉、
+    # 并计入"已过期未用完"；跑完自己清理，不留痕迹。
+    SW=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $c=$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetch(); if(!$c){ echo "NOSAMPLE"; exit; } $y=date("Y-m-d",strtotime("-3 days")); $p->prepare("INSERT INTO member_package_orders (patient_id,package_id,name,price,times_total,times_used,valid_until,status) VALUES (?,0,\"流转验证 M52TEST\",100.00,5,1,?,\"active\")")->execute([(int)$c["patient_id"],$y]); $oid=(int)$p->lastInsertId(); try { $e=member_pkg_exposure($p,30); $st=(string)$p->query("SELECT status FROM member_package_orders WHERE id=$oid")->fetchColumn(); $ok=($st==="expired" && $e["swept"]>=1 && $e["expired_times"]>=4 && $e["expired_value"]>=80); echo $ok?"OK":"BAD:$st/" . $e["swept"] . "/" . $e["expired_times"]; } finally { $p->exec("DELETE FROM member_package_orders WHERE id=$oid"); }' 2>/dev/null)
+    case "${SW:-x}" in
+        OK) ok "线上流转生效（过期未用完的卡项被标 expired 且计入过期档）" ;;
+        NOSAMPLE) ok "线上无会员卡样本，流转口径已写进代码" ;;
+        *) bad "线上流转没生效（${SW:-空}）" ;;
+    esac
+    # 口径独立：直接按有效期算出的过期次数必须等于接口报的数字（不靠 status）
+    IV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE times_total>times_used AND status IN (\"active\",\"expired\") AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn(); echo $e["expired_times"]===$t ? "OK" : "BAD:" . $e["expired_times"] . "/" . $t;' 2>/dev/null)
+    if [ "$IV" = "OK" ]; then ok "线上过期次数与按有效期直接算的一致（口径不依赖流转是否跑过）"; else bad "线上过期次数与有效期口径不符（${IV:-空}）"; fi
+    # 流转后不该再有"active 却已过期"的记录
+    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; member_pkg_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM member_package_orders WHERE status=\"active\" AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn();' 2>/dev/null)
+    if [ "${LE:-x}" = "0" ]; then ok "线上无「active 却已过期」的卡项残留"; else bad "线上仍有 ${LE:-?} 张 active 却已过期的卡项"; fi
 fi
 
 echo
