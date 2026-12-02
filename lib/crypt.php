@@ -143,9 +143,26 @@ function crypt_status(PDO $pdo): array {
         $phPlain = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone NOT LIKE 'enc:v1:%'")->fetchColumn();
         $phIdx = (int)$pdo->query("SELECT COUNT(*) FROM phone_idx")->fetchColumn();
     } catch (Throwable $e) {}
+    /* 姓名与证件号（主档）：号码加密之后，库里最明摆着的患者标识就是这两列。
+     * 姓名 + 诊断 = 这个人得了什么病；身份证号里有出生日期、性别、户籍地。
+     * 口径见 lib/name.php（这一层不 require 它，避免与 name.php 的 require 成环，
+     * 所以这里直接按密文前缀数行——和 phone 那段同一种写法）。 */
+    $nmEnc = 0; $nmPlain = 0; $nmIdx = 0;
+    $idEnc = 0; $idPlain = 0; $idIdx = 0; $idPresent = 0;
+    try {
+        $nmEnc = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE name LIKE 'enc:v1:%'")->fetchColumn();
+        $nmPlain = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE name<>'' AND name NOT LIKE 'enc:v1:%'")->fetchColumn();
+        $nmIdx = (int)$pdo->query("SELECT COUNT(*) FROM name_idx")->fetchColumn();
+        $idEnc = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE id_card LIKE 'enc:v1:%'")->fetchColumn();
+        $idPlain = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE id_card<>'' AND id_card NOT LIKE 'enc:v1:%'")->fetchColumn();
+        $idIdx = (int)$pdo->query("SELECT COUNT(*) FROM id_idx")->fetchColumn();
+        $idPresent = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE id_h<>''")->fetchColumn();
+    } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
         'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
         'rx_encrypted' => $rxEnc, 'rx_plain' => $rxPlain,
-        'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx];
+        'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx,
+        'name_encrypted' => $nmEnc, 'name_plain' => $nmPlain, 'name_index' => $nmIdx,
+        'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent];
 }

@@ -212,6 +212,18 @@ function renderKpis(j){
         ? ('主档号码：已加密 ' + money0(j.crypt.phone_encrypted) + ' / 仍明文 ' + money0(j.crypt.phone_plain)
            + ' · 盲索引 ' + money0(j.crypt.phone_index || 0) + ' 行')
         : '未统计')],
+    ['姓名加密', (j.crypt && j.crypt.key) ? ((j.crypt.name_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && (j.crypt.name_plain || 0) === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.name_encrypted === 'number'
+        ? ('主档姓名：已加密 ' + money0(j.crypt.name_encrypted) + ' / 仍明文 ' + money0(j.crypt.name_plain)
+           + ' · 子串盲索引 ' + money0(j.crypt.name_index || 0) + ' 行')
+        : '未统计')],
+    ['证件号加密', (j.crypt && j.crypt.key) ? ((j.crypt.id_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && (j.crypt.id_plain || 0) === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.id_encrypted === 'number'
+        ? ('主档证件号：已加密 ' + money0(j.crypt.id_encrypted) + ' / 仍明文 ' + money0(j.crypt.id_plain)
+           + ' · 有号 ' + money0(j.crypt.id_present || 0) + ' 份 · 子串盲索引 ' + money0(j.crypt.id_index || 0) + ' 行')
+        : '未统计')],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
   ];
   var h = '';

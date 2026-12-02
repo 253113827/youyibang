@@ -21,6 +21,7 @@
 
 require_once __DIR__ . '/audit.php';
 require_once __DIR__ . '/sec.php';
+require_once __DIR__ . '/crypt.php'; /* 加密覆盖面：密钥是否在位、密文里是否还混着明文行 */
 
 /* 磁盘余量：php-fpm 受 open_basedir 限制，disk_free_space('/') 在页面侧可能取不到，
  * 所以 cron 采集脚本会另写一份 /www/backup/yyb/disk_state.json 作为兜底。
@@ -135,6 +136,33 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
     if (!empty($biz['php'])) {
         $items[] = patrol_item('业务组件版本', 'ok', 'PHP ' . $biz['php'] . ' / nginx ' . ($biz['nginx'] ?? '?')
             . ' / MySQL ' . ($biz['mysql'] ?? '?') . '（源码编译，dnf 不含，走面板升级）');
+    }
+
+    /* ⑤-c 加密覆盖面：加密到底做了没有、有没有半拉子（密文里混着明文行），巡检必须能看出来。
+     * 只看"仍明文行数"与"无盲索引行数"两个数——拿密文做 GROUP BY 或拿密文判空都会算错，
+     * 口径见 lib/name.php / lib/phone.php。密钥读不到要单列 bad：那时新写入的字段根本不加密，
+     * 而页面看着一切正常（明文本来就"能读"），这是最容易被漏掉的一种坏法。 */
+    $cs = crypt_status($pdo);
+    $plainAll = (int)$cs['plain'] + (int)$cs['clin_plain'] + (int)$cs['clin_json_plain']
+              + (int)$cs['rx_plain'] + (int)$cs['phone_plain'] + (int)$cs['name_plain'] + (int)$cs['id_plain'];
+    $noIdx = 0;
+    try {
+        $noIdx = (int)$pdo->query("SELECT COUNT(*) FROM patients
+            WHERE (phone<>'' AND (phone_h='' OR phone_h IS NULL))
+               OR (name<>'' AND (name_h='' OR name_h IS NULL))
+               OR (id_card<>'' AND (id_h='' OR id_h IS NULL))")->fetchColumn();
+    } catch (Throwable $e) {}
+    if (empty($cs['key'])) {
+        $items[] = patrol_item('加密覆盖面', 'bad', '数据密钥读不到（' . crypt_key_path() . '）：新写入的字段不会加密，页面却看不出异常');
+    } elseif ($plainAll > 0 || $noIdx > 0) {
+        $items[] = patrol_item('加密覆盖面', 'warn',
+            '仍明文 ' . $plainAll . ' 行（病历正文 ' . (int)$cs['plain'] . '、临床文本 ' . (int)$cs['clin_plain']
+            . '、结构化列 ' . (int)$cs['clin_json_plain'] . '、处方 ' . (int)$cs['rx_plain'] . '、手机号 ' . (int)$cs['phone_plain']
+            . '、姓名 ' . (int)$cs['name_plain'] . '、证件号 ' . (int)$cs['id_plain'] . '）；无盲索引 ' . $noIdx . ' 份档案（跑 scripts/name_backfill.php）');
+    } else {
+        $items[] = patrol_item('加密覆盖面', 'ok',
+            '病历/临床文本/结构化列/处方/手机号/姓名/证件号全部密文入库，盲索引齐全（姓名 ' . (int)$cs['name_index']
+            . ' 行、证件号 ' . (int)$cs['id_index'] . ' 行、号码 ' . (int)$cs['phone_index'] . ' 行）');
     }
 
     /* ⑥ 登录失败是否异常集中 */

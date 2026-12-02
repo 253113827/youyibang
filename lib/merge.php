@@ -68,10 +68,13 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
     $groups = [];
     $seen = [];
 
-    /* 硬重复 A：姓名+手机 完全相同 */
-    $sqlA = "SELECT name, phone, COUNT(*) c, GROUP_CONCAT(id ORDER BY id) ids
-             FROM patients WHERE is_deleted=0 AND name<>'' AND phone<>''
-             GROUP BY name, phone_h HAVING c>1 ORDER BY c DESC, name LIMIT {$limit}";
+    /* 硬重复 A：姓名+手机 完全相同。
+     * 按 name_h / phone_h 分组而不是按密文分组——AES-GCM 每次加密 IV 不同，同一个名字的密文
+     * 每行都不一样，`GROUP BY name` 会把同一个人拆成 N 组（见 lib/name.php）。
+     * 显示用的名字取 MAX(name)：组内各行明文相同，取哪一条都解出同一个名字。 */
+    $sqlA = "SELECT MAX(name) name, MAX(phone) phone, COUNT(*) c, GROUP_CONCAT(id ORDER BY id) ids
+             FROM patients WHERE is_deleted=0 AND name_h<>'' AND phone_h<>''
+             GROUP BY name_h, phone_h HAVING c>1 ORDER BY c DESC, name_h LIMIT {$limit}";
     foreach ($pdo->query($sqlA)->fetchAll() as $r) {
         $ids = array_map('intval', explode(',', (string)$r['ids']));
         $key = 'np:' . $r['name'] . '|' . $r['phone'];
@@ -81,10 +84,11 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
                      'note' => '姓名与手机号完全相同'];
     }
 
-    /* 硬重复 B：身份证相同（姓名可能不同——录入借用同一个号也会这样，所以要标出来） */
-    $sqlB = "SELECT id_card, COUNT(*) c, GROUP_CONCAT(id ORDER BY id) ids
-             FROM patients WHERE is_deleted=0 AND id_card<>''
-             GROUP BY id_card HAVING c>1 ORDER BY c DESC LIMIT {$limit}";
+    /* 硬重复 B：身份证相同（姓名可能不同——录入借用同一个号也会这样，所以要标出来）。
+     * 同样按 id_h 分组；`id_card<>''` 也不能再用（密文永远非空，判断恒真），改用 id_h<>''。 */
+    $sqlB = "SELECT MAX(id_card) id_card, COUNT(*) c, GROUP_CONCAT(id ORDER BY id) ids
+             FROM patients WHERE is_deleted=0 AND id_h<>''
+             GROUP BY id_h HAVING c>1 ORDER BY c DESC LIMIT {$limit}";
     foreach ($pdo->query($sqlB)->fetchAll() as $r) {
         $ids = array_map('intval', explode(',', (string)$r['ids']));
         $groups[] = ['key_type' => 'id_card', 'key' => (string)$r['id_card'],
@@ -93,9 +97,9 @@ function patient_dup_scan(PDO $pdo, int $limit = 200): array {
     }
 
     /* 弱候选 C：同名但手机号不止一个。手机号全同的已在 A 里，这里排除掉，免得同一组报两遍。 */
-    $sqlC = "SELECT name, COUNT(*) c, COUNT(DISTINCT phone_h) pc, GROUP_CONCAT(id ORDER BY id) ids
-             FROM patients WHERE is_deleted=0 AND name<>''
-             GROUP BY name HAVING pc>1 ORDER BY pc DESC, c DESC LIMIT {$limit}";
+    $sqlC = "SELECT MAX(name) name, COUNT(*) c, COUNT(DISTINCT phone_h) pc, GROUP_CONCAT(id ORDER BY id) ids
+             FROM patients WHERE is_deleted=0 AND name_h<>''
+             GROUP BY name_h HAVING pc>1 ORDER BY pc DESC, c DESC LIMIT {$limit}";
     foreach ($pdo->query($sqlC)->fetchAll() as $r) {
         $ids = array_map('intval', explode(',', (string)$r['ids']));
         /* 号码本身在 patients.phone 里是密文，拼不成 GROUP_CONCAT；pc>1 已足够说明"不止一个号"，
@@ -217,6 +221,13 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
                     $set[] = "`{$f}`=?";
                     $args[] = phone_enc($sv);
                     if ($f === 'phone') { $set[] = '`phone_h`=?'; $args[] = phone_h($sv); }
+                } elseif ($f === 'id_card' || $f === 'contact_name') {
+                    /* 姓名/证件号同理（见 lib/name.php）：解密层交出明文，写回必须再加密并同步盲索引。
+                       解不开的占位文字不能被当成真名字写回去——那会把"解不开"固化成数据。 */
+                    if (str_starts_with($sv, '［')) continue;
+                    $set[] = "`{$f}`=?";
+                    $args[] = ($f === 'id_card') ? id_enc($sv) : name_enc($sv);
+                    if ($f === 'id_card') { $set[] = '`id_h`=?'; $args[] = id_h($sv); }
                 } else {
                     $set[] = "`{$f}`=?"; $args[] = $sv;
                 }
@@ -263,6 +274,13 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
         if (in_array('phone', $out['filled'], true)) $phoneNow = (string)($src['phone'] ?? '');
         phone_index_sync($pdo, $keepId, $phoneNow);
         phone_index_sync($pdo, $srcId, (string)($src['phone'] ?? ''));
+        /* 证件号与姓名的盲索引同理：补录/改挂之后索引必须与密文对齐（见 lib/name.php） */
+        $idNow = (string)($keep['id_card'] ?? '');
+        if (in_array('id_card', $out['filled'], true)) $idNow = (string)($src['id_card'] ?? '');
+        id_index_sync($pdo, $keepId, $idNow);
+        id_index_sync($pdo, $srcId, (string)($src['id_card'] ?? ''));
+        name_index_sync($pdo, $keepId, (string)($keep['name'] ?? ''));
+        name_index_sync($pdo, $srcId, (string)($src['name'] ?? ''));
 
         /* ---- 4. 源档案软删除，note 写明并入哪儿 ---- */
         $sn = trim((string)($src['note'] ?? ''));

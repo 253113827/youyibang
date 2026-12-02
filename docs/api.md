@@ -2475,7 +2475,7 @@ php scripts/repair_fee.php --apply    # 写库
 
 ### 边界
 
-- 姓名与身份证仍明文（拼音简拼检索、三要素比对依赖明文）
+- 姓名与身份证已于同日加密（见下节「姓名与证件号存储加密」）；简拼检索仍走 `py_abbr`（拼音库只有简拼，这一列明文）
 - 预约表 `appointments.phone`、营销名单 `mkt_targets.phone`、快递收件 `decoction_orders.receiver_phone` 仍是明文副本（业务过程表，不是主档）
 - 盲索引只泄露"哪些患者共用同一段数字"，不泄露号码本身
 - 密钥丢失 = 手机号列全部变成占位 `［密文无法解密］`（与病历同一风险）
@@ -2502,7 +2502,7 @@ php scripts/repair_fee.php --apply    # 写库
 
 ### 边界
 
-- 姓名/身份证仍明文（处方明细已于同日加密，见下节）
+- 姓名/身份证已于同日加密（见下节「姓名与证件号存储加密」）
 - 加密后这五列不能做库内检索（当前没有"按望诊/牙位检索"的需求）
 - 解不开时返回 `{"_error":"［密文无法解密］"}`——**是能解码的占位对象**，页面不会崩；但望诊/牙位会"看着是空的"，这是有意的（让人知道是密钥问题，不是医生没录）
 - `opd_templates` 的同名列是医生模板，保持明文
@@ -2624,3 +2624,47 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 判定口径：`ok=true` 仅当 `cve_total=0` 且采集未过期——**不再按"待更新总数为 0"判**（滚动发行版永远有功能更新，按总数判会永远"部分满足"，那个结论没有信息量）。
 
 **已知边界**：changelog 只覆盖厂商写明的 CVE，没写进变更记录的漏洞看不到（没有联网 CVE 库比对、没有扫描器，等保二级不强制）；内核新版本装完要重启才生效；PHP 8.2 上游安全支持到 2026-12-31、MySQL 5.7 上游 2023-10 已停更，到期只能升大版本；仍然不自动装（本机是 OpenCloudOS 9.6 滚动更新的发行版，`dnf upgrade` 可能连带动到 PHP/MySQL），cron 只报不装，装不装由人在窗口里定。
+
+## 姓名与证件号存储加密（2026-12-03）
+
+`patients.name`、`patients.id_card`、`patients.contact_name`（紧急联系人姓名）在库里都是密文（同一套 AES-256-GCM）。**接口口径不变，对外一律返回明文**：解密在取数层白名单（`lib/fetch_decrypt.php`）完成，列名白名单含 `name`、`id_card` 与 join 别名 `patient_name`，所以 `patient_list`、`patient_get`、`patient_profile`、`patient_visits`、`followup_list`、`charge_list`、`decoction_list`、`member_search`、`queue`、`wx_my`、开放 API 等所有读点拿到的都是原文。
+
+### 检索口径（关键，语义不变但实现换了）
+
+姓名/证件号不能再用 `LIKE` 比密文（密文里没有原文片段，一条都命中不了），所以走盲索引，**对外语义不变**：
+
+- `act=patient_list&q=李`、`act=followup_list&kw=李`、`act=charge_list&kw=李`、`act=decoction_list&kw=李`、`act=member_search&kw=李`、`r=patients.list&kw=李`：仍然返回"姓名里含这个片段的人"；全名、单字（常只输一个姓）、中间片段都能搜——实现上是 `name_idx` 子串盲索引（HMAC，1~6 字全部子串、单字也索引）查出的患者 id 清单，再与其他条件做 OR
+- 证件号同理（`id_idx`，4~18 位数字子串）：`330102`（地区码）、`9999`（后四位）都能搜；**3 位以下的片段走全表解密过滤**（索引不存这么短的串）
+- 超过 6 字的查询串走全表解密过滤（索引只索引前 6 字，少数民族长名的情况）
+- 空查询串时这一路不参与匹配（不影响其他字段的匹配结果）
+- **排序**：`act=patient_list&sort=name` 改为按 `py_abbr`（拼音简拼）排，同简拼按 id 兜底。密文排序等于随机序，而拼音库只有简拼、没有全拼，所以是"按简拼序"不是"按拼音序"
+
+### 等值口径
+
+- 三要素匹配（`act=wx_login`、`act=patient_self_query`）改按 `name_h=? AND phone_h=? AND id_h=?`（整值盲索引）比对——`WHERE name=?` 对密文永不命中，患者自助查询会永远回"未查询到匹配记录"
+- 导入查重（`lib/importer.php`、`scripts/import_his.php`）的 `WHERE name=?` 改 `name_h=?`
+- 重复建档扫描（`act=patient_dup_scan`）改按 `name_h`/`id_h` 分组：按密文分组会把同一个人拆成 N 组（AES-GCM 每次 IV 不同，同一个名字每行密文都不一样）。`id_card<>''` 判空改 `id_h<>''`（密文永远非空，判断恒真）
+
+### 写入侧
+
+`act=create_patient`、`act=update_patient`、`act=patient_admin_save`、`act=patient_ext_save`、`act=appt_walkin`（预约转接诊建档）、HIS/CSV 导入、合并补录都走 `name_fields()` / `id_fields()`（密文 + 整值盲索引同一次写入）并 `name_index_sync()` / `id_index_sync()` 重建子串索引。**密文与索引必须同次写入**：只写密文不写索引，检索按新名搜不到（不报错，表现为"改完名字还搜旧名"）；改名时索引先删后插，旧子串必须清掉。
+
+取数层会顺手解密，所以**读出来是明文、写回去也必须是密文**——谁把 `patient_get` 拿到的明文直接 `UPDATE` 回去，库里就留一条明文（页面上看不出来）。
+
+### 迁移与列宽
+
+`sql/migrate_name_crypt.sql`（幂等）+ `db.sql` v9 块：`name varchar(50)→varchar(255)`、`id_card varchar(20)→varchar(255)`、`contact_name varchar(50)→varchar(255)`，加 `name_h`/`id_h`（char(32)）与 `name_idx`/`id_idx` 表。**加密不是改值，是换长度**：密文约 60~90 字符，原列宽装不下，不改长度写入直接报 `Data too long for column 'name'`。
+
+存量迁移 `scripts/name_backfill.php`（`--dry-run` 预演、`--check` 自检、幂等、只迁明文），用 `name AS name_raw` 别名取原始存储值（取数层会顺手解密，不起别名就分不清密文与明文）。对账脚本 `scripts/t_name_sem.php`：拿全表解密过滤当真值，逐例比对盲索引检索结果（59 例，任何一例不一致即退出码 1）。
+
+### 不加密的同名列
+
+`drug_dict.name`、`patient_tags.name`、`clinics.name`、`disease.name`、`appointments.name`、`cases.patient_name`（姓名快照）、`rx_templates.name` 都是明文，靠"带不带 `enc:v1:` 前缀"区分——明文原样返回，不会被误伤。
+
+### 边界
+
+- 预约/叫号表（`appointments`）的姓名与号码仍是明文：那是"今天谁要来"的工作单，不是病历主档，加密会让当日排队的等值比对多绕一圈
+- 营销名单、快递收件人、住址/职业/备注仍是明文（业务过程表与自由文本）
+- 盲索引只泄露"哪些患者共用同一段字符/同一段号码"，不泄露原文
+- 密钥丢失 = 姓名/证件号列全部变成占位 `［姓名密文无法解密］` / `［证件号密文无法解密］`（与病历同一风险）
+- 索引是重建式维护：绕过 `name_fields()` 手写 SQL 会留下"密文新、索引旧"的错位，`scripts/name_backfill.php --check` 与巡检「加密覆盖面」能查出来

@@ -1,5 +1,5 @@
 <?php
-/* 有医帮 - 取数层解密单点（手机号 + 处方明细）
+/* 有医帮 - 取数层解密单点（手机号 + 处方明细 + 姓名/身份证）
  *
  * 为什么在取数层做，而不是像病历那样逐个读点改：
  * 手机号有 35 处读点（患者列表、随访、营销、快递、收费、会员、患者端、开放 API……），
@@ -35,9 +35,18 @@ require_once __DIR__ . '/crypt.php';
 require_once __DIR__ . '/rx_crypt.php';
 
 class YybDecryptStatement extends PDOStatement {
-    /* 列名白名单：只有这些列会被尝试解密 */
+    /* 列名白名单：只有这些列会被尝试解密。
+     * name / id_card 是最后进来的两列（见 lib/name.php）：`patients.name` 与 `patients.id_card`
+     * 加密后**同名列在别的表里仍是明文**（drug_dict.name、patient_tags.name、clinics.name、
+     * disease.name、appointments.name、cases.patient_name…），靠"带不带 enc:v1: 前缀"区分——
+     * 明文原样返回，不会误伤。
+     * `patient_name` 是 join 出来的别名（`p.name AS patient_name`，煎药单/治疗单/会员/追溯码/
+     * 医保对账/处方检索二十余处这么写）。别名让列名不再是 name，白名单认不出来 → 密文直接
+     * 流到页面上。同一张表里 `visits`/`cases` 等自带的 patient_name 是**明文快照**，不带前缀，
+     * 加进来是空操作，不误伤。 */
     private const COLS = ['phone' => 1, 'patient_phone' => 1, 'contact_phone' => 1,
-        'receiver_phone' => 1, 'mobile' => 1, 'items' => 1];
+        'receiver_phone' => 1, 'mobile' => 1, 'items' => 1, 'name' => 1, 'id_card' => 1,
+        'patient_name' => 1];
 
     protected function __construct() {}
 

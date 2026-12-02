@@ -39,8 +39,8 @@ $clinicName = ''; $clinicId = null;
 
 /* 患者缓存：name|phone → id */
 $pCache = [];
-$stP = $pdo->prepare("SELECT id, birthdate FROM patients WHERE name=? AND phone_h=? LIMIT 1");
-$stIns = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?)");
+$stP = $pdo->prepare("SELECT id, birthdate FROM patients WHERE name_h=? AND phone_h=? LIMIT 1");
+$stIns = $pdo->prepare("INSERT INTO patients (name, name_h, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?,?)");
 $stArc = $pdo->prepare("UPDATE patients SET archive_no=? WHERE id=?");
 $stV = $pdo->prepare("INSERT INTO visits (patient_id, doctor_id, status, reg_fee, herb_fee, treat_fee, drug_fee, total_fee, visit_type, clinic_name, clinic_id, source, registered_at, finished_at, doctor_name_snap) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
 $stR = $pdo->prepare("INSERT INTO opd_records (visit_id, diagnosis, dx_chronic) VALUES (?,?,?)");
@@ -67,16 +67,18 @@ while (($row = fgetcsv($fh)) !== false) {
 
     $key = $name . '|' . $phone;
     if (!isset($pCache[$key])) {
-        $stP->execute([$name, phone_h($phone)]);
+        $stP->execute([name_h($name), phone_h($phone)]); /* 姓名走盲索引：加密后 name=? 永不命中 */
         $pid = (int)($stP->fetchColumn() ?: 0);
         if (!$pid) {
             /* 出生日期按「就诊年份-年龄」推算，标记 birthdate_est=1 */
             $estYear = (int)substr($dateStr, 0, 4) - $age;
             $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
             $pf = phone_fields($phone);
-            $stIns->execute([$name, $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $dateStr . ' 09:00:00']);
+            $nf = name_fields($name);
+            $stIns->execute([$nf['name'], $nf['name_h'], $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $dateStr . ' 09:00:00']);
             $pid = (int)$pdo->lastInsertId();
             phone_index_sync($pdo, $pid, $phone);
+            name_index_sync($pdo, $pid, $name);
             archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
             $nPat++;
         }

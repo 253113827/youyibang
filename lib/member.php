@@ -321,9 +321,12 @@ function member_search(PDO $pdo, string $kw, int $limit = 30): array {
     $args = [];
     $w = 'p.is_deleted=0';
     if ($kw !== '') {
-        $w .= ' AND (p.name LIKE ? OR c.card_no LIKE ?';
+        $w .= ' AND (c.card_no LIKE ?';
         $like = '%' . $kw . '%';
-        $args = [$like, $like];
+        $args = [$like];
+        /* 姓名加密后 LIKE 一条都命中不了，改走子串盲索引（口径见 lib/name.php） */
+        $nids = name_search_ids($pdo, $kw);
+        if ($nids) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($nids), '?')) . ')'; array_push($args, ...$nids); }
         /* 手机号走盲索引：输入 138 仍出所有 138 开头的号码，口径见 lib/phone.php */
         $kwi = phone_search_ids($pdo, $kw);
         if ($kwi) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($kwi), '?')) . ')'; array_push($args, ...$kwi); }

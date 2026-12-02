@@ -604,7 +604,7 @@ CREATE TABLE IF NOT EXISTS `patients` (
   `is_deleted` tinyint(1) DEFAULT '0',
   `occupation` varchar(50) DEFAULT NULL COMMENT '职业',
   `marital` enum('未婚','已婚','离异','丧偶','未知') DEFAULT '未知' COMMENT '婚育状况',
-  `contact_name` varchar(50) DEFAULT NULL COMMENT '紧急联系人',
+  `contact_name` varchar(255) DEFAULT NULL COMMENT '紧急联系人（AES-256-GCM 密文）',
   `contact_phone` varchar(255) DEFAULT NULL COMMENT '联系人电话（AES-256-GCM 密文）',
   `height` decimal(5,1) DEFAULT NULL COMMENT '身高cm',
   `weight` decimal(5,1) DEFAULT NULL COMMENT '体重kg',
@@ -1684,3 +1684,59 @@ BEGIN
   END IF;
 END $$
 DELIMITER ;
+
+-- ========== v9: 姓名与身份证库内加密（2026-12-03） ==========
+-- 病历、处方、手机号加密之后，库里最明摆着的患者标识就是姓名和身份证号。
+-- 姓名 + 诊断 = 这个人得了什么病；身份证号里有出生日期、性别、户籍地。
+-- 口径见 lib/name.php 与 docs/architecture.md 第五十一章。
+--
+-- 加密会让一批 SQL **静默失效**（不报错、结果错）：`name LIKE '%kw%'` 一条都命中不了、
+-- `GROUP BY id_card` 因 AES-GCM 每次 IV 不同把同一个人拆成 N 个、`id_card<>''` 判空恒真、
+-- `ORDER BY name` 变成随机序、`WHERE name=?` 等值永不命中。所以本块给三样东西：
+-- 密文本体（varchar(255) 装得下）+ 整值盲索引（name_h/id_h，撑等值/分组/判空）+
+-- 子串盲索引表（name_idx/id_idx，撑模糊检索）。
+-- 加密不是改值而是换长度（本项目第六例）：原 varchar(50)/varchar(20) 装不下 60~90 字符的密文，
+-- 不改长度会直接报 "Data too long for column 'name'"。
+ALTER TABLE patients MODIFY COLUMN name varchar(255) NOT NULL COMMENT '姓名（AES-256-GCM 密文，见 lib/name.php）';
+ALTER TABLE patients MODIFY COLUMN id_card varchar(255) DEFAULT '' COMMENT '身份证号（AES-256-GCM 密文，见 lib/name.php）';
+ALTER TABLE patients MODIFY COLUMN contact_name varchar(255) DEFAULT NULL COMMENT '紧急联系人（AES-256-GCM 密文）';
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND COLUMN_NAME = 'name_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE patients ADD COLUMN name_h char(32) NOT NULL DEFAULT '''' COMMENT ''姓名盲索引（整值 HMAC，等值/分组/判空）''',
+  'SELECT 1');
+PREPARE _st9a FROM @ddl; EXECUTE _st9a; DEALLOCATE PREPARE _st9a;
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND COLUMN_NAME = 'id_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE patients ADD COLUMN id_h char(32) NOT NULL DEFAULT '''' COMMENT ''证件号盲索引（整值 HMAC，等值/查重/判空）''',
+  'SELECT 1');
+PREPARE _st9b FROM @ddl; EXECUTE _st9b; DEALLOCATE PREPARE _st9b;
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND INDEX_NAME = 'idx_name_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE patients ADD KEY idx_name_h (name_h)', 'SELECT 1');
+PREPARE _st9c FROM @ddl; EXECUTE _st9c; DEALLOCATE PREPARE _st9c;
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patients' AND INDEX_NAME = 'idx_id_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE patients ADD KEY idx_id_h (id_h)', 'SELECT 1');
+PREPARE _st9d FROM @ddl; EXECUTE _st9d; DEALLOCATE PREPARE _st9d;
+
+CREATE TABLE IF NOT EXISTS name_idx (
+  idx_hash char(32) NOT NULL COMMENT '子串 HMAC（数据密钥派生，域分离 name-bidx-v1）',
+  patient_id int(11) NOT NULL,
+  len tinyint(4) NOT NULL DEFAULT '0' COMMENT '子串字数（1~6）',
+  PRIMARY KEY (idx_hash, patient_id),
+  KEY pid (patient_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='姓名子串盲索引：加密后仍可"输入任意片段"检索';
+
+CREATE TABLE IF NOT EXISTS id_idx (
+  idx_hash char(32) NOT NULL COMMENT '子串 HMAC（数据密钥派生，域分离 id-bidx-v1）',
+  patient_id int(11) NOT NULL,
+  len tinyint(4) NOT NULL DEFAULT '0' COMMENT '子串位数（4~18）',
+  PRIMARY KEY (idx_hash, patient_id),
+  KEY pid (patient_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='证件号子串盲索引：加密后仍可"输入任意 4 位以上片段"检索';

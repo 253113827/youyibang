@@ -124,7 +124,7 @@ function phone_lookup_id(PDO $pdo, string $phone, string $name = '', bool $withD
     $sql = 'SELECT id FROM patients WHERE phone_h=?';
     $args = [$h];
     if (!$withDeleted) $sql .= ' AND is_deleted=0';
-    if ($name !== '') { $sql .= ' AND name=?'; $args[] = $name; }
+    if ($name !== '') { $sql .= ' AND name_h=?'; $args[] = name_h($name); } /* 姓名加密后 name=? 永不命中，走盲索引 */
     $sql .= ' ORDER BY id LIMIT 1';
     $st = $pdo->prepare($sql);
     $st->execute($args);
@@ -139,7 +139,7 @@ function phone_stats(PDO $pdo): array {
     };
     return [
         'phones'       => $q("SELECT COUNT(DISTINCT phone_h) FROM patients WHERE is_deleted=0 AND phone_h<>''"),
-        'shared_phone' => $q("SELECT COUNT(*) FROM (SELECT phone_h FROM patients WHERE is_deleted=0 AND phone_h<>'' GROUP BY phone_h HAVING COUNT(DISTINCT name)>1) t"),
+        'shared_phone' => $q("SELECT COUNT(*) FROM (SELECT phone_h FROM patients WHERE is_deleted=0 AND phone_h<>'' GROUP BY phone_h HAVING COUNT(DISTINCT name_h)>1) t"), /* 按姓名盲索引算：姓名加密后 COUNT(DISTINCT name) 会把同一个人算成不同人 */
         'encrypted'    => $q("SELECT COUNT(*) FROM patients WHERE phone LIKE 'enc:v1:%'"),
         'plain'        => $q("SELECT COUNT(*) FROM patients WHERE phone<>'' AND phone NOT LIKE 'enc:v1:%'"),
         'no_index'     => $q("SELECT COUNT(*) FROM patients WHERE phone<>'' AND (phone_h='' OR phone_h IS NULL)"),

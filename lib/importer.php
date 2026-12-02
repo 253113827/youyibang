@@ -159,8 +159,8 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
     $seen = [];
     $seenL = [];
 
-    $stP = $pdo->prepare("SELECT id FROM patients WHERE name=? AND phone_h=? LIMIT 1");
-    $stInsP = $pdo->prepare("INSERT INTO patients (name, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?)");
+    $stP = $pdo->prepare("SELECT id FROM patients WHERE name_h=? AND phone_h=? LIMIT 1"); /* 姓名走盲索引：加密后 name=? 永不命中 */
+    $stInsP = $pdo->prepare("INSERT INTO patients (name, name_h, gender, age, phone, phone_h, source, member_level, created_at) VALUES (?,?,?,?,?,?,?,?,?)");
     /* 建档号的 UPDATE 已收到 lib/archive.php 的 archive_assign()，这里不再自己 prepare 一份 */
     /* doctor_name_snap：导入的历史就诊也存一份当时的名字。导入时能拿到的只有"导入那一刻"的名字
      * （原始纸质件上的名字不在文件里），所以这份快照是"导入时的名字"，不是"当年接诊时的名字"——
@@ -261,13 +261,13 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
             /* 患者匹配/新建 */
             $key = $name . '|' . $phone;
             if (!isset($pCache[$key])) {
-                $stP->execute([$name, phone_h($phone)]);
+                $stP->execute([name_h($name), phone_h($phone)]);
                 $pid = (int)($stP->fetchColumn() ?: 0);
                 if (!$pid && $phone !== '') {
                     /* 兜底：同名且库内手机号为空，且这样的记录只有一条时才认作同一人；
                        命中后顺便把来源里的手机号补进档案（数据补全） */
-                    $stL = $pdo->prepare("SELECT id FROM patients WHERE name=? AND COALESCE(phone,'')='' LIMIT 2");
-                    $stL->execute([$name]);
+                    $stL = $pdo->prepare("SELECT id FROM patients WHERE name_h=? AND COALESCE(phone_h,'')='' LIMIT 2");
+                    $stL->execute([name_h($name)]);
                     $cand = $stL->fetchAll(PDO::FETCH_COLUMN);
                     if (count($cand) === 1) {
                         $pid = (int)$cand[0];
@@ -280,9 +280,11 @@ function import_run(PDO $pdo, string $file, string $origName, array $opts = []):
                     $estYear = (int)substr($date, 0, 4) - $age;
                     $birth = ($estYear > 1900 && $estYear < 2030) ? sprintf('%04d-01-01', $estYear) : null;
                     $pf = phone_fields($phone);
-                    $stInsP->execute([$name, $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $date . ' 09:00:00']);
+                    $nf = name_fields($name); /* 姓名与盲索引同一次写入（见 lib/name.php） */
+                    $stInsP->execute([$nf['name'], $nf['name_h'], $gender, (string)$age, $pf['phone'], $pf['phone_h'], 'HIS导入', '普通', $date . ' 09:00:00']);
                     $pid = (int)$pdo->lastInsertId();
                     phone_index_sync($pdo, $pid, $phone);
+                    name_index_sync($pdo, $pid, $name);
                     archive_assign($pdo, $pid, ['birthdate' => $birth, 'birthdate_est' => $birth ? 1 : 0]); /* 建档号单点 */
                     $res['new_patients']++;
                 } else {

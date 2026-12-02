@@ -958,5 +958,41 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if crontab -l 2>/dev/null | grep -qF 'patch_scan.sh'; then ok "线上 cron 每日采集在位"; else bad "线上 cron 没有 patch_scan"; fi
 fi
 
+echo "== 38. 姓名与证件号库内加密（加密之后那批 SQL 全失效，而且不报错）=="
+# 缺口：病历、处方、手机号都锁上之后，库里最明摆着的患者标识就是姓名和身份证号。
+# 难点不在加密，在**加密之后那批 SQL 静默失效**：`name LIKE '%kw%'` 一条都命中不了、
+# `GROUP BY id_card`（重复建档检测）因 AES-GCM 每次 IV 不同把同一个人拆成 N 个、
+# `id_card<>''` 判空恒真、`ORDER BY name` 变随机序、`WHERE name=?`（三要素比对）永不命中。
+# 这一组既守"加密做了"，也守"这几处坏法都改过来了"——只守前者等于把检索/查重/比对一起弄坏。
+if grep -qF 'function name_fields' lib/name.php && grep -qF 'function id_fields' lib/name.php && grep -qF 'function name_search_ids' lib/name.php && grep -qF 'function id_search_ids' lib/name.php; then ok "姓名/证件号加密与盲索引单点在位（密文/整值索引/子串索引一处实现）"; else bad "缺姓名加密单点"; fi
+if grep -qF "name-bidx-v1" lib/name.php && grep -qF "id-bidx-v1" lib/name.php; then ok "索引密钥域分离（姓名域与证件号域互不牵连）"; else bad "索引密钥没做域分离"; fi
+if grep -qF "'name' => 1" lib/fetch_decrypt.php && grep -qF "'id_card' => 1" lib/fetch_decrypt.php && grep -qF "'patient_name' => 1" lib/fetch_decrypt.php; then ok "读侧白名单含 name/id_card 与 join 别名 patient_name"; else bad "读侧白名单缺列（密文会流到页面且不报错）"; fi
+if grep -qF 'varchar(255)' sql/migrate_name_crypt.sql && grep -qF 'name_h' sql/migrate_name_crypt.sql && grep -qF 'CREATE TABLE IF NOT EXISTS' sql/migrate_name_crypt.sql; then ok "迁移脚本换列宽 + 建整值/子串索引（幂等）"; else bad "迁移脚本缺列宽或索引"; fi
+if grep -qF 'v9:' db.sql && grep -qF 'name_h' db.sql && grep -qF 'CREATE TABLE IF NOT EXISTS name_idx' db.sql; then ok "建库脚本含 v9 块（新库建出来就是加密结构）"; else bad "建库脚本缺 v9 块"; fi
+if [ -f scripts/name_backfill.php ] && grep -qF 'name AS name_raw' scripts/name_backfill.php && grep -qF "'--dry-run'" scripts/name_backfill.php && grep -qF "'--check'" scripts/name_backfill.php; then ok "存量迁移脚本别名取原始值且可预演/可自检"; else bad "存量迁移脚本分不清密文或不能预演"; fi
+# 写入点：密文与盲索引必须同一次写入（分两次会出现"名字改了索引还是旧名"）
+if grep -qF 'name_fields($name)' api.php && grep -qF 'name_index_sync($pdo' api.php && grep -qF 'id_index_sync($pdo' api.php; then ok "写入点走 name_fields/id_fields 并同步索引"; else bad "写入点还在写明文或漏同步索引"; fi
+# 静默坏法：逐个守（这几处坏掉都不报错，只表现为"搜不到人/并档漏人/三要素永远不对"）
+if grep -qF 'GROUP BY name_h, phone_h' lib/merge.php && grep -qF 'GROUP BY id_h' lib/merge.php && grep -qF 'id_h<>' lib/merge.php; then ok "重复建档扫描按盲索引分组（按密文分组会把同一个人拆成 N 个）"; else bad "重复建档扫描还在按密文分组"; fi
+if grep -qF 'name_search_ids($pdo, $q)' api.php && grep -qF 'id_search_ids($pdo, $q)' api.php && ! grep -qF 'p.name LIKE' api.php; then ok "患者检索走盲索引（密文里没有原文片段，LIKE 一条都命中不了）"; else bad "患者检索还在 LIKE 密文列"; fi
+if ! grep -qE 'ORDER BY p\.name' api.php && grep -qF 'ORDER BY p.py_abbr' api.php; then ok "按姓名排序改按简拼（密文排序等于随机序）"; else bad "还在 ORDER BY p.name"; fi
+if grep -qF 'name_h=? AND phone_h=? AND id_h=?' api.php; then ok "三要素比对走盲索引（等值比较对密文永不命中）"; else bad "三要素还在比密文"; fi
+if grep -qF 'AND name_h=?' lib/phone.php && grep -qF 'COUNT(DISTINCT name_h)' lib/phone.php; then ok "号码查重/共用号统计改按姓名盲索引"; else bad "号码查重还在按密文姓名算"; fi
+if grep -qF 'id_enc($sv)' lib/merge.php; then ok "并档补录写回显式加密（取数层解密后直接写回会留明文）"; else bad "并档补录把明文写回库"; fi
+if grep -qF '姓名加密' sec.php && grep -qF '证件号加密' sec.php && grep -qF "'name_encrypted' =>" lib/crypt.php; then ok "安全中心有姓名/证件号加密覆盖面"; else bad "安全中心看不到这两列加密进度"; fi
+if grep -qF '加密覆盖面' lib/patrol.php; then ok "巡检有加密覆盖面项（含密钥读不到与半拉子明文）"; else bad "巡检看不出加密半拉子"; fi
+if grep -qF '姓名与证件号' lib/sec.php; then ok "自评「存储保密」写明姓名与证件号"; else bad "自评没提姓名与证件号"; fi
+if grep -qF '第五十一章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    NP=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE name<>'' AND name NOT LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${NP:-1}" = "0" ]; then ok "线上姓名无明文残留"; else bad "线上还有 ${NP} 份档案姓名是明文"; fi
+    IP=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE id_card<>'' AND id_card NOT LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${IP:-1}" = "0" ]; then ok "线上证件号无明文残留"; else bad "线上还有 ${IP} 份档案证件号是明文"; fi
+    NI=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM name_idx" 2>/dev/null)
+    if [ "${NI:-0}" -gt 0 ]; then ok "线上姓名子串索引在位（${NI} 行）"; else bad "线上姓名子串索引是空的（加密后搜不到人）"; fi
+    # 检索语义逐例对账：全名/单字/片段/证件号前后缀，与全表解密过滤的结果必须一致
+    if /www/server/php/82/bin/php scripts/t_name_sem.php >/dev/null 2>&1; then ok "线上检索语义与真值逐例一致"; else bad "线上检索语义与真值不一致（加密把检索弄坏了）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
