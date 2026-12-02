@@ -1054,7 +1054,8 @@ if grep -qF '预约/叫号表（appointments.name' lib/sec.php && ! grep -qF '�
 if grep -qF '第五十三章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
 if grep -qF '预约/叫号表加密' docs/api.md && grep -qF 'name_h' docs/api.md; then ok "接口文档写清等值口径与两列必须一起比"; else bad "接口文档缺本章"; fi
 if grep -qF '预约/叫号表库内加密' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
-if grep -qF '预约与叫号表' docs/security-policy.md && grep -qF 'verify.sh` 40 组' docs/security-policy.md; then ok "制度文档写入预约表加密并把组数改成 40"; else bad "制度文档没更新"; fi
+if grep -qF '预约与叫号表' docs/security-policy.md && grep -qF '预约登记信息' docs/security-policy.md; then ok "制度文档写入预约表加密口径"; else bad "制度文档没更新"; fi
+# 组数不钉死在这一组：每加一组都要回头改前面所有组的判断，钉死的写法只会让人改漏一处
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 明文残留：三列逐列数（密文前缀判断，不解密）
     APL=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM appointments WHERE (name<>'' AND name NOT LIKE 'enc:v1:%') OR (phone<>'' AND phone NOT LIKE 'enc:v1:%') OR (id_card<>'' AND id_card NOT LIKE 'enc:v1:%')" 2>/dev/null)
@@ -1066,6 +1067,32 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 索引与密文一致性 + 去重可命中：拿真实行算出索引去比，不写任何数据
     AC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/name.php"; require "/www/wwwroot/youyibang.com/lib/phone.php"; $r=db()->query("SELECT name,phone,name_h,phone_h,visit_date FROM appointments WHERE LENGTH(name_h)>0 AND LENGTH(phone_h)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $ok=(name_h((string)$r["name"])===$r["name_h"] && phone_h((string)$r["phone"])===$r["phone_h"])?"1":"0"; $st=db()->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=?"); $st->execute([$r["name_h"],$r["phone_h"],$r["visit_date"]]); echo $ok . "/" . (int)$st->fetchColumn();' 2>/dev/null)
     if [ "${AC:-}" = "1/1" ]; then ok "线上索引与密文一致且同人同日去重能命中（算出的索引=存的索引，去重计数 1）"; else bad "线上索引与密文不一致或去重不命中（${AC:-空}）"; fi
+fi
+
+echo
+echo "== 41. 营销名单加密（发出去的副本也是副本）=="
+# 这一项守两件事：三列都锁了（只锁姓名不锁正文等于没锁，正文里写着"某某您好"）；
+# 读侧还能看见（名单要导出给服务商、站内信要给患者看，解不开就等于名单废了）。
+if [ -f sql/migrate_mkt_crypt.sql ] && grep -qF 'MODIFY COLUMN `name` varchar(255)' sql/migrate_mkt_crypt.sql && grep -qF 'MODIFY COLUMN `phone` varchar(255)' sql/migrate_mkt_crypt.sql && grep -qF 'MODIFY COLUMN `content` text' sql/migrate_mkt_crypt.sql; then ok "迁移脚本在位且三列都换够宽度（正文 600 字的密文约 840 字符，varchar(600) 装不下）"; else bad "缺迁移脚本或列宽没换"; fi
+if grep -qF 'v11: 营销名单库内加密' db.sql && grep -qF 'MODIFY COLUMN content text' db.sql; then ok "建库脚本有 v11 幂等块"; else bad "建库脚本缺 v11 块"; fi
+if [ -f scripts/mkt_backfill.php ] && grep -qF -- '--dry-run' scripts/mkt_backfill.php && grep -qF -- '--check' scripts/mkt_backfill.php && grep -qF 'AS content_raw' scripts/mkt_backfill.php; then ok "回填脚本在位且正文也起别名（只迁姓名不迁正文等于没迁）"; else bad "缺回填脚本或没覆盖正文"; fi
+if grep -qF 'name_enc(mb_substr' lib/mkt.php && grep -qF 'phone_enc(mb_substr' lib/mkt.php && grep -qF 'crypt_enc(mkt_render' lib/mkt.php; then ok "三处写入都加密（含跳过行：没号码不等于没姓名）"; else bad "写入点没加密"; fi
+if grep -qF "require_once __DIR__ . '/crypt.php'" lib/mkt.php && grep -qF "require_once __DIR__ . '/name.php'" lib/mkt.php && grep -qF "require_once __DIR__ . '/phone.php'" lib/mkt.php; then ok "mkt.php 显式声明加密依赖（靠加载顺序能跑，单独引用就 undefined function）"; else bad "mkt.php 依赖没声明"; fi
+if grep -qF "'content' => 1" lib/fetch_decrypt.php; then ok "取数层白名单含 content（正文含真名，不认这一列就等于把话留着）"; else bad "白名单缺 content（正文密文会直接流到页面）"; fi
+if grep -qF "['cnt_min', '>=', 'int']" lib/mkt.php && grep -qF "['fee_min', '>=', 'num']" lib/mkt.php; then ok "人群筛选操作符不再拼成 cnt cnt>=（写成 'cnt>=' 会拼出语法错、直接 500）"; else bad "人群筛选操作符还是旧写法"; fi
+if grep -qF "'mkt_encrypted' =>" lib/crypt.php && grep -qF "'mkt_plain' =>" lib/crypt.php; then ok "加密状态带营销名单覆盖面字段"; else bad "加密状态没有营销名单字段"; fi
+if grep -qF '营销名单加密' sec.php; then ok "安全中心有营销名单加密 KPI"; else bad "安全中心看不到营销名单加密"; fi
+if grep -qF '第五十四章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '营销名单' docs/api.md; then ok "接口文档写清三列口径与不建索引的理由"; else bad "接口文档缺本章"; fi
+if grep -qF '营销名单' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if grep -qF '营销名单' docs/security-policy.md && grep -qF 'verify.sh` 41 组' docs/security-policy.md; then ok "制度文档写入营销名单并把组数改成 41"; else bad "制度文档没更新"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    MPL=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM mkt_targets WHERE (name<>'' AND name NOT LIKE 'enc:v1:%') OR (phone<>'' AND phone NOT LIKE 'enc:v1:%') OR (content<>'' AND content NOT LIKE 'enc:v1:%')" 2>/dev/null)
+    if [ "${MPL:-1}" = "0" ]; then ok "线上营销名单无明文残留"; else bad "线上营销名单仍有 ${MPL:-?} 条明文"; fi
+    if php scripts/mkt_backfill.php --check >/dev/null 2>&1; then ok "线上回填自检通过（三列全密文 / 无解不开）"; else bad "线上回填自检不通过（跑 scripts/mkt_backfill.php）"; fi
+    # 读侧：取真实一行解密，正文里必须出现渲染出的姓名（说明正文不是空壳、也不是密文）
+    MC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/mkt.php"; $r=db()->query("SELECT name, content FROM mkt_targets WHERE LENGTH(name)>0 AND LENGTH(content)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $n=(string)$r["name"]; $c=(string)$r["content"]; echo ($n!=="" && strpos($c,$n)!==false)?"1":"0";' 2>/dev/null)
+    if [ "${MC:-}" = "1" ]; then ok "线上读侧能解（正文里含渲染出的姓名，说明解回的是明文而不是密文/空串）"; else bad "线上读侧解不开（正文里找不到姓名，${MC:-空}）"; fi
 fi
 
 echo

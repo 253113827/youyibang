@@ -1793,3 +1793,17 @@ SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
   WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND INDEX_NAME = 'idx_appt_id_h');
 SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE appointments ADD KEY idx_appt_id_h (id_h)', 'SELECT 1');
 PREPARE _st10f FROM @ddl; EXECUTE _st10f; DEALLOCATE PREPARE _st10f;
+
+-- ========== v11: 营销名单库内加密（2026-12-03） ==========
+-- 营销名单（mkt_targets）是"发出去的副本"：逐人留痕的姓名、号码，以及按模板渲染后的正文。
+-- 主档锁上之后，这 959 行副本成了最容易翻的一摞——不用解任何密文就知道"这些人是谁、电话多少、
+-- 发给他什么话"。正文里的 {姓名} 渲染后就是真名，所以只锁姓名列不锁正文等于没锁。
+-- 口径见 lib/mkt.php 与 docs/architecture.md 第五十四章。
+--
+-- 这张表不建盲索引：判重键是 (campaign_id, patient_id)（唯一键 uk_camp_pid），没有一处 SQL 拿
+-- 这三列做等值或 LIKE 检索——检索全在 patients 那边做，名单只是留痕。所以只加密本体。
+-- 加密不是改值，是换长度/换类型（本项目第九例）：name varchar(50)、phone varchar(20) 装不下密文，
+-- content varchar(600) 装 600 字正文的密文（base64 约 840 字符 + 前缀）也装不下，故换 text。
+ALTER TABLE mkt_targets MODIFY COLUMN name varchar(255) NOT NULL DEFAULT '' COMMENT '收件人姓名（AES-256-GCM 密文，见 lib/name.php）';
+ALTER TABLE mkt_targets MODIFY COLUMN phone varchar(255) NOT NULL DEFAULT '' COMMENT '收件人电话（AES-256-GCM 密文，见 lib/phone.php）';
+ALTER TABLE mkt_targets MODIFY COLUMN content text COMMENT '按模板渲染后的正文（密文；正文里含渲染出的姓名，只锁姓名列等于没锁）';

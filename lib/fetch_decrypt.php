@@ -46,7 +46,10 @@ class YybDecryptStatement extends PDOStatement {
      * 加进来是空操作，不误伤。 */
     private const COLS = ['phone' => 1, 'patient_phone' => 1, 'contact_phone' => 1,
         'receiver_phone' => 1, 'mobile' => 1, 'items' => 1, 'name' => 1, 'id_card' => 1,
-        'patient_name' => 1];
+        'patient_name' => 1,
+        /* content 只给营销名单（mkt_targets）用：正文按模板渲染后含真名，只锁姓名列等于没锁。
+         * messages.content 是 AI 对话文本、不带密文前缀，走同一个白名单是空操作，不误伤。 */
+        'content' => 1];
 
     protected function __construct() {}
 

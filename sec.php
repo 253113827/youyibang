@@ -230,6 +230,11 @@ function renderKpis(j){
         ? ('预约姓名/电话/证件号：已加密 ' + money0(j.crypt.appt_encrypted) + ' / 仍明文 ' + money0(j.crypt.appt_plain)
            + ' · 整值盲索引 ' + money0(j.crypt.appt_index || 0) + ' 条')
         : '未统计')],
+    ['营销名单加密', (j.crypt && j.crypt.key) ? ((j.crypt.mkt_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && (j.crypt.mkt_plain || 0) === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.mkt_encrypted === 'number'
+        ? ('名单姓名/号码/正文：已加密 ' + money0(j.crypt.mkt_encrypted) + ' / 仍明文 ' + money0(j.crypt.mkt_plain))
+        : '未统计')],
     ['密钥可读性', (j.crypt && j.crypt.key_perm)
         ? ({ok:'可读', dir_blocked:'目录穿不过去', file_blocked:'文件读不到', missing:'文件不存在'}[j.crypt.key_perm.verdict] || j.crypt.key_perm.verdict)
         : '未诊断',

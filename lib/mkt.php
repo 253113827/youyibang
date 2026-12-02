@@ -12,6 +12,10 @@
  *  - 归因只认触达之后的就诊（sent_at 之后 30 天内），触达前的消费不算活动效果；
  *  - 逐人正文留痕（content）：复核时能看到到底给谁发了什么，不是只留一个模板。
  * 本库不依赖 api.php：错误抛 InvalidArgumentException。 */
+/* 姓名/号码/正文三列密文入库：显式声明依赖，别靠 api.php 的加载顺序（wx.php 那次就是这么撞的）。 */
+require_once __DIR__ . '/crypt.php';
+require_once __DIR__ . '/name.php';
+require_once __DIR__ . '/phone.php';
 
 function mkt_channels(): array {
     return ['inbox' => '站内信', 'sms' => '短信', 'wechat' => '微信', 'phone' => '电话回访'];
@@ -66,10 +70,12 @@ function mkt_audience_sql(array $f): array {
     if (!empty($f['has_phone'])) $where[] = "p.phone IS NOT NULL AND p.phone<>''";
 
     $having = [];
-    foreach ([['cnt_min', 'cnt>=', 'int'], ['cnt_max', 'cnt<=', 'int']] as [$k, $op, $t]) {
+    /* 操作符只写比较符：写成 'cnt>=' 会拼出 "cnt cnt>= ?"（语法错、直接 500），
+     * 这个错一直藏着——按就诊次数/消费筛选的人群条件从没人填过，填了才炸。 */
+    foreach ([['cnt_min', '>=', 'int'], ['cnt_max', '<=', 'int']] as [$k, $op, $t]) {
         if (isset($f[$k]) && $f[$k] !== '' && $f[$k] !== null) { $having[] = "cnt $op ?"; $args[] = (int)$f[$k]; }
     }
-    foreach ([['fee_min', 'fee>=', 'num'], ['fee_max', 'fee<=', 'num']] as [$k, $op, $t]) {
+    foreach ([['fee_min', '>=', 'num'], ['fee_max', '<=', 'num']] as [$k, $op, $t]) {
         if (isset($f[$k]) && $f[$k] !== '' && $f[$k] !== null) { $having[] = "fee $op ?"; $args[] = (float)$f[$k]; }
     }
     /* 末次就诊间隔：只在"有就诊"的人上有意义；没就诊的人 gap 为空，用条件排除掉 */
@@ -239,13 +245,14 @@ function mkt_run(PDO $pdo, int $id, int $uid, string $uname, int $cap = 2000): a
         $phone = trim((string)($r['phone'] ?? ''));
         /* 短信/微信没手机号就发不出去：跳过并记原因，别让它一直卡在待发里 */
         if (!$immediate && $c['channel'] !== 'phone' && $phone === '') {
-            $ins->execute([$id, (int)$r['pid'], mb_substr((string)$r['name'], 0, 50), '',
-                mkt_render((string)$c['template'], $r), 'skipped', null, '无手机号，无法发送']);
+            /* 姓名与正文同样加密：跳过的人在名单里照样留着，"没号码"不改变"他是谁" */
+            $ins->execute([$id, (int)$r['pid'], name_enc(mb_substr((string)$r['name'], 0, 50)), '',
+                crypt_enc(mkt_render((string)$c['template'], $r)), 'skipped', null, '无手机号，无法发送']);
             $noPhone++;
             continue;
         }
-        $ins->execute([$id, (int)$r['pid'], mb_substr((string)$r['name'], 0, 50), mb_substr($phone, 0, 20),
-            mkt_render((string)$c['template'], $r), $immediate ? 'sent' : 'queued',
+        $ins->execute([$id, (int)$r['pid'], name_enc(mb_substr((string)$r['name'], 0, 50)), phone_enc(mb_substr($phone, 0, 20)),
+            crypt_enc(mkt_render((string)$c['template'], $r)), $immediate ? 'sent' : 'queued',
             $immediate ? date('Y-m-d H:i:s') : null, '']);
         $made++;
     }
@@ -392,8 +399,8 @@ function mkt_auto_scan(PDO $pdo, int $uid, string $uname): array {
         foreach ($rows as $x) {
             $phone = trim((string)($x['phone'] ?? ''));
             if (!$immediate && $r['channel'] !== 'phone' && $phone === '') continue;
-            $ins->execute([$cid, (int)$x['pid'], mb_substr((string)$x['name'], 0, 50), mb_substr($phone, 0, 20),
-                mkt_render((string)$r['template'], $x), $immediate ? 'sent' : 'queued',
+            $ins->execute([$cid, (int)$x['pid'], name_enc(mb_substr((string)$x['name'], 0, 50)), phone_enc(mb_substr($phone, 0, 20)),
+                crypt_enc(mkt_render((string)$r['template'], $x)), $immediate ? 'sent' : 'queued',
                 $immediate ? date('Y-m-d H:i:s') : null, '']);
             $made++;
         }

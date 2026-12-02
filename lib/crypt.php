@@ -291,6 +291,15 @@ function crypt_status(PDO $pdo): array {
         }
         $apIdx = (int)$pdo->query("SELECT COUNT(*) FROM appointments WHERE name_h<>''")->fetchColumn();
     } catch (Throwable $e) {}
+    /* 营销名单（mkt_targets）：发出去的副本——姓名、号码、按模板渲染后的正文（正文里含真名）。
+     * 主档锁上之后，这 959 行副本最容易翻：不用解任何密文就知道"这些人是谁、电话多少、发给他什么"。 */
+    $mkEnc = 0; $mkPlain = 0;
+    try {
+        foreach (['name', 'phone', 'content'] as $c) {
+            $mkEnc += (int)$pdo->query("SELECT COUNT(*) FROM mkt_targets WHERE $c LIKE 'enc:v1:%'")->fetchColumn();
+            $mkPlain += (int)$pdo->query("SELECT COUNT(*) FROM mkt_targets WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
+        }
+    } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
         'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
@@ -299,6 +308,7 @@ function crypt_status(PDO $pdo): array {
         'name_encrypted' => $nmEnc, 'name_plain' => $nmPlain, 'name_index' => $nmIdx,
         'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent,
         'appt_encrypted' => $apEnc, 'appt_plain' => $apPlain, 'appt_index' => $apIdx,
+        'mkt_encrypted' => $mkEnc, 'mkt_plain' => $mkPlain,
         /* 密钥可读性诊断：key 只答"能不能用"，key_perm 答"为什么不能用"。
          * 页面必须两个都看——只看 key 的话，一次权限变更就能让全站加密字段变占位符，
          * 而所有统计数字（encrypted/plain）照样全绿，因为它们数的是库里的密文行数，
