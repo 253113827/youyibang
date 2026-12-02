@@ -54,6 +54,128 @@ function crypt_key(): string {
 
 function crypt_ready(): bool { return crypt_key() !== ''; }
 
+/* 密钥"能不能用"和"为什么不能用"是两件事，这个函数答后者。
+ *
+ * crypt_ready() 只报能不能用：读不到就是 false，看不出是"从没建过"还是"建过、内容完好、
+ * 但当前进程读不到"。后者是本项目踩过的坑，形态很阴：密钥目录被改成 0600（连 x 位都没有），
+ * php-fpm 以 www 跑、连目录都穿不过去，于是 is_file() 返回 false —— 全站加密字段一起变成
+ * "［密文无法解密］"，页面不报错、接口不报错，只是每个姓名、每个手机号都变成了占位符。
+ * 而 CLI 以 root 跑永远正常，所以只在 CLI 里自检（verify.sh 的线上段）看不出这个问题，
+ * 必须在 web 进程视角检查一次。这也是为什么"能解密"不能只验一处：验的地方和跑的地方
+ * 权限不一样，验过了等于没验。
+ *
+ * 返回 verdict：
+ *  - ok            当前进程读得到（is_readable 真）
+ *  - dir_blocked   文件其实在，但所在目录当前进程穿不过去（目录缺 x 位、属组不对）——本次的形态
+ *  - file_blocked  目录穿得过、文件在，但文件本身读不到（缺组读位、属组不对）
+ *  - missing       目录穿得过，文件确实不存在
+ * 不返回密钥内容，只返回路径、权限位与判定，页面/巡检可以照它说"改哪个 chmod"。
+ *
+ * 参数 asUid/asGid 用于"换一个用户视角看"：巡检与 verify.sh 的线上段都以 root 跑，
+ * root 读什么都成功，所以它们看到的永远是 ok —— 这恰恰漏掉了真正的读者（php-fpm 的 www）。
+ * 传 www 的 uid/gid 进来，函数就按 www 的权限位判断（属主位/other 位/属组位逐一比），
+ * 于是 cron 里的巡检也能替 web 进程回答"你读不读得到"。 */
+function crypt_key_perm(int $asUid = -1, int $asGid = -1): array {
+    $path = crypt_key_path();
+    $dir = dirname($path);
+    $out = ['path' => $path, 'dir' => $dir, 'readable' => false, 'dir_mode' => '', 'file_mode' => '',
+            'dir_owner' => '', 'file_owner' => '', 'verdict' => 'missing', 'hint' => ''];
+    $oct = static function (int $m): string { return '0' . dec2oct($m & 0777); };
+    $sd = @stat($dir);
+    if ($sd === false) {
+        /* 连目录都 stat 不到：路径本身不存在（父目录穿不过去），按 missing 报，
+         * 但把 hint 写成"父目录也进不去"，避免把权限问题误报成"没建过"。 */
+        $out['verdict'] = 'missing';
+        $out['hint'] = '密钥目录本身不可达（上级目录权限或路径不存在）';
+        return $out;
+    }
+    $out['dir_mode'] = $oct((int)$sd['mode']);
+    if (function_exists('posix_getpwuid')) {
+        $u = @posix_getpwuid((int)$sd['uid']);
+        $out['dir_owner'] = $u ? ((string)$u['name'] . ':' . (string)$sd['gid']) : (string)$sd['uid'];
+    }
+    /* 目录可穿越性：当前进程要么是 root、要么是属主、要么有 other-x、要么在属组且有 group-x。
+     * 传了 asUid 就按指定用户判——root 跑巡检时也必须走这条，否则 root 视角永远是"穿得过"。 */
+    $canTraverse = true;
+    if ($asUid >= 0 || (function_exists('posix_geteuid') && (int)posix_geteuid() !== 0)) {
+        $euid = $asUid >= 0 ? $asUid : (int)posix_geteuid();
+        $egid = $asGid >= 0 ? $asGid : (function_exists('posix_getegid') ? (int)posix_getegid() : -1);
+        $dm = (int)$sd['mode'] & 0777;
+        $canTraverse = ($euid === (int)$sd['uid'])
+            || (($dm & 0001) !== 0)
+            || ($egid === (int)$sd['gid'] && ($dm & 0010) !== 0);
+    }
+    /* 目录可读性（列目录）不判——密钥是按路径直取，只要穿得过就行，不需要能列。 */
+    $st = @stat($path);
+    /* 先判穿越性再判文件：root 能 stat 到任何文件，所以"按 www 视角"时不能用 stat 的
+     * 成败来判断——目录缺 x 位时 www 连 stat 都做不了，而 root 做得了。判定顺序必须是
+     * 先看穿不穿得过（按目标用户算），穿不过就直接报 dir_blocked，不再看文件。 */
+    if (!$canTraverse) {
+        $out['verdict'] = 'dir_blocked';
+        if ($st !== false) {
+            $out['file_mode'] = $oct((int)$st['mode']);
+            if (function_exists('posix_getpwuid')) {
+                $u = @posix_getpwuid((int)$st['uid']);
+                $out['file_owner'] = $u ? ((string)$u['name'] . ':' . (string)$st['gid']) : (string)$st['uid'];
+            }
+        }
+        $out['hint'] = '密钥目录缺 x 位（web 进程穿不过去），文件其实在；应为目录加 other-x'
+            . '（0711 即可：只可穿越、不可列目录），文件本身 0640 + 属组 web 用户组';
+        return $out;
+    }
+    if ($st === false) {
+        /* 走到这里说明目录穿得过、但文件 stat 不到——那就真的是文件不存在。
+         * （"目录穿不过去"那一种已在上面单独判掉，不再用 stat 成败来猜。） */
+        $out['verdict'] = 'missing';
+        $out['hint'] = '密钥文件不存在（首次使用时会自动生成）';
+        return $out;
+    }
+    $out['file_mode'] = $oct((int)$st['mode']);
+    if (function_exists('posix_getpwuid')) {
+        $u = @posix_getpwuid((int)$st['uid']);
+        $out['file_owner'] = $u ? ((string)$u['name'] . ':' . (string)$st['gid']) : (string)$st['uid'];
+    }
+    $out['readable'] = $asUid >= 0
+        ? (bool)((($asUid === (int)$st['uid']) && (((int)$st['mode'] & 0400) !== 0))
+              || (($asGid === (int)$st['gid']) && (((int)$st['mode'] & 0040) !== 0))
+              || ((((int)$st['mode'] & 0004) !== 0)))
+        : is_readable($path);
+    if ($out['readable']) {
+        $out['verdict'] = 'ok';
+        return $out;
+    }
+    $out['verdict'] = 'file_blocked';
+    $out['hint'] = '密钥文件读不到：应为文件加属组读位并把属组设成 web 用户组（chgrp www + chmod 640）';
+    return $out;
+}
+
+/* 按 web 用户（www）视角诊断密钥——巡检与 verify.sh 的线上段都用这个。
+ *
+ * 它们以 root 跑，看自己的视角永远是 ok（root 读什么都成功），而真正做解密的是 php-fpm
+ * 的 www。所以"密钥能不能用"这件事，必须替 web 进程回答一次，否则权限一变，
+ * 巡检照样报绿、页面却满屏"［密文无法解密］"。 */
+function crypt_key_perm_web(): array {
+    $uid = -1; $gid = -1;
+    if (function_exists('posix_getpwnam')) {
+        $u = @posix_getpwnam('www');
+        if (is_array($u) && isset($u['uid'])) $uid = (int)$u['uid'];
+    }
+    if (function_exists('posix_getgrnam')) {
+        $g = @posix_getgrnam('www');
+        if (is_array($g) && isset($g['gid'])) $gid = (int)$g['gid'];
+    }
+    if ($uid < 0 && $gid < 0) return crypt_key_perm();  /* 没有 www 用户的环境退回当前视角 */
+    return crypt_key_perm($uid, $gid);
+}
+
+/* 十进制转八进制字符串（不依赖 sprintf 的 %o 对 int 的边界行为） */
+function dec2oct(int $n): string {
+    if ($n <= 0) return '0';
+    $s = '';
+    while ($n > 0) { $s = (string)($n % 8) . $s; $n = intdiv($n, 8); }
+    return $s;
+}
+
 /* 密钥指纹：只报"哪把钥匙"，不泄露密钥 */
 function crypt_key_fp(): string {
     $k = crypt_key();
@@ -164,5 +286,10 @@ function crypt_status(PDO $pdo): array {
         'rx_encrypted' => $rxEnc, 'rx_plain' => $rxPlain,
         'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx,
         'name_encrypted' => $nmEnc, 'name_plain' => $nmPlain, 'name_index' => $nmIdx,
-        'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent];
+        'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent,
+        /* 密钥可读性诊断：key 只答"能不能用"，key_perm 答"为什么不能用"。
+         * 页面必须两个都看——只看 key 的话，一次权限变更就能让全站加密字段变占位符，
+         * 而所有统计数字（encrypted/plain）照样全绿，因为它们数的是库里的密文行数，
+         * 跟当前进程读不读得到密钥无关。 */
+        'key_perm' => crypt_key_perm()];
 }

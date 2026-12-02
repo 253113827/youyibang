@@ -1,0 +1,15 @@
+bindPort = 7000
+# vhostHTTPPort = 8080  # 无 http 代理，空转（2026-12-02 收敛）
+# vhostHTTPSPort = 8443  # 无 https 代理，空转（2026-12-02 收敛）
+
+auth.method = "token"
+auth.token = "frp_tunnel_2024"
+
+webServer.addr = "127.0.0.1"  # 弱口令管理面不外露（2026-12-02 收敛）
+webServer.port = 7500
+webServer.user = "admin"
+webServer.password = "frp_admin_2024"
+
+log.to = "/opt/frp/frps.log"
+log.level = "info"
+log.maxDays = 7

@@ -331,10 +331,20 @@ function sec_selfcheck(): array {
     $expEv = '监听面来自 cron 采集（scripts/port_scan.sh 每 10 分钟跑 ss -lntp 写状态文件，含真实进程名；不在 PHP 里读 /proc——站点 open_basedir 白名单不含 /proc，而那份配置归宝塔面板管，面板保存设置时会重写）：'
         . '采集于 ' . ($exp['at'] !== '' ? $exp['at'] : '未采集') . '，共 ' . $exp['total'] . ' 个端口在听——'
         . implode('、', $expList)
-        . '。判定口径写死在 sec_port_known()：必须公网的只有 80/443，SSH 22 需保留，数据库与内部服务应只绑本机。';
-    $expGap = $exp['bad'] > 0
-        ? $exp['summary'] . '；另 SSH 端口仍是 22（未改端口）、来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）'
-        : 'SSH 端口仍是 22（未改端口）；来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）';
+        . '。判定口径写死在 sec_port_known()：必须公网的只有 80/443（站点）与 7000（frps 客户端接入），SSH 22 需保留，'
+        . '数据库与内部服务应只绑本机，管理面（7500）按只绑本机判——绑了公网只给 warn 不给 bad，因为它是知情项不是错误项。';
+    $expGap = ($exp['bad'] > 0 ? $exp['summary'] . '；' : '')
+        . 'SSH 端口仍是 22（未改端口）、来源 IP 未限制（运营者家宽动态 IP，白名单会经常把自己挡在外面）；'
+        . '已收敛的：frps 空转的 vhost 端口 8080/8443 已关（本机无 http/https 代理，实测两个端口各自 0 个代理）、'
+        . 'frps 管理面 7500 由 0.0.0.0 改绑 127.0.0.1（口令是配置里的明文弱口令，不外露了）；'
+        . '888 的 phpMyAdmin 与 8888 的宝塔面板仍是 panel 类——两者都不是错误项而是知情项：'
+        . '888 的 nginx server 块里写着 allow 127.0.0.1 / allow ::1 / deny all，监听 0.0.0.0 只是形式，'
+        . '公网直连实测 403（phpMyAdmin 只从面板里进）；'
+        . '8888 已开面板 SSL（自签证书 /www/server/panel/ssl/certificate.pem，'
+        . '实测 TLS 证书主体 CN=youyibang-panel、带浏览器 UA 访问 200，登录口令不再明文过网）；'
+        . '面板另有安全入口 /tencentcloud 与登录限制（无 UA 的探测请求直接被 404 挡掉）；'
+        . 'frps 的 auth.token 仍是配置里的明文弱口令（frp_tunnel_2024）——改它要三台客户端同步换，'
+        . '属协调动作不在本机单方面可改的范围';
     return [
         ['g' => '身份鉴别', 'k' => '口令复杂度与定期更换', 'st' => '满足',
          'ev' => 'lib/sec.php sec_pw_check()：长度/字符类/弱口令/含账号名/历史重复五道校验；sec_config 可配长度、类数、有效期',
@@ -632,19 +642,32 @@ function sec_port_state(): array {
 function sec_port_known(): array {
     /* 期望暴露范围：public=必须公网可达 / local=只应本机 / panel=公网可达但需知情
      * 这份清单是按线上实际监听面逐项认出来的，不是照教科书抄的：888 是宝塔的 phpMyAdmin，
-     * 7000/7500/8080/8015/8443/2222/2223/2224/19170 都是 frps 穿透占的，
-     * 18770~18792 是 SSH 会话进程（sshd: root）开的临时端口——会话断开就消失，不算常驻服务。 */
+     * 7000 是 frps 客户端接入端口，7500 是 frps 管理面（弱口令，2026-12-02 起只绑本机），
+     * 2222/2223/2224/8015/19170 是 frps 的 tcp 穿透（三个 SSH 隧道 + jetson 服务 + splash），
+     * 18770~18792 是 SSH 会话进程（sshd: root）开的临时端口——会话断开就消失，不算常驻服务。
+     *
+     * 2026-12-02 收敛掉的两项（清单里不再列，因为已经不在听了）：
+     * - 8080/8443：frps 的 vhostHTTPPort/vhostHTTPSPort。frps 只在有 http/https 类型代理时
+     *   才用这两个端口，而本机全部 5 个代理都是 tcp（实测 /api/proxy/http 与 /https 各 0 个），
+     *   两个端口纯空转、对公网白开着。已在 frps.toml 里注释掉。
+     * - 7500 从 panel 改 local：管理面口令是明文配置里的弱口令（frp_admin_2024），
+     *   外露等于把 frps 的代理清单与流量统计白送人。改绑 127.0.0.1 后要看 dashboard
+     *   走 ssh 隧道（ssh -L 7500:127.0.0.1:7500），安全中心页面本来也能看端口实况。
+     *
+     * 888 与 8888 为什么留在 panel 而不是 local：两个端口都绑 0.0.0.0，按"只绑本机"的
+     * 口径会判 bad，但它们其实各自有限制层——888 的 server 块里有 allow 127.0.0.1/::1 +
+     * deny all（公网实测 403），8888 已开面板 SSL + 安全入口 + 无 UA 探测直接 404。
+     * 所以判 panel（知情项，warn 不 bad）比判 local（误报 bad）更诚实：监听面是公网的，
+     * 限制在应用层而不是 bind 层，口径不能只看 bind。 */
     return [
         80    => ['nginx HTTP', 'public'],
         443   => ['nginx HTTPS', 'public'],
         22    => ['SSH', 'public'],
         888   => ['宝塔 phpMyAdmin', 'panel'],
-        8888  => ['宝塔面板', 'panel'],
-        7000  => ['frps 穿透', 'panel'],
-        7500  => ['frps 穿透', 'panel'],
-        8080  => ['frps 穿透', 'panel'],
+        8888  => ['宝塔面板（HTTPS）', 'panel'],
+        7000  => ['frps 客户端接入', 'public'],
+        7500  => ['frps 管理面', 'local'],
         8015  => ['frps 穿透', 'panel'],
-        8443  => ['frps 穿透', 'panel'],
         2222  => ['frps 穿透', 'panel'],
         2223  => ['frps 穿透', 'panel'],
         2224  => ['frps 穿透', 'panel'],

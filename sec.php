@@ -224,6 +224,14 @@ function renderKpis(j){
         ? ('主档证件号：已加密 ' + money0(j.crypt.id_encrypted) + ' / 仍明文 ' + money0(j.crypt.id_plain)
            + ' · 有号 ' + money0(j.crypt.id_present || 0) + ' 份 · 子串盲索引 ' + money0(j.crypt.id_index || 0) + ' 行')
         : '未统计')],
+    ['密钥可读性', (j.crypt && j.crypt.key_perm)
+        ? ({ok:'可读', dir_blocked:'目录穿不过去', file_blocked:'文件读不到', missing:'文件不存在'}[j.crypt.key_perm.verdict] || j.crypt.key_perm.verdict)
+        : '未诊断',
+      (j.crypt && j.crypt.key_perm && j.crypt.key_perm.verdict === 'ok') ? 'good' : 'danger',
+      (j.crypt && j.crypt.key_perm
+        ? ('密钥 ' + (j.crypt.key_perm.path || '?') + '（目录 ' + (j.crypt.key_perm.dir_mode || '?') + ' / 文件 ' + (j.crypt.key_perm.file_mode || '?') + '）'
+           + (j.crypt.key_perm.verdict !== 'ok' ? '　' + (j.crypt.key_perm.hint || '') : ''))
+        : '未诊断')],
     ['等保自评得分', sc.score, sc.score >= 85 ? 'good' : (sc.score >= 70 ? 'warn' : 'danger'), '满足 ' + sc.count['满足'] + ' / 部分 ' + sc.count['部分满足'] + ' / 未满足 ' + sc.count['未满足']]
   ];
   var h = '';

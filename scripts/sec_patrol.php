@@ -32,6 +32,9 @@ $p = patrol_items($pdo, $kind);
 $d = patrol_disk();
 if (isset($d['used_pct']) && !$dry) {
     @file_put_contents('/www/backup/yyb/disk_state.json', json_encode($d + ['at' => date('Y-m-d H:i:s')], JSON_UNESCAPED_UNICODE));
+    /* 状态文件给 web 进程（php-fpm 的 www）读，必须 0644：cron 以 root 跑，不显式 chmod
+     * 会留下 0600，页面那边就永远显示"未采集"——文件在、内容对、www 读不到，不报错。 */
+    @chmod('/www/backup/yyb/disk_state.json', 0644);
 }
 
 echo ($dry ? '[dry-run] ' : '') . $kind . " 巡检 " . $p['at'] . "：异常 {$p['abnormal']} 项，需人工判断 {$p['manual']} 项\n";

@@ -174,6 +174,10 @@ TMP="${OUT}.tmp"
     printf '"biz":{"php":"%s","nginx":"%s","mysql":"%s","panel":"%s"}}\n' \
         "$BIZ_PHP" "$BIZ_NGX" "$BIZ_MY" "$BIZ_BT"
 } >"$TMP" && mv -f "$TMP" "$OUT" || { log "FAIL 写状态文件失败"; exit 1; }
+# 状态文件是给 web 进程（php-fpm 的 www）读的，不是 root 私有：必须 0644。
+# 写成 0600 的症状不是报错，而是页面永远显示"未采集"——文件在、内容对，
+# www 就是读不到（同目录 0711 只保证能穿过去，读文件靠文件自己的读位）。
+chmod 644 "$OUT" 2>/dev/null || true
 
 log "OK total=${TOTAL} core=${CORE_TOTAL} cve_pkgs=${CVE_PKGS} cves=${CVE_UNIQUE} updateinfo=${UPDATEINFO} biz=php${BIZ_PHP}/nginx${BIZ_NGX}/mysql${BIZ_MY}"
 exit 0

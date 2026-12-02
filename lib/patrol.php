@@ -152,8 +152,17 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
                OR (name<>'' AND (name_h='' OR name_h IS NULL))
                OR (id_card<>'' AND (id_h='' OR id_h IS NULL))")->fetchColumn();
     } catch (Throwable $e) {}
-    if (empty($cs['key'])) {
-        $items[] = patrol_item('加密覆盖面', 'bad', '数据密钥读不到（' . crypt_key_path() . '）：新写入的字段不会加密，页面却看不出异常');
+    /* 密钥这一项必须按 web 进程（www）的视角判，不能按巡检自身的视角判：巡检以 root 跑，
+     * root 读什么都成功，于是"密钥正常"永远成立——而真正做解密的是 php-fpm 的 www。
+     * 本项踩过的形态：密钥目录被改成 0600（连 x 位都没有），www 连目录都穿不过去，
+     * 全站姓名/手机号一起变成"［密文无法解密］"，接口不报错、加密统计数字照样全绿
+     * （那些数字数的是库里的密文行数，跟当前进程读不读得到密钥无关）。 */
+    $kp = crypt_key_perm_web();
+    if ($kp['verdict'] !== 'ok') {
+        $items[] = patrol_item('加密覆盖面', 'bad',
+            '数据密钥 web 进程读不到（' . $kp['verdict'] . '）：' . $kp['hint']
+            . '——' . $kp['path'] . '（目录 ' . $kp['dir_mode'] . ' / 文件 ' . $kp['file_mode'] . '，属 ' . $kp['file_owner'] . '）。'
+            . '此时全站加密字段会显示"［密文无法解密］"，而接口与统计都不报错，只有页面看得出');
     } elseif ($plainAll > 0 || $noIdx > 0) {
         $items[] = patrol_item('加密覆盖面', 'warn',
             '仍明文 ' . $plainAll . ' 行（病历正文 ' . (int)$cs['plain'] . '、临床文本 ' . (int)$cs['clin_plain']

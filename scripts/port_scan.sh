@@ -62,6 +62,8 @@ TMP="${OUT}.tmp"
     done <<<"$PORTS"
     printf ']}\n'
 } >"$TMP" && mv -f "$TMP" "$OUT" || { log "FAIL 写状态文件失败"; exit 1; }
+# 同理：状态文件给 web 读，必须 0644（0600 会让页面永远显示"未采集"）
+chmod 644 "$OUT" 2>/dev/null || true
 
 log "OK ports=$(printf '%s\n' "$PORTS" | grep -c .)"
 exit 0

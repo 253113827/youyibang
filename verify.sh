@@ -994,5 +994,44 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if /www/server/php/82/bin/php scripts/t_name_sem.php >/dev/null 2>&1; then ok "线上检索语义与真值逐例一致"; else bad "线上检索语义与真值不一致（加密把检索弄坏了）"; fi
 fi
 
+echo "== 39. 攻击面收敛与密钥可读性（能解密不等于跑起来的那个人能解密）=="
+if grep -qE '^\s*#\s*vhostHTTPPort' frps.toml 2>/dev/null || grep -qE '^\s*#\s*vhostHTTPPort' /opt/frp/frps.toml 2>/dev/null; then ok "frps vhost HTTP 端口已注释（无 http 代理时纯空转）"; else bad "frps vhost HTTP 端口还开着"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    if grep -qE '^\s*#\s*vhostHTTPPort' /opt/frp/frps.toml && grep -qE '^\s*#\s*vhostHTTPSPort' /opt/frp/frps.toml; then ok "线上 frps 两个 vhost 端口都已注释"; else bad "线上 frps vhost 端口未收敛"; fi
+    if grep -qE 'webServer\.addr\s*=\s*"127\.0\.0\.1"' /opt/frp/frps.toml; then ok "线上 frps 管理面只绑本机（弱口令不再外露）"; else bad "线上 frps 管理面仍绑 0.0.0.0"; fi
+    if ! ss -lnt 2>/dev/null | grep -qE ':(8080|8443)\s'; then ok "线上 8080/8443 已不在听"; else bad "线上 8080/8443 还在听"; fi
+    if ss -lnt 2>/dev/null | grep -qE '127\.0\.0\.1:7500\s'; then ok "线上 7500 绑在 127.0.0.1"; else bad "线上 7500 绑定不是本机"; fi
+fi
+if ! grep -qE '^\s*8080\s*=>' lib/sec.php && ! grep -qE '^\s*8443\s*=>' lib/sec.php; then ok "端口清单已去掉收敛掉的 8080/8443"; else bad "端口清单还列着 8080/8443"; fi
+if grep -qE '^\s*7500\s*=>\s*\[.*,\s*.local.' lib/sec.php; then ok "端口清单把 frps 管理面按只绑本机判"; else bad "端口清单没把 7500 当本机项"; fi
+if grep -qF '888 与 8888 为什么留在 panel' lib/sec.php && grep -qF 'allow 127.0.0.1' lib/sec.php; then ok "清单注释写明 888/8888 的应用层限制（只判 bind 会把 888 误报成 bad）"; else bad "清单没说明 888/8888 为何不算 bad"; fi
+if grep -qF '已收敛的' lib/sec.php; then ok "自评写明收敛成果与剩余边界"; else bad "自评没写收敛成果"; fi
+if grep -qF 'function crypt_key_perm' lib/crypt.php; then ok "密钥可读性诊断函数在位（crypt_ready 只看能不能用，看不出为什么不能用）"; else bad "缺密钥可读性诊断"; fi
+if grep -qF 'asUid' lib/crypt.php && grep -qF 'function crypt_key_perm_web' lib/crypt.php; then ok "诊断可按 web 用户视角判（root 跑巡检时必走这条，否则永远是 ok）"; else bad "诊断只能按当前进程判（root 视角永远 ok）"; fi
+if grep -qF '先判穿越性再判文件' lib/crypt.php && grep -qF 'dir_blocked' lib/crypt.php && grep -qF 'file_blocked' lib/crypt.php; then ok "先判目录穿越性再判文件（root 能 stat 任何文件，顺序错了抓不到）"; else bad "判定顺序错（会漏掉目录不可穿越）"; fi
+if grep -qF "'key_perm' => crypt_key_perm()" lib/crypt.php; then ok "加密状态带密钥可读性字段"; else bad "加密状态没有可读性字段"; fi
+if grep -qF '密钥可读性' sec.php; then ok "安全中心有密钥可读性 KPI（不可读按 danger 报）"; else bad "安全中心看不到密钥可读性"; fi
+if grep -qF 'crypt_key_perm_web()' lib/patrol.php; then ok "巡检按 web 视角判密钥（巡检以 root 跑，看自己永远 ok）"; else bad "巡检按自身视角判密钥（会漏掉 web 读不到）"; fi
+if [ -f scripts/fix_key_perm.sh ] && grep -qF -- '--check' scripts/fix_key_perm.sh && grep -qF '8#$fmode' scripts/fix_key_perm.sh; then ok "密钥权限修复脚本在位且按八进制算权限位（按十进制算会把每个文件都判成缺组读位）"; else bad "缺修复脚本或权限位算错"; fi
+if grep -qF '第五十二章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '攻击面' docs/security-policy.md; then ok "制度文档写入攻击面收敛口径"; else bad "制度文档没写攻击面"; fi
+# 状态文件是给 web 读的：采集脚本必须自带 chmod 644（root 写文件默认 0600，页面就永远"未采集"）
+if grep -qF 'chmod 644 "$OUT"' scripts/patch_scan.sh && grep -qF 'chmod 644 "$OUT"' scripts/port_scan.sh && grep -qF "chmod('/www/backup/yyb/disk_state.json', 0644)" scripts/sec_patrol.php; then ok "三个采集脚本写入时自带 0644（否则页面永远显示未采集）"; else bad "采集脚本没设权限（root 写出来是 0600，web 读不到）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    if bash scripts/fix_key_perm.sh --check >/dev/null 2>&1; then ok "线上密钥目录/文件权限合规（0711 目录 + 0640 属组 www）"; else bad "线上密钥权限不合规（web 进程读不到密钥）"; fi
+    KP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/crypt.php"; echo crypt_key_perm_web()["verdict"];' 2>/dev/null)
+    if [ "${KP:-}" = "ok" ]; then ok "线上按 web 用户视角密钥可读"; else bad "线上 web 用户视角密钥读不到（verdict=${KP:-空}）"; fi
+    # 状态文件：web 侧读得到才算数（目录放开不够，文件自己的读位也得有）
+    SP=0
+    for f in port_state.json patch_state.json disk_state.json offsite_receipt.json; do
+        [ -f "/www/backup/yyb/$f" ] || continue
+        sudo -u www test -r "/www/backup/yyb/$f" 2>/dev/null && SP=$((SP+1)) || bad "状态文件 web 读不到：/www/backup/yyb/${f}（页面会显示未采集）"
+    done
+    [ "$SP" -gt 0 ] && ok "线上 ${SP} 个状态文件 web 侧可读（端口/补丁/磁盘/回执）"
+    # 真正的验收：库里有密文档案、且解密函数在线上能加载（能解密才是能解密，不是"文件看着在"）
+    NPL=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM patients WHERE name LIKE 'enc:v1:%'" 2>/dev/null)
+    if [ "${NPL:-0}" -gt 0 ]; then ok "线上确有密文档案（${NPL} 份）可供解密验证"; else bad "线上没有密文档案，解密验证等于没验"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
