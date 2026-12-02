@@ -791,8 +791,11 @@ if grep -qF 'sec_patrol' db.sql && grep -qF 'uk_date_kind' sql/migrate_patrol.sq
 if grep -qF '安全巡检台账' sec.php && grep -qF 'function patrolSign' sec.php; then ok "页面有台账与签收入口"; else bad "页面看不到台账"; fi
 if grep -qF '巡检台账' lib/sec.php; then ok "自评「制度与记录」写明巡检台账"; else bad "自评没提巡检记录"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    TODAY=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM sec_patrol WHERE patrol_date=CURDATE() AND kind='daily'" 2>/dev/null)
-    if [ "${TODAY:-0}" -ge 1 ]; then ok "线上今日已有巡检台账"; else bad "线上今日无巡检台账（cron 没跑）"; fi
+    # cron 是每天 06:00 跑，凌晨跑本脚本时今日台账还不存在——那不是故障。
+    # 06:00 之前看「今天或昨天」，06:00 之后只认今天（否则昨天那份会把今天没跑遮住）。
+    PH=$(date +%H); PDAY=0; [ "${PH:-0}" -lt 6 ] && PDAY=1
+    TODAY=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM sec_patrol WHERE kind='daily' AND patrol_date>=DATE_SUB(CURDATE(), INTERVAL $PDAY DAY)" 2>/dev/null)
+    if [ "${TODAY:-0}" -ge 1 ]; then ok "线上巡检台账在位（近 ${PDAY} 天内）"; else bad "线上无近期巡检台账（cron 没跑）"; fi
     if crontab -l 2>/dev/null | grep -q 'sec_patrol'; then ok "cron 已挂每日/每周巡检"; else bad "cron 没挂巡检（台账会断档）"; fi
 fi
 
@@ -1172,6 +1175,27 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 补卡号唯一且不撞一人一卡
     MC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM member_cards WHERE card_no LIKE '%R%' AND card_no NOT REGEXP '^M[0-9]{6}R[0-9]+$'" 2>/dev/null)
     if [ "${MC:-1}" = "0" ]; then ok "线上补卡号格式规范（M+6位+R+序号）"; else bad "有 ${MC:-?} 个补卡号格式异常"; fi
+fi
+
+echo "== 45. 乳牙牙位图（接诊页只画恒牙 32 颗，儿童患者没处标记）=="
+# 牙位图此前只有恒牙：乳牙 51-85 既画不出来、存进去也会被后端闸门整条丢弃。
+if grep -qF 'dset-pri' reception.php && grep -qF 'dset-dec' reception.php && grep -qF "dentalSwitch" reception.php; then ok "接诊页有恒牙/乳牙两套牙列与切换"; else bad "接诊页只有一套牙列"; fi
+if grep -qF '[55, 54, 53, 52, 51]' reception.php && grep -qF '[85, 84, 83, 82, 81]' reception.php && grep -qF '[61, 62, 63, 64, 65]' reception.php && grep -qF '[71, 72, 73, 74, 75]' reception.php; then ok "乳牙象限号按 FDI 5-8 象限排列（每象限 5 颗）"; else bad "乳牙牙位号不全"; fi
+if grep -qF '.teeth.p5' reception.php && grep -qF 'grid-template-columns:repeat(5,1fr)' reception.php; then ok "乳牙用 5 列网格（8 列会把 5 颗牙拉开成空隙）"; else bad "乳牙网格列数不对"; fi
+if grep -qF '[5-8][1-5]' api.php && grep -qF '[1-4][1-8]' api.php; then ok "保存闸门放行乳牙号（此前 [1-4][1-8] 会把 51-85 全丢掉）"; else bad "保存闸门仍只认恒牙号"; fi
+if grep -qF 'dentalSetOf' reception.php && grep -qF "hasDec && !hasPri ? 'dec' : 'pri'" reception.php; then ok "回读时落到有标记的那套牙列（只标乳牙却打开恒牙图会被当成标记丢了）"; else bad "回读不切牙列"; fi
+if grep -qF '$decRows' api.php && grep -qF '乳牙列（FDI 51-85' api.php; then ok "打印件按标记的牙列出表（恒牙表里塞不下乳牙）"; else bad "打印件只出恒牙表"; fi
+if grep -qF "恒牙 ' . \$priCnt . ' 颗、乳牙 ' . \$decCnt" api.php; then ok "打印件合计分开报恒牙/乳牙颗数"; else bad "合计只报总数"; fi
+if grep -qF '第五十八章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '乳牙' docs/api.md; then ok "接口文档写明乳牙口径"; else bad "接口文档缺乳牙口径"; fi
+if grep -qF '乳牙牙位图' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 线上落库回读：乳牙号能存能取，脏号与脏状态仍被丢弃（闸门口径与 api.php 同一份正则）
+    DR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/clinical.php"; $p=db(); $vid=(int)$p->query("SELECT MAX(visit_id)+1000000 FROM opd_records")->fetchColumn(); $in=["51"=>"caries","85"=>"filled","11"=>"crown","99"=>"caries","56"=>"caries"]; $ok=["caries","missing","filled","crown","rct","extracted","mobile","impacted"]; $c=[]; foreach($in as $k=>$v){ if(preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k) && in_array($v,$ok,true)) $c[$k]=$v; } $p->prepare("INSERT INTO opd_records (visit_id,dental_chart) VALUES (?,?)")->execute([$vid,clinical_enc_json(json_encode(["teeth"=>$c]))]); $st=$p->query("SELECT dental_chart FROM opd_records WHERE visit_id=$vid")->fetchColumn(); $b=json_decode((string)clinical_dec_one($st),true); $ks=array_keys($b["teeth"]??[]); sort($ks); $p->exec("DELETE FROM opd_records WHERE visit_id=$vid"); echo implode(",",$ks);' 2>/dev/null)
+    if [ "$DR" = "11,51,85" ]; then ok "线上乳牙号可存可读（回读 ${DR}，脏号 99/56 已丢弃）"; else bad "线上乳牙号落库异常（回读 ${DR:-空}）"; fi
+    # 库内已存牙位号全部合法：历史数据里若混进脏号，页面点不动、打印也会空一格
+    DB=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/clinical.php"; $n=0;$bad=0; foreach(db()->query("SELECT dental_chart FROM opd_records WHERE dental_chart IS NOT NULL AND dental_chart<>\"\"") as $r){ $j=json_decode((string)clinical_dec_one((string)$r["dental_chart"]),true); foreach((array)($j["teeth"]??[]) as $k=>$v){ $n++; if(!preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k)) $bad++; } } echo $n.":".$bad;' 2>/dev/null)
+    if [ "${DB##*:}" = "0" ]; then ok "线上已存牙位号全部合法（${DB%%:*} 颗，脏号 0）"; else bad "线上有 ${DB##*:} 颗脏牙位号"; fi
 fi
 
 echo

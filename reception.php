@@ -176,6 +176,11 @@ details.tcm .body { padding:4px 10px 10px; }
 .drowlab { font-size:11px; color:#99a1ad; width:28px; flex:none; padding-top:8px; }
 .dquad { flex:1; min-width:0; }
 .teeth { display:grid; grid-template-columns:repeat(8,1fr); gap:3px; }
+.teeth.p5 { grid-template-columns:repeat(5,1fr); }
+.dset { display:flex; gap:6px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+.dset button { border:1px solid #d3dce6; background:#fff; color:#555; border-radius:4px; padding:4px 10px; font-size:12px; cursor:pointer; }
+.dset button.on { background:var(--primary); border-color:var(--primary); color:#fff; }
+.dset .hint { font-size:11px; }
 .tooth { display:flex; flex-direction:column; align-items:center; justify-content:center; height:30px; font-size:10px; line-height:1.1;
   border:1px solid #d3dce6; border-radius:3px; background:#fff; color:#555; cursor:pointer; user-select:none; }
 .tooth::after { content:""; font-size:9px; line-height:1; margin-top:1px; }
@@ -545,27 +550,45 @@ table.rx .rowdel:hover { color:var(--danger); }
     </div>
   </details>
 
-  <!-- 牙科牙位图（FDI 编号，恒牙 32 颗；乳牙 51-85 暂未收录） -->
+  <!-- 牙科牙位图（FDI 编号，恒牙 32 颗 + 乳牙 20 颗；两套同存一份 teeth 表，按牙位号区分） -->
   <details class="tcm" id="dentalPanel">
     <summary>🦷 牙科牙位图（FDI 编号）<span id="dentalCount" class="hint"></span></summary>
     <div class="body">
+      <div class="dset">
+        <button type="button" class="on" data-set="pri" onclick="dentalSwitch('pri')">恒牙 32<span id="dCntPri"></span></button>
+        <button type="button" data-set="dec" onclick="dentalSwitch('dec')">乳牙 20<span id="dCntDec"></span></button>
+        <span class="hint">儿童患者用乳牙；两套可同时标记，切换只是看图</span>
+      </div>
       <?php
-      /* 牙位按 FDI 编号排列；图面视角为「面对患者」，故患者右侧在图的左侧 */
-      $DENTAL_QUADS = [
-        ['label' => '右上', 'row' => 'up',   'pos' => [18, 17, 16, 15, 14, 13, 12, 11]],
-        ['label' => '左上', 'row' => 'up',   'pos' => [21, 22, 23, 24, 25, 26, 27, 28]],
-        ['label' => '右下', 'row' => 'down', 'pos' => [48, 47, 46, 45, 44, 43, 42, 41]],
-        ['label' => '左下', 'row' => 'down', 'pos' => [31, 32, 33, 34, 35, 36, 37, 38]],
+      /* 牙位按 FDI 编号排列；图面视角为「面对患者」，故患者右侧在图的左侧。
+         恒牙象限 1-4（1-8 号牙），乳牙象限 5-8（1-5 号牙）——乳牙没有第三磨牙，故每象限 5 颗。 */
+      $DENTAL_SETS = [
+        'pri' => ['cols' => 8, 'quads' => [
+          ['label' => '右上', 'row' => 'up',   'pos' => [18, 17, 16, 15, 14, 13, 12, 11]],
+          ['label' => '左上', 'row' => 'up',   'pos' => [21, 22, 23, 24, 25, 26, 27, 28]],
+          ['label' => '右下', 'row' => 'down', 'pos' => [48, 47, 46, 45, 44, 43, 42, 41]],
+          ['label' => '左下', 'row' => 'down', 'pos' => [31, 32, 33, 34, 35, 36, 37, 38]],
+        ]],
+        'dec' => ['cols' => 5, 'quads' => [
+          ['label' => '右上', 'row' => 'up',   'pos' => [55, 54, 53, 52, 51]],
+          ['label' => '左上', 'row' => 'up',   'pos' => [61, 62, 63, 64, 65]],
+          ['label' => '右下', 'row' => 'down', 'pos' => [85, 84, 83, 82, 81]],
+          ['label' => '左下', 'row' => 'down', 'pos' => [71, 72, 73, 74, 75]],
+        ]],
       ];
-      $byRow = ['up' => [], 'down' => []];
-      foreach ($DENTAL_QUADS as $q) $byRow[$q['row']][] = $q;
-      foreach (['up' => '上颌', 'down' => '下颌'] as $rowKey => $rowName) {
-        echo '<div class="drow"><span class="drowlab">' . $rowName . '</span>';
-        foreach ($byRow[$rowKey] as $qi => $q) {
-          if ($qi > 0) echo '<span class="dsep"></span>';
-          echo '<div class="dquad"><div class="teeth">';
-          foreach ($q['pos'] as $p) echo '<span class="tooth" data-pos="' . $p . '" onclick="dentalPick(this)">' . $p . '</span>';
-          echo '</div><span class="dqlab">' . $q['label'] . '</span></div>';
+      foreach ($DENTAL_SETS as $setKey => $set) {
+        echo '<div id="dset-' . $setKey . '"' . ($setKey === 'pri' ? '' : ' hidden') . '>';
+        $byRow = ['up' => [], 'down' => []];
+        foreach ($set['quads'] as $q) $byRow[$q['row']][] = $q;
+        foreach (['up' => '上颌', 'down' => '下颌'] as $rowKey => $rowName) {
+          echo '<div class="drow"><span class="drowlab">' . $rowName . '</span>';
+          foreach ($byRow[$rowKey] as $qi => $q) {
+            if ($qi > 0) echo '<span class="dsep"></span>';
+            echo '<div class="dquad"><div class="teeth' . ($set['cols'] === 5 ? ' p5' : '') . '">';
+            foreach ($q['pos'] as $p) echo '<span class="tooth" data-pos="' . $p . '" onclick="dentalPick(this)">' . $p . '</span>';
+            echo '</div><span class="dqlab">' . $q['label'] . '</span></div>';
+          }
+          echo '</div>';
         }
         echo '</div>';
       }
@@ -868,10 +891,24 @@ function tcmRestore(json) {
 /* ---------- 牙科牙位图（FDI 编号） ---------- */
 let _dental = {}; /* pos → status */
 let _dSel = null; /* 当前选中牙位 */
+let _dSet = 'pri'; /* 当前查看的牙列：pri 恒牙 / dec 乳牙 */
 const DENTAL_ST = [
   ['caries', '龋齿'], ['missing', '缺失'], ['filled', '充填'], ['crown', '冠修复'],
   ['rct', '根管'], ['extracted', '拔除'], ['mobile', '松动'], ['impacted', '阻生'],
 ];
+/* 牙位号归属：象限 1-4 是恒牙、5-8 是乳牙。切换牙列只换图，不换数据——
+   两套牙可以同时标记（儿童换牙期恒牙乳牙并存是真实情况），但一次只看一套，
+   否则 52 颗挤在一起点不准。 */
+function dentalSetOf(pos) { return (pos >= 51) ? 'dec' : 'pri'; }
+function dentalSwitch(set) {
+  _dSet = (set === 'dec') ? 'dec' : 'pri';
+  const pri = $('dset-pri'), dec = $('dset-dec');
+  if (pri) pri.hidden = (_dSet !== 'pri');
+  if (dec) dec.hidden = (_dSet !== 'dec');
+  document.querySelectorAll('#dentalPanel .dset button').forEach(b => b.classList.toggle('on', b.dataset.set === _dSet));
+  _dSel = null;
+  dentalRender();
+}
 function dentalPick(el) {
   const pos = el.dataset.pos;
   _dSel = (_dSel === pos) ? null : pos;
@@ -891,10 +928,15 @@ function dentalRender() {
   });
   const cnt = Object.keys(_dental).length;
   $('dentalCount').textContent = cnt ? '（已标记 ' + cnt + ' 颗）' : '';
+  /* 两套牙列各自的标记数写在切换按钮上：切走的那套也看得见，避免"标记了却以为没标" */
+  const cp = Object.keys(_dental).filter(p => dentalSetOf(p) === 'pri').length;
+  const cd = Object.keys(_dental).filter(p => dentalSetOf(p) === 'dec').length;
+  if ($('dCntPri')) $('dCntPri').textContent = cp ? ' · ' + cp : '';
+  if ($('dCntDec')) $('dCntDec').textContent = cd ? ' · ' + cd : '';
   const tools = $('dentalTools');
   if (!tools) return;
   if (!_dSel) { tools.innerHTML = '<span class="hint">点击上方牙位后可选择状态</span>'; return; }
-  tools.innerHTML = '<b>牙位 ' + _dSel + '</b>　' + DENTAL_ST.map(([k, n]) =>
+  tools.innerHTML = '<b>牙位 ' + _dSel + '</b>（' + (_dSet === 'dec' ? '乳牙' : '恒牙') + '）　' + DENTAL_ST.map(([k, n]) =>
     '<span class="dtbtn' + (_dental[_dSel] === k ? ' on' : '') + '" onclick="dentalSet(\'' + k + '\')">' + n + '</span>').join('')
     + '<span class="dtbtn" onclick="dentalSet(null)">清除</span>';
 }
@@ -902,7 +944,7 @@ function dentalClearAll() { _dental = {}; _dSel = null; dentalRender(); }
 function dentalText() {
   const LAB = Object.fromEntries(DENTAL_ST);
   const keys = Object.keys(_dental).sort((a, b) => a - b);
-  return keys.length ? keys.map(p => '牙位 ' + p + ' ' + (LAB[_dental[p]] || _dental[p])).join('；') : '';
+  return keys.length ? keys.map(p => '牙位 ' + p + '（' + (dentalSetOf(p) === 'dec' ? '乳' : '恒') + '）' + (LAB[_dental[p]] || _dental[p])).join('；') : '';
 }
 const DENTAL_MARK = '【牙位】';
 function dentalInsert() {
@@ -928,7 +970,11 @@ function dentalCollect() { return Object.keys(_dental).length ? { teeth: _dental
 function dentalRestore(json) {
   _dental = {}; _dSel = null;
   try { const j = typeof json === 'string' ? JSON.parse(json) : json; if (j && j.teeth) _dental = j.teeth; } catch (e) {}
-  dentalRender();
+  /* 回读时落到"有标记的那套牙列"上：只标了乳牙却打开恒牙图，医生会以为标记丢了 */
+  const keys = Object.keys(_dental);
+  const hasDec = keys.some(p => dentalSetOf(p) === 'dec');
+  const hasPri = keys.some(p => dentalSetOf(p) === 'pri');
+  dentalSwitch(hasDec && !hasPri ? 'dec' : 'pri');
 }
 
 /* ---------- 队列 ---------- */

@@ -125,6 +125,7 @@ pre { white-space: pre-wrap; font: inherit; }
 .dchart td.hit { border-width: 2px; }
 .dchart th.qh { width: 8%; font-size: 8.5pt; }
 .dlegend { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
+.dsub { font-size: 9pt; color: #444; margin: 8px 0 2px; }
 </style></head><body>
 <div class="noprint"><button onclick="window.print()">🖨 打印 / 另存为 PDF</button></div>
 <h1>有医帮 · 中医门诊病历</h1>
@@ -1714,7 +1715,7 @@ case 'export_ofd': {
                 'rct' => '根管', 'extracted' => '拔除', 'mobile' => '松动', 'impacted' => '阻生'];
         $ks = array_keys($dc['teeth']); sort($ks);
         $parts = [];
-        foreach ($ks as $k) $parts[] = '牙位' . $k . ($LAB[$dc['teeth'][$k]] ?? '');
+        foreach ($ks as $k) $parts[] = '牙位' . $k . '（' . ((int)$k >= 51 ? '乳' : '恒') . '）' . ($LAB[$dc['teeth'][$k]] ?? '');
         $dentalTxt = implode('；', $parts);
     }
     $section('牙位记录（FDI）', $dentalTxt);
@@ -3480,7 +3481,7 @@ case 'save_opd': {
             $clean = [];
             foreach ((array)($denDec['teeth'] ?? []) as $pos => $st) {
                 $pos = (string)$pos;
-                if (preg_match('/^[1-4][1-8]$/', $pos) && in_array((string)$st, $VALID_DENTAL, true)) $clean[$pos] = (string)$st;
+                if (preg_match('/^([1-4][1-8]|[5-8][1-5])$/', $pos) && in_array((string)$st, $VALID_DENTAL, true)) $clean[$pos] = (string)$st;
             }
             $dental = $clean ? json_encode(['teeth' => $clean], JSON_UNESCAPED_UNICODE) : null;
         }
@@ -6907,32 +6908,50 @@ case 'print_opd': {
     $dch = json_decode((string)($rec['dental_chart'] ?? ''), true);
     $teeth = (is_array($dch) && is_array($dch['teeth'] ?? null)) ? $dch['teeth'] : [];
     if ($teeth) {
-        /* 象限顺序按口腔记录习惯：右上→左上（上颌从左到右看），右下→左下 */
+        /* 象限顺序按口腔记录习惯：右上→左上（上颌从左到右看），右下→左下。
+           恒牙与乳牙分开出表：乳牙只有 5 颗/象限（51-85），塞进恒牙的 8 列表里
+           会被读成"这几颗没记录"，等于把乳牙标记印丢。只印有标记的那套，
+           儿童换牙期两套都有标记时两表并列。 */
         $quadRows = [
             ['label' => '右上', 'pos' => [18, 17, 16, 15, 14, 13, 12, 11]],
             ['label' => '左上', 'pos' => [21, 22, 23, 24, 25, 26, 27, 28]],
             ['label' => '右下', 'pos' => [48, 47, 46, 45, 44, 43, 42, 41]],
             ['label' => '左下', 'pos' => [31, 32, 33, 34, 35, 36, 37, 38]],
         ];
-        $trs = '';
-        foreach ($quadRows as $q) {
-            $tds = '';
-            foreach ($q['pos'] as $pos) {
-                $st = (string)($teeth[(string)$pos] ?? '');
-                $mark = $st !== '' ? ($DEN_CN[$st] ?? $st) : '';
-                $cls = $st !== '' ? 'hit' : '';
-                $tds .= '<td class="' . $cls . '">' . $pos . '<span>' . $e($mark) . '</span></td>';
+        $decRows = [
+            ['label' => '右上', 'pos' => [55, 54, 53, 52, 51]],
+            ['label' => '左上', 'pos' => [61, 62, 63, 64, 65]],
+            ['label' => '右下', 'pos' => [85, 84, 83, 82, 81]],
+            ['label' => '左下', 'pos' => [71, 72, 73, 74, 75]],
+        ];
+        $priCnt = 0; $decCnt = 0;
+        foreach ($teeth as $pos => $st) { if ((int)$pos >= 51) $decCnt++; else $priCnt++; }
+        $buildChart = function (array $rows, int $cols) use ($teeth, $DEN_CN, $e) {
+            $trs = '';
+            foreach ($rows as $q) {
+                $tds = '';
+                foreach ($q['pos'] as $pos) {
+                    $st = (string)($teeth[(string)$pos] ?? '');
+                    $mark = $st !== '' ? ($DEN_CN[$st] ?? $st) : '';
+                    $cls = $st !== '' ? 'hit' : '';
+                    $tds .= '<td class="' . $cls . '">' . $pos . '<span>' . $e($mark) . '</span></td>';
+                }
+                $trs .= '<tr><th class="qh">' . $q['label'] . '</th>' . $tds . '</tr>';
             }
-            $trs .= '<tr><th class="qh">' . $q['label'] . '</th>' . $tds . '</tr>';
+            return '<table class="dchart"><tr><th class="qh">象限</th>'
+                /* 不做 8→1 的数字表头：右半侧牙位号是从 8 递减到 1，左半侧是从 1 递增到 8，
+                 * 一条固定表头必然对其中一侧是错的（21 是中切牙却会被读成第 8 位）。牙位号自带位置信息。 */
+                . '<th colspan="' . $cols . '">牙位（FDI 编号）</th></tr>'
+                . $trs . '</table>';
+        };
+        $dentalHtml = '<h2>牙位记录（FDI）</h2>';
+        if ($priCnt > 0) $dentalHtml .= $buildChart($quadRows, 8);
+        if ($decCnt > 0) {
+            if ($priCnt > 0) $dentalHtml .= '<p class="dsub">乳牙列（FDI 51-85，共 ' . $decCnt . ' 颗）</p>';
+            $dentalHtml .= $buildChart($decRows, 5);
         }
-        $dentalHtml = '<h2>牙位记录（FDI）</h2>'
-            . '<table class="dchart"><tr><th class="qh">象限</th>'
-            /* 不做 8→1 的数字表头：右半侧牙位号是从 8 递减到 1，左半侧是从 1 递增到 8，
-             * 一条固定表头必然对其中一侧是错的（21 是中切牙却会被读成第 8 位）。牙位号自带位置信息。 */
-            . '<th colspan="8">牙位（FDI 编号）</th></tr>'
-            . $trs . '</table>'
-            . '<p class="dlegend">标记：龋=龋齿　缺=缺失　补=已充填　冠=冠修复　根管=根管治疗后　拔=已拔除　松动=牙齿松动　阻生=阻生齿'
-            . '　（共记录 ' . count($teeth) . ' 颗牙位，空白格为本次未记录）</p>';
+        $dentalHtml .= '<p class="dlegend">标记：龋=龋齿　缺=缺失　补=已充填　冠=冠修复　根管=根管治疗后　拔=已拔除　松动=牙齿松动　阻生=阻生齿'
+            . '　（共记录 ' . ($priCnt + $decCnt) . ' 颗牙位：恒牙 ' . $priCnt . ' 颗、乳牙 ' . $decCnt . ' 颗；空白格为本次未记录）</p>';
     }
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>接诊单 #' . $e($vid) . '</title><style>
@@ -6960,6 +6979,7 @@ pre { white-space: pre-wrap; font: inherit; }
 .dchart td.hit { border-width: 2px; }
 .dchart th.qh { width: 8%; font-size: 8.5pt; }
 .dlegend { font-size: 8.5pt; color: #444; margin: 3px 0 0; }
+.dsub { font-size: 9pt; color: #444; margin: 8px 0 2px; }
 .acumap { margin: 4px 0 6px; page-break-inside: avoid; }
 .acumap svg { width: 100%; max-height: 74mm; }
 .aculegend { list-style: none; margin: 2px 0 0; padding: 0; font-size: 8.5pt; line-height: 1.5;

@@ -66,16 +66,29 @@ try {
   await sleep(parseInt(waitMs, 10));
   let clip;
   if (sel) {
+    /* 选择器支持「先点、再截」：`点谁=>截谁`。有些验收区块（折叠面板、页签）默认不展开，
+     * 直接截只能截到折叠条；先触发一次点击再取坐标，才看得到里面的内容。 */
+    let clipSel = sel;
+    let clickSels = [];
+    if (sel.includes('=>')) { const parts = sel.split('=>').map(x => x.trim()).filter(Boolean); clipSel = parts[parts.length - 1]; clickSels = parts.slice(0, -1); }
+    for (const clickSel of clickSels) {
+      const c = await send('Runtime.evaluate', {
+        expression: `(()=>{const e=document.querySelector(${JSON.stringify(clickSel)});if(!e)return false;e.click();return true;})()`,
+        returnByValue: true,
+      });
+      if (!(c.result && c.result.result && c.result.result.value)) throw new Error('点击目标没找到：' + clickSel);
+      await sleep(400);
+    }
     /* 按选择器精确截取：整页截图会被压成看不清的小图，验收某个区块得先拿到它的坐标。
      * 取 rect 后留 8px 边距，避免把边框切掉。 */
     const r = await send('Runtime.evaluate', {
-      expression: `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;
+      expression: `(()=>{const e=document.querySelector(${JSON.stringify(clipSel)});if(!e)return null;
         const b=e.getBoundingClientRect();const s=window.scrollY||0;
         return {x:b.left,y:b.top+s,w:b.width,h:b.height};})()`,
       returnByValue: true,
     });
     const v = r.result && r.result.result && r.result.result.value;
-    if (!v) throw new Error('选择器没找到元素：' + sel);
+    if (!v) throw new Error('选择器没找到元素：' + clipSel);
     clip = { x: Math.max(0, v.x - 8), y: Math.max(0, v.y - 8), width: Math.ceil(v.w + 16), height: Math.ceil(v.h + 16), scale: 1 };
     console.log('截取区域:', JSON.stringify(clip));
   }
