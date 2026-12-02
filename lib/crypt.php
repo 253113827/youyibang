@@ -280,6 +280,17 @@ function crypt_status(PDO $pdo): array {
         $idIdx = (int)$pdo->query("SELECT COUNT(*) FROM id_idx")->fetchColumn();
         $idPresent = (int)$pdo->query("SELECT COUNT(*) FROM patients WHERE id_h<>''")->fetchColumn();
     } catch (Throwable $e) {}
+    /* 预约/叫号表（姓名/电话/证件号三列副本）：它是"当日工作单"，长期被当成可以留明文的表，
+     * 实测并没有当日清理（最早一条三周前）。单列出来是因为它容易被漏：主档锁上了、业务过程表
+     * 还敞着，拿到库的人翻一眼就知道"谁约过号、电话多少"。 */
+    $apEnc = 0; $apPlain = 0; $apIdx = 0;
+    try {
+        foreach (['name', 'phone', 'id_card'] as $c) {
+            $apEnc += (int)$pdo->query("SELECT COUNT(*) FROM appointments WHERE $c LIKE 'enc:v1:%'")->fetchColumn();
+            $apPlain += (int)$pdo->query("SELECT COUNT(*) FROM appointments WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
+        }
+        $apIdx = (int)$pdo->query("SELECT COUNT(*) FROM appointments WHERE name_h<>''")->fetchColumn();
+    } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
         'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
@@ -287,6 +298,7 @@ function crypt_status(PDO $pdo): array {
         'phone_encrypted' => $phEnc, 'phone_plain' => $phPlain, 'phone_index' => $phIdx,
         'name_encrypted' => $nmEnc, 'name_plain' => $nmPlain, 'name_index' => $nmIdx,
         'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent,
+        'appt_encrypted' => $apEnc, 'appt_plain' => $apPlain, 'appt_index' => $apIdx,
         /* 密钥可读性诊断：key 只答"能不能用"，key_perm 答"为什么不能用"。
          * 页面必须两个都看——只看 key 的话，一次权限变更就能让全站加密字段变占位符，
          * 而所有统计数字（encrypted/plain）照样全绿，因为它们数的是库里的密文行数，

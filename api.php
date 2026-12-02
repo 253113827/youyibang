@@ -2021,16 +2021,19 @@ case 'appt_book': {
     $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=? AND time_slot=? AND status NOT IN ('cancelled','noshow')");
     $st->execute([$doctor, $date, $period, $slot]);
     if ((int)$st->fetchColumn() >= $perSlotCap) fail('该时间段已约满，请选择相邻时间');
-    /* 同人同日去重 */
-    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name=? AND phone=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
-    $st->execute([$name, $phone, $date]);
+    /* 同人同日去重：加密后必须按盲索引比对——密文等值永不命中（AES-GCM 每次 IV 不同），
+     * 拿 name=? AND phone=? 去比会让"同一个人当天能约 N 次"而且不报错。 */
+    $nf = name_fields($name); $pf = phone_fields($phone);
+    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
+    $st->execute([$nf['name_h'], $pf['phone_h'], $date]);
     if ((int)$st->fetchColumn()) fail('您当天已有预约，请先取消后再改约');
     /* 排号 */
     $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=? AND status NOT IN ('cancelled','noshow')");
     $st->execute([$doctor, $date, $period]);
     $queue = (int)$st->fetchColumn() + 1;
-    $st = $pdo->prepare("INSERT INTO appointments (name, gender, age, phone, id_card, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
-    $st->execute([$name, ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $phone, $idc, ($doc['dept'] ?? '中医科'), $doctor, $date, $period, $slot, $queue, trim($_POST['source'] ?? '网上')]);
+    $idf = id_fields((string)$idc);
+    $st = $pdo->prepare("INSERT INTO appointments (name, name_h, gender, age, phone, phone_h, id_card, id_h, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    $st->execute([$nf['name'], $nf['name_h'], ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], ($doc['dept'] ?? '中医科'), $doctor, $date, $period, $slot, $queue, trim($_POST['source'] ?? '网上')]);
     $aid = (int)$pdo->lastInsertId();
     webhook_emit_safe($pdo, 'appt.changed', ['appt_id' => $aid, 'action' => 'create', 'queue_no' => $queue,
         'visit_date' => $date, 'period' => $period, 'doctor' => $doctor, 'source' => trim($_POST['source'] ?? '网上')]);
@@ -2040,8 +2043,9 @@ case 'appt_mine': {
     $name = trim($_POST['name'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
     if ($name === '' || $phone === '') fail('请填写姓名和电话');
-    $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name=? AND phone=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
-    $st->execute([$name, $phone]);
+    $nf = name_fields($name); $pf = phone_fields($phone);
+    $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name_h=? AND phone_h=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
+    $st->execute([$nf['name_h'], $pf['phone_h']]);
     $rows = $st->fetchAll();
     /* 脱敏统一走 queue_mask_name，不再另写一套（原实现用 *，与叫号台 ● 口径不一） */
     foreach ($rows as &$r) $r['name_masked'] = queue_mask_name($name);
@@ -2143,9 +2147,11 @@ case 'appt_import_commit': {
     }
     usort($valid, fn($a, $b) => strcmp($a['period'] . $a['time'], $b['period'] . $b['time']));
     /* 每时段生成 10 分钟格序列，并标记已被占用的时间 */
-    $stChk = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name=? AND phone=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
+    /* 去重比对走盲索引（name_h/phone_h）：本表姓名与号码是密文，拿明文去比永远不命中，
+     * 结果就是"同一个人当天能被导入 N 次"——而且不报错，只是多出几行看着像重复录入。 */
+    $stChk = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
     $stMax = $pdo->prepare("SELECT IFNULL(MAX(queue_no),0) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=?");
-    $stIns = $pdo->prepare("INSERT INTO appointments (name, gender, age, phone, id_card, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+    $stIns = $pdo->prepare("INSERT INTO appointments (name, name_h, gender, age, phone, phone_h, id_card, id_h, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     $slotCache = []; $okN = 0; $queues = [];
     foreach ($valid as $v) {
         $per = $v['period']; $dateP = $date . '|' . $per;
@@ -2165,7 +2171,8 @@ case 'appt_import_commit': {
         }
         $slots = $slotCache[$dateP];
         if ($slots === null) { $skip[] = $v['name'] . '（' . $per . '无门诊）'; continue; }
-        $stChk->execute([$v['name'], $v['phone'], $date]);
+        $nf = name_fields($v['name']); $pf = phone_fields($v['phone']);
+        $stChk->execute([$nf['name_h'], $pf['phone_h'], $date]);
         if ((int)$stChk->fetchColumn()) { $skip[] = $v['name'] . '（当天已存在）'; continue; }
         /* 分配下一个空闲格（识别时间越晚越靠后；预留格允许导入占用） */
         $assigned = null;
@@ -2180,7 +2187,8 @@ case 'appt_import_commit': {
         $slots[$assigned] = true; $slotCache[$dateP] = $slots;
         $stMax->execute([$doctor, $date, $per]);
         $q = (int)$stMax->fetchColumn() + 1; $queues[$per] = $q;
-        $stIns->execute([$v['name'], '未知', '', $v['phone'], '', '中医科', $doctor, $date, $per, $assigned, $q, '导入']);
+        $idf = id_fields('');
+        $stIns->execute([$nf['name'], $nf['name_h'], '未知', '', $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], '中医科', $doctor, $date, $per, $assigned, $q, '导入']);
         $okN++;
     }
     ok(['imported' => $okN, 'skipped' => $skip]);
@@ -2253,14 +2261,16 @@ case 'appt_admin_book': {
     $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=? AND time_slot=? AND status NOT IN ('cancelled','noshow')");
     $st->execute([$doctor, $date, $period, $slot]);
     if ((int)$st->fetchColumn() >= $perSlotCap) fail('该时间段已约满（容量 ' . $perSlotCap . '），请选相邻时间');
-    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name=? AND phone=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
-    $st->execute([$name, $phone, $date]);
+    $nf = name_fields($name); $pf = phone_fields($phone);
+    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
+    $st->execute([$nf['name_h'], $pf['phone_h'], $date]);
     if ((int)$st->fetchColumn()) fail('该患者当天已有预约');
     $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=? AND status NOT IN ('cancelled','noshow')");
     $st->execute([$doctor, $date, $period]);
     $queue = (int)$st->fetchColumn() + 1;
-    $st = $pdo->prepare("INSERT INTO appointments (name, gender, age, phone, id_card, dept, doctor, visit_date, time_period, time_slot, queue_no, source, reg_fee) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    $st->execute([$name, ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $phone, $idc, '中医科', $doctor, $date, $period, $slot, $queue, $source, max(0, (float)($_POST['reg_fee'] ?? 10))]);
+    $idf = id_fields((string)$idc);
+    $st = $pdo->prepare("INSERT INTO appointments (name, name_h, gender, age, phone, phone_h, id_card, id_h, dept, doctor, visit_date, time_period, time_slot, queue_no, source, reg_fee) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    $st->execute([$nf['name'], $nf['name_h'], ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], '中医科', $doctor, $date, $period, $slot, $queue, $source, max(0, (float)($_POST['reg_fee'] ?? 10))]);
     ok(['id' => (int)$pdo->lastInsertId(), 'queue_no' => $queue]);
 }
 

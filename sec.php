@@ -224,6 +224,12 @@ function renderKpis(j){
         ? ('主档证件号：已加密 ' + money0(j.crypt.id_encrypted) + ' / 仍明文 ' + money0(j.crypt.id_plain)
            + ' · 有号 ' + money0(j.crypt.id_present || 0) + ' 份 · 子串盲索引 ' + money0(j.crypt.id_index || 0) + ' 行')
         : '未统计')],
+    ['预约表加密', (j.crypt && j.crypt.key) ? ((j.crypt.appt_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
+      (j.crypt && j.crypt.key && (j.crypt.appt_plain || 0) === 0) ? 'good' : 'warn',
+      (j.crypt && typeof j.crypt.appt_encrypted === 'number'
+        ? ('预约姓名/电话/证件号：已加密 ' + money0(j.crypt.appt_encrypted) + ' / 仍明文 ' + money0(j.crypt.appt_plain)
+           + ' · 整值盲索引 ' + money0(j.crypt.appt_index || 0) + ' 条')
+        : '未统计')],
     ['密钥可读性', (j.crypt && j.crypt.key_perm)
         ? ({ok:'可读', dir_blocked:'目录穿不过去', file_blocked:'文件读不到', missing:'文件不存在'}[j.crypt.key_perm.verdict] || j.crypt.key_perm.verdict)
         : '未诊断',

@@ -1034,4 +1034,38 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
 fi
 
 echo
+echo "== 40. 预约/叫号表加密（等值比对靠盲索引，不是靠明文）=="
+# 这一项守两件事：加密做了；加密之后那四处等值比对还能命中。
+# 只守前者等于把"同一个人当天能约 N 次"、"我的预约永远空着"一起放进来——它们都不报错。
+if [ -f sql/migrate_appt_crypt.sql ] && grep -qF 'MODIFY COLUMN `name` varchar(255)' sql/migrate_appt_crypt.sql && grep -qF 'MODIFY COLUMN `phone` varchar(255)' sql/migrate_appt_crypt.sql && grep -qF 'MODIFY COLUMN `id_card` varchar(255)' sql/migrate_appt_crypt.sql; then ok "迁移脚本在位且三条列宽都换成 varchar(255)（原宽度装不下 71/59/71 字符密文）"; else bad "缺迁移脚本或列宽没换（写入会报 Data too long）"; fi
+if grep -qF 'information_schema.COLUMNS' sql/migrate_appt_crypt.sql && grep -qF 'PREPARE s FROM' sql/migrate_appt_crypt.sql && grep -qF 'idx_appt_name_h' sql/migrate_appt_crypt.sql && grep -qF 'idx_appt_phone_h' sql/migrate_appt_crypt.sql && grep -qF 'idx_appt_id_h' sql/migrate_appt_crypt.sql; then ok "三列索引与三个索引幂等（走 information_schema 判断，可重复执行）"; else bad "索引列/索引不幂等"; fi
+if [ -f scripts/appt_backfill.php ] && grep -qF -- '--dry-run' scripts/appt_backfill.php && grep -qF -- '--check' scripts/appt_backfill.php && grep -qF 'AS name_raw' scripts/appt_backfill.php; then ok "回填脚本在位（别名取原始值才能分辨密文/明文，--dry-run 只报数）"; else bad "缺回填脚本或没起别名（解密层会掩盖明文残留）"; fi
+if grep -qF 'crypt_is_enc($raw)  ? $raw  : name_enc($plain)' scripts/appt_backfill.php; then ok "回填不重算已有密文（重算会让每次跑的密文都变）"; else bad "回填会重算密文"; fi
+if grep -qF 'v10: 预约/叫号表库内加密' db.sql && grep -qF "COLUMN_NAME = 'name_h'" db.sql && grep -qF 'idx_appt_id_h' db.sql; then ok "建库脚本有 v10 幂等块"; else bad "建库脚本缺 v10 块（新建库会没有索引列）"; fi
+if grep -qF 'WHERE name_h=? AND phone_h=? AND visit_date=?' api.php; then ok "同人同日去重走盲索引（网上预约/批量导入/代录三处）"; else bad "去重还在比明文（同一个人当天能约 N 次且不报错）"; fi
+if grep -qF 'INSERT INTO appointments (name, name_h, gender, age, phone, phone_h, id_card, id_h' api.php; then ok "预约写入同一条 INSERT 写密文与索引（分两次写会留下旧索引）"; else bad "预约写入没有成对写索引"; fi
+if grep -qF 'FROM appointments WHERE name_h=? AND phone_h=? AND status != ' api.php; then ok "appt_mine 查历史预约走盲索引"; else bad "appt_mine 还在比明文（患者端历史预约永远空）"; fi
+if grep -qF 'FROM appointments WHERE name_h=? AND phone_h=?' lib/wx.php; then ok "微信端我的预约走盲索引"; else bad "微信端我的预约还在比明文"; fi
+if grep -qF "require_once __DIR__ . '/name.php'" lib/wx.php && grep -qF "require_once __DIR__ . '/phone.php'" lib/wx.php; then ok "wx.php 显式声明姓名/号码依赖（靠加载顺序能跑，单独引用就 undefined function）"; else bad "wx.php 依赖没声明"; fi
+if ! grep -qE 'FROM appointments[^"]*name=\?' api.php && ! grep -qE 'FROM appointments[^"]*name=\?' lib/wx.php; then ok "appointments 上不再有明文等值比对"; else bad "还有明文等值比对（加密后永不命中）"; fi
+if grep -qF "'appt_encrypted' =>" lib/crypt.php && grep -qF "'appt_plain' =>" lib/crypt.php && grep -qF "'appt_index' =>" lib/crypt.php; then ok "加密状态带预约表覆盖面字段"; else bad "加密状态没有预约表字段"; fi
+if grep -qF '预约表加密' sec.php; then ok "安全中心有预约表加密 KPI（部分明文按 warn 报）"; else bad "安全中心看不到预约表加密"; fi
+if grep -qF '第五十三章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '预约/叫号表加密' docs/api.md && grep -qF 'name_h' docs/api.md; then ok "接口文档写清等值口径与两列必须一起比"; else bad "接口文档缺本章"; fi
+if grep -qF '预约/叫号表库内加密' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if grep -qF '预约与叫号表' docs/security-policy.md && grep -qF 'verify.sh` 40 组' docs/security-policy.md; then ok "制度文档写入预约表加密并把组数改成 40"; else bad "制度文档没更新"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 明文残留：三列逐列数（密文前缀判断，不解密）
+    APL=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM appointments WHERE (name<>'' AND name NOT LIKE 'enc:v1:%') OR (phone<>'' AND phone NOT LIKE 'enc:v1:%') OR (id_card<>'' AND id_card NOT LIKE 'enc:v1:%')" 2>/dev/null)
+    if [ "${APL:-1}" = "0" ]; then ok "线上预约表无明文残留"; else bad "线上预约表仍有 ${APL:-?} 条明文"; fi
+    ANI=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM appointments WHERE name_h<>'' AND phone_h<>''" 2>/dev/null)
+    ATO=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM appointments WHERE name<>'' AND phone<>''" 2>/dev/null)
+    if [ -n "${ANI:-}" ] && [ "${ANI:-}" = "${ATO:-}" ] && [ "${ANI:-0}" -gt 0 ]; then ok "线上每条预约都有整值盲索引（${ANI} 条）"; else bad "盲索引缺失（索引 ${ANI:-?} / 有值 ${ATO:-?}）"; fi
+    if php scripts/appt_backfill.php --check >/dev/null 2>&1; then ok "线上回填自检通过（明文 0 / 索引齐 / 无解不开）"; else bad "线上回填自检不通过（跑 scripts/appt_backfill.php）"; fi
+    # 索引与密文一致性 + 去重可命中：拿真实行算出索引去比，不写任何数据
+    AC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/name.php"; require "/www/wwwroot/youyibang.com/lib/phone.php"; $r=db()->query("SELECT name,phone,name_h,phone_h,visit_date FROM appointments WHERE LENGTH(name_h)>0 AND LENGTH(phone_h)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $ok=(name_h((string)$r["name"])===$r["name_h"] && phone_h((string)$r["phone"])===$r["phone_h"])?"1":"0"; $st=db()->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=?"); $st->execute([$r["name_h"],$r["phone_h"],$r["visit_date"]]); echo $ok . "/" . (int)$st->fetchColumn();' 2>/dev/null)
+    if [ "${AC:-}" = "1/1" ]; then ok "线上索引与密文一致且同人同日去重能命中（算出的索引=存的索引，去重计数 1）"; else bad "线上索引与密文不一致或去重不命中（${AC:-空}）"; fi
+fi
+
+echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

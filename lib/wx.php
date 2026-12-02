@@ -13,6 +13,12 @@
  *  - 每次使用记 last_used_at/use_cnt，诊所能看到"这条链接最近用过没有"；
  *  - token 只授权"读自己的记录"，不授权改任何东西。 */
 
+/* 「我的预约」要按姓名+电话等值匹配预约表，而预约表这两列是密文，匹配必须走盲索引。
+ * 显式声明依赖：api.php 里 name.php/phone.php 排在 wx.php 之后，靠函数提升能跑，
+ * 但单独引用 wx.php（CLI 自测、别的入口）就会撞 undefined function。 */
+require_once __DIR__ . '/name.php';
+require_once __DIR__ . '/phone.php';
+
 function wx_token_days_max(): int { return 365; }
 
 /* 生成一条患者端链接凭证。返回明文（只此一次）+ 有效期。 */
@@ -83,16 +89,19 @@ function wx_patient_brief(PDO $pdo, int $pid): array {
         'visit_cnt' => (int)$v['c'], 'last_visit' => $v['last'] ? substr((string)$v['last'], 0, 16) : ''];
 }
 
-/* 患者自己的预约（口径与 appt_mine 一致：姓名+电话匹配、不取已取消、近 7 天起）。 */
+/* 患者自己的预约（口径与 appt_mine 一致：姓名+电话匹配、不取已取消、近 7 天起）。
+ * 匹配走盲索引：患者表读出来的是明文（取数层已解密），预约表存的是密文，
+ * 拿明文去比密文永远不命中，患者端"我的预约"就会一直空着。 */
 function wx_appts(PDO $pdo, int $pid): array {
     $st = $pdo->prepare('SELECT name, phone FROM patients WHERE id=?');
     $st->execute([$pid]);
     $p = $st->fetch();
     if (!$p) return [];
+    $nf = name_fields((string)$p['name']); $pf = phone_fields((string)$p['phone']);
     $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at
-        FROM appointments WHERE name=? AND phone=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
+        FROM appointments WHERE name_h=? AND phone_h=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
         ORDER BY visit_date DESC, id DESC LIMIT 20");
-    $st->execute([$p['name'], $p['phone']]);
+    $st->execute([$nf['name_h'], $pf['phone_h']]);
     $rows = $st->fetchAll();
     foreach ($rows as &$r) $r['name_masked'] = queue_mask_name((string)$p['name']);
     unset($r);

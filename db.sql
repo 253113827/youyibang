@@ -1740,3 +1740,56 @@ CREATE TABLE IF NOT EXISTS id_idx (
   PRIMARY KEY (idx_hash, patient_id),
   KEY pid (patient_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='证件号子串盲索引：加密后仍可"输入任意 4 位以上片段"检索';
+
+-- ========== v10: 预约/叫号表库内加密（2026-12-03） ==========
+-- 这张表一直按"当日工作单、加密会拖垮当日排队的等值比对"的取舍留明文，但它并没有当日清理：
+-- 实测 48 条预约里最早一条在 3 周前，姓名与号码长期躺在库里。病历、处方、姓名、号码都锁上之后，
+-- 这张表成了唯一还敞着的一摞纸——拿到库的人翻一眼就知道"谁约过号、电话多少、身份证多少"。
+--
+-- 前序的取舍现在能改，靠的是盲索引：这张表没有 patient_id（只有 name/phone/id_card 的副本），
+-- 所有检索都是等值（同人同日去重、查历史预约、微信端查我的预约），整值 HMAC 列就能撑住。
+-- 它**不需要**子串索引表：预约列表里没有"输入 138 出所有 138 开头"这类模糊检索，
+-- 所以只建 name_h/phone_h/id_h，不建 name_idx/phone_idx 那样的子串表。
+-- 口径见 lib/name.php、lib/phone.php 与 docs/architecture.md 第五十三章。
+--
+-- 加密不是改值而是换长度（本项目第八例）：原 name varchar(50)、phone varchar(20)、
+-- id_card varchar(20) 装不下 60~90 字符的密文，不改长度会直接报 "Data too long for column 'name'"。
+ALTER TABLE appointments MODIFY COLUMN name varchar(255) NOT NULL DEFAULT '' COMMENT '预约人姓名（AES-256-GCM 密文，见 lib/name.php）';
+ALTER TABLE appointments MODIFY COLUMN phone varchar(255) NOT NULL DEFAULT '' COMMENT '预约人电话（AES-256-GCM 密文，见 lib/phone.php）';
+ALTER TABLE appointments MODIFY COLUMN id_card varchar(255) DEFAULT '' COMMENT '身份证号（AES-256-GCM 密文，见 lib/name.php）';
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'name_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE appointments ADD COLUMN name_h char(32) NOT NULL DEFAULT '''' COMMENT ''姓名盲索引（整值 HMAC，等值比对）''',
+  'SELECT 1');
+PREPARE _st10a FROM @ddl; EXECUTE _st10a; DEALLOCATE PREPARE _st10a;
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'phone_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE appointments ADD COLUMN phone_h char(32) NOT NULL DEFAULT '''' COMMENT ''电话盲索引（整值 HMAC，等值比对）''',
+  'SELECT 1');
+PREPARE _st10b FROM @ddl; EXECUTE _st10b; DEALLOCATE PREPARE _st10b;
+
+SET @col_exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND COLUMN_NAME = 'id_h');
+SET @ddl := IF(@col_exists = 0,
+  'ALTER TABLE appointments ADD COLUMN id_h char(32) NOT NULL DEFAULT '''' COMMENT ''证件号盲索引（整值 HMAC，等值/判空）''',
+  'SELECT 1');
+PREPARE _st10c FROM @ddl; EXECUTE _st10c; DEALLOCATE PREPARE _st10c;
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND INDEX_NAME = 'idx_appt_name_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE appointments ADD KEY idx_appt_name_h (name_h)', 'SELECT 1');
+PREPARE _st10d FROM @ddl; EXECUTE _st10d; DEALLOCATE PREPARE _st10d;
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND INDEX_NAME = 'idx_appt_phone_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE appointments ADD KEY idx_appt_phone_h (phone_h)', 'SELECT 1');
+PREPARE _st10e FROM @ddl; EXECUTE _st10e; DEALLOCATE PREPARE _st10e;
+
+SET @idx_exists := (SELECT COUNT(*) FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'appointments' AND INDEX_NAME = 'idx_appt_id_h');
+SET @ddl := IF(@idx_exists = 0, 'ALTER TABLE appointments ADD KEY idx_appt_id_h (id_h)', 'SELECT 1');
+PREPARE _st10f FROM @ddl; EXECUTE _st10f; DEALLOCATE PREPARE _st10f;
