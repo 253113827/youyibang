@@ -169,10 +169,10 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
             '仍明文 ' . $plainAll . ' 行（病历正文 ' . (int)$cs['plain'] . '、临床文本 ' . (int)$cs['clin_plain']
             . '、结构化列 ' . (int)$cs['clin_json_plain'] . '、处方 ' . (int)$cs['rx_plain'] . '、手机号 ' . (int)$cs['phone_plain']
             . '、姓名 ' . (int)$cs['name_plain'] . '、证件号 ' . (int)$cs['id_plain']
-            . '、档案自由文本与代煎收件 ' . (int)$cs['free_plain'] . '）；无盲索引 ' . $noIdx . ' 份档案（跑 scripts/name_backfill.php）');
+            . '、档案自由文本/代煎收件/随访与家属备注 ' . (int)$cs['free_plain'] . '）；无盲索引 ' . $noIdx . ' 份档案（跑 scripts/name_backfill.php）');
     } else {
         $items[] = patrol_item('加密覆盖面', 'ok',
-            '病历/临床文本/结构化列/处方/手机号/姓名/证件号/档案自由文本全部密文入库，盲索引齐全（姓名 ' . (int)$cs['name_index']
+            '病历/临床文本/结构化列/处方/手机号/姓名/证件号/档案自由文本/随访与家属备注全部密文入库，盲索引齐全（姓名 ' . (int)$cs['name_index']
             . ' 行、证件号 ' . (int)$cs['id_index'] . ' 行、号码 ' . (int)$cs['phone_index'] . ' 行）');
     }
 

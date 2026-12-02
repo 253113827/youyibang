@@ -198,7 +198,7 @@ function fu_scan(PDO $pdo, array $kinds, int $uid, string $username, int $cap = 
         $c = 0; $s = 0;
         foreach ($rows as $r) {
             $openKey = $r['pid'] . '-' . $k;
-            $ins->execute([(int)$r['pid'], $k, fu_reason($k, $r), fu_due_date($k, $r),
+            $ins->execute([(int)$r['pid'], $k, crypt_enc(fu_reason($k, $r)), fu_due_date($k, $r),
                 $uid, $batch, $openKey]);
             /* rowCount: 1=新插入, 2=触发更新（已存在） */
             if ($ins->rowCount() === 1) $c++; else $s++;
@@ -226,7 +226,7 @@ function fu_close_on_arrive(PDO $pdo, int $pid, int $uid = 0): int {
         VALUES (?,?,?,?,?,1,?,?)");
     foreach ($ids as $id) {
         $up->execute([(int)$id]);
-        $lg->execute([(int)$id, $pid, '到店', '已到诊', '患者到诊，系统自动闭环', $uid, '系统']);
+        $lg->execute([(int)$id, $pid, '到店', '已到诊', crypt_enc('患者到诊，系统自动闭环'), $uid, '系统']);
     }
     return count($ids);
 }

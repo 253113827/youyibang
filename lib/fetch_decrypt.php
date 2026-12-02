@@ -57,6 +57,10 @@ class YybDecryptStatement extends PDOStatement {
         'allergy' => 1, 'past_history' => 1, 'family_history' => 1, 'blood_pressure' => 1,
         'occupation' => 1, 'address' => 1, 'note' => 1, 'receiver' => 1, 'remark' => 1,
         'cancel_reason' => 1,
+        /* reason（随访任务原因）同理按列名加进来：它是"已流失：末次就诊 2025-05-28"
+         * 这类文本。别的表也有 reason（import_rows.reason 是导入失败原因，明文），
+         * 靠前缀判断区分，明文照旧原样返回。 */
+        'reason' => 1,
         /* contact_name（紧急联系人姓名）是**补漏**进来的：它早就按 name_enc() 加密写入，
          * 却一直不在白名单里，于是 `SELECT * FROM patients` 这类读点把密文原样交给页面——
          * 患者档案页「紧急联系人」那一栏显示的是 enc:v1:WHeA1uSb…。这类漏法不报错、

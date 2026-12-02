@@ -1288,5 +1288,31 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "$SUB" = "OK" ]; then ok "线上阈值生效（90 天名单包含于 30 天名单）"; else bad "阈值没起作用（90 天里有 30 天没算的人）"; fi
 fi
 
+echo "== 49. 患者隐私剩余四列加密（随访记录/随访原因/家属备注/会员流水备注）=="
+# 这四列都不参与任何 SQL 运算，加密不改变查询语义；风险在于它们一直没人注意——
+# 随访记录写的是"家属接听、约下周复查"，随访原因把"末次就诊 2025-05-28"摆在那儿。
+if grep -qF "'followup_logs' => ['note']" lib/crypt.php && grep -qF "'followup_tasks' => ['reason']" lib/crypt.php && grep -qF "'patient_family' => ['note']" lib/crypt.php && grep -qF "'member_logs' => ['note']" lib/crypt.php; then ok "加密清单含这四列（写入侧与统计侧共用一份）"; else bad "加密清单缺列"; fi
+if grep -qF 'crypt_enc($note)' api.php && grep -qF "crypt_enc(mb_substr(trim((string)(\$_POST['note'] ?? ''))" api.php; then ok "随访记录与家属备注写点加密"; else bad "随访/家属备注仍明文写入"; fi
+if grep -qF 'crypt_enc(fu_reason($k, $r))' lib/followup.php && grep -qF "crypt_enc('患者到诊，系统自动闭环')" lib/followup.php; then ok "随访原因生成点与到诊闭环备注加密"; else bad "随访原因或闭环备注仍明文"; fi
+if grep -qF 'crypt_enc(mb_substr($note, 0, 500))' lib/member.php && grep -qF "crypt_enc('开卡')" lib/member.php; then ok "会员流水备注加密（含开卡那条）"; else bad "会员流水备注仍明文"; fi
+if grep -qF "'reason' => 1" lib/fetch_decrypt.php && grep -qF "'note' => 1" lib/fetch_decrypt.php; then ok "取数层白名单含 reason/note（同名明文列靠前缀不误伤）"; else bad "取数层白名单漏 reason"; fi
+if [ -f sql/migrate_residual_text_crypt.sql ] && grep -qF 'followup_logs   MODIFY note   varchar(2560)' sql/migrate_residual_text_crypt.sql && grep -qF 'followup_tasks  MODIFY reason varchar(512)' sql/migrate_residual_text_crypt.sql && grep -qF 'patient_family  MODIFY note   varchar(1024)' sql/migrate_residual_text_crypt.sql; then ok "列宽迁移脚本在位（密文装不下原宽度）"; else bad "缺列宽迁移或宽度不足"; fi
+if grep -qF '`note` varchar(2560) NOT NULL DEFAULT' db.sql && grep -qF '`reason` varchar(512)' db.sql && grep -qF '`note` varchar(1024) NOT NULL DEFAULT' db.sql; then ok "建库脚本同步列宽"; else bad "建库脚本仍窄"; fi
+if grep -qF '随访记录/随访原因/家属备注/会员流水备注' sec.php && grep -qF '随访与家属备注' lib/patrol.php; then ok "安全中心与巡检文案覆盖这批列（不假装只锁了十二列）"; else bad "覆盖面文案仍只说十二列"; fi
+if grep -qF '第六十二章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '患者隐私剩余四列' docs/api.md && grep -qF 'followup_tasks.reason' docs/api.md; then ok "接口文档写清列宽与口径"; else bad "接口文档缺本章"; fi
+if grep -qF '患者隐私剩余四列' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 线上残留明文：四列 0 行明文才算全覆盖
+    RP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach([["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]] as $x){ $bad+=(int)$p->query("SELECT COUNT(*) FROM {$x[0]} WHERE {$x[1]}<>\"\" AND {$x[1]} NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
+    if [ "${RP:-x}" = "0" ]; then ok "线上这四列无明文残留"; else bad "线上仍有 ${RP:-?} 行明文"; fi
+    # 读侧：取数层要把密文解成明文（漏了页面就显示 enc:v1:…）
+    RD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $ok=true; $q=[["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]]; foreach($q as $x){ $r=$p->query("SELECT {$x[1]} FROM {$x[0]} WHERE {$x[1]}<>\"\" LIMIT 1")->fetch(); $v=(string)($r[$x[1]] ?? ""); if($v==="" || strncmp($v,"enc:v1:",7)===0) $ok=false; } echo $ok?"OK":"BAD";' 2>/dev/null)
+    if [ "$RD" = "OK" ]; then ok "线上读侧四列都能解成明文（密文不外流到页面）"; else bad "线上读侧漏密文（${RD:-空}）"; fi
+    # 写侧：随访扫描新生成的任务原因是密文（用别名看库内形态，避开取数层解密）
+    WW=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $v=(string)db()->query("SELECT LEFT(reason,8) AS a FROM followup_tasks ORDER BY id DESC LIMIT 1")->fetchColumn(); echo strncmp($v,"enc:v1:",7)===0?"OK":"BAD";' 2>/dev/null)
+    if [ "$WW" = "OK" ]; then ok "线上随访原因写入即密文（最新一条 enc:v1:）"; else bad "线上随访原因仍明文写入"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

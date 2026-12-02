@@ -238,7 +238,7 @@ function renderKpis(j){
     ['档案自由文本加密', (j.crypt && j.crypt.key) ? ((j.crypt.free_plain || 0) > 0 ? '部分明文' : '全密文') : '无密钥',
       (j.crypt && j.crypt.key && (j.crypt.free_plain || 0) === 0) ? 'good' : 'warn',
       (j.crypt && typeof j.crypt.free_encrypted === 'number'
-        ? ('过敏史/既往史/家族史/血压/职业/住址/备注 + 代煎收件人/号码/地址/备注/作废原因：已加密 ' + money0(j.crypt.free_encrypted) + ' / 仍明文 ' + money0(j.crypt.free_plain))
+        ? ('过敏史/既往史/家族史/血压/职业/住址/备注 + 代煎收件人/号码/地址/备注/作废原因 + 随访记录/随访原因/家属备注/会员流水备注：已加密 ' + money0(j.crypt.free_encrypted) + ' / 仍明文 ' + money0(j.crypt.free_plain))
         : '未统计')],
     ['密钥可读性', (j.crypt && j.crypt.key_perm)
         ? ({ok:'可读', dir_blocked:'目录穿不过去', file_blocked:'文件读不到', missing:'文件不存在'}[j.crypt.key_perm.verdict] || j.crypt.key_perm.verdict)

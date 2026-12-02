@@ -240,6 +240,15 @@ function crypt_text_cols(string $table = ''): array {
         /* 代煎收件信息：收件人姓名/号码/地址/备注/作废原因——快递面单上那一套，
          * 库里存一份明文等于多一处泄露点。 */
         'decoction_orders' => ['receiver', 'receiver_phone', 'address', 'remark', 'cancel_reason'],
+        /* 患者隐私的剩余四列（第六十二章）：随访记录写的是"家属接听、约下周复查"
+         * 这类对话内容；家属备注写的是"同住、共用联系人"；随访任务原因是
+         * "已流失：末次就诊 2025-05-28"——把某个人最后一次来诊所的日期摆在那儿；
+         * 会员流水备注是手工调整的原因（"家属要求退费"）。
+         * 四列都不参与任何 SQL 运算（无 LIKE/ORDER BY/GROUP BY），加密不改变查询语义。 */
+        'followup_logs' => ['note'],
+        'followup_tasks' => ['reason'],
+        'patient_family' => ['note'],
+        'member_logs' => ['note'],
     ];
     return $table === '' ? $m : ($m[$table] ?? []);
 }

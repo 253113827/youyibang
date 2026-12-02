@@ -165,7 +165,7 @@ function member_open(PDO $pdo, int $pid, int $uid, string $uname, string $remark
     $st->execute([$pid, member_card_no($pid), mb_substr($remark, 0, 200), $uid, $uname]);
     $cid = (int)$pdo->lastInsertId();
     $pdo->prepare("INSERT INTO member_logs (card_id, patient_id, kind, amount, points_delta, balance_after, points_after, method, note, uid, username)
-        VALUES (?,?, 'open', 0, 0, 0, 0, '', '开卡', ?, ?)")->execute([$cid, $pid, $uid, $uname]);
+        VALUES (?,?, 'open', 0, 0, 0, 0, '', ?, ?, ?)")->execute([$cid, $pid, crypt_enc('开卡'), $uid, $uname]);
     return member_card($pdo, $pid) ?: [];
 }
 
@@ -185,7 +185,7 @@ function member_write_log(PDO $pdo, array $c, string $kind, float $amount, int $
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")->execute([
         (int)$c['id'], (int)$c['patient_id'], $kind, round($amount, 2), $pointsDelta,
         round((float)$c['balance'], 2), (int)$c['points'], $method, mb_substr($ref, 0, 40),
-        mb_substr($note, 0, 500), $uid, $uname,
+        crypt_enc(mb_substr($note, 0, 500)), $uid, $uname,
     ]);
     /* 会员变动事件挂在这个记账点：开卡/充值/消费/兑换/调整/套餐买卖都要经过它，
      * 挂一处就全覆盖；在每个动作里各挂一遍迟早漏一个（漏的那个订阅方永远收不到）。 */

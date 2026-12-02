@@ -2958,7 +2958,7 @@ case 'family_link': {
     if ((int)$st->fetchColumn() < 2) fail('患者不存在', 404);
     $pdo->prepare('INSERT INTO patient_family (patient_id, member_id, relation, is_primary, note, uid)
         VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE relation=VALUES(relation), is_primary=VALUES(is_primary), note=VALUES(note)')
-        ->execute([$pid, $mid, $rel, (int)($_POST['is_primary'] ?? 0), trim((string)($_POST['note'] ?? '')), (int)($_SESSION['uid'] ?? 1)]);
+        ->execute([$pid, $mid, $rel, (int)($_POST['is_primary'] ?? 0), crypt_enc(mb_substr(trim((string)($_POST['note'] ?? '')), 0, 200)), (int)($_SESSION['uid'] ?? 1)]);
     audit_write('family_link', 'patient', (string)$pid, [
         'summary' => '建立家庭关系：' . $rel . ' → 患者 #' . $mid,
         'before' => null, 'after' => ['relation' => $rel, 'member_id' => $mid],
@@ -4278,7 +4278,7 @@ case 'followup_log': {
     $u = current_user();
     $pdo->prepare('INSERT INTO followup_logs (task_id, patient_id, method, result, note, next_date, auto, uid, username)
         VALUES (?,?,?,?,?,?,0,?,?)')
-        ->execute([$tid, (int)$t['patient_id'], $method, $result, $note, $next,
+        ->execute([$tid, (int)$t['patient_id'], $method, $result, crypt_enc($note), $next,
             (int)$u['uid'], mb_substr((string)$u['username'], 0, 50)]);
 
     /* 状态推进：结果决定任务状态。已到诊/已预约直接闭环或推进；拒绝与空号不闭环（还留着后续再试）。 */
@@ -4321,7 +4321,7 @@ case 'followup_close': {
     $pdo->prepare('INSERT INTO followup_logs (task_id, patient_id, method, result, note, auto, uid, username)
         VALUES (?,?,?,?,?,0,?,?)')
         ->execute([$tid, (int)$t['patient_id'], '其他',
-            $to === 'arrived' ? '已到诊' : ($to === 'lost' ? '空号' : '其他'), $note,
+            $to === 'arrived' ? '已到诊' : ($to === 'lost' ? '空号' : '其他'), crypt_enc($note),
             (int)$u['uid'], mb_substr((string)$u['username'], 0, 50)]);
     audit_write('followup_close', 'followup_task', (string)$tid, [
         'summary' => '关闭随访任务（' . $t['status'] . '→' . $to . '）',

@@ -2924,3 +2924,36 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 趋势只到月粒度；日粒度需按 `member_logs.created_at` 另查（365 根柱子反而看不出方向）。
 - 沉睡不看卡项剩余次数：`member_pkg` 还有未用完次数的会员即使余额为 0 也不进名单——次数属于另一本账。
 - `member_logs` 暂无 `created_at` 月级索引，量级上万后应加索引或改按月预聚合。
+
+## 患者隐私剩余四列加密（2026-12-04）
+
+第六十二章。随访记录内容、随访任务原因、家属备注、会员流水备注——四列此前全为明文，合计 469 行。接口口径不变：写入时加密入库，读出时由取数层解密，调用方拿到的仍是原文。
+
+### 列宽对照（不做迁移会报 `Data too long for column`）
+| 列 | 原宽 | 现宽 |
+|---|---|---|
+| `followup_logs.note` | 500 | 2560 |
+| `member_logs.note` | 500 | 2560 |
+| `followup_tasks.reason` | 200 | 512 |
+| `patient_family.note` | 100 | 1024 |
+
+迁移脚本 `sql/migrate_residual_text_crypt.sql`，建库脚本 `db.sql` 已同步。`family_link` 的备注输入侧加了 200 字截断（原来无上限，1024 也装不下任意长文本）。
+
+### 写点（六处，全部加密）
+- `followup_log`、`followup_close`：随访记录备注。
+- `fu_close_on_arrive`：到诊自动闭环备注。
+- `fu_scan`：随访任务原因（`fu_reason()` 的输出）。
+- `family_link`：家属备注。
+- `member_write_log` 与开卡：会员流水备注（含硬编码的"开卡"）。
+
+### 读点
+- `family_get` → `members[].note` 明文。
+- `followup_list` / `followup_patient` → `reason`、`note` 明文。
+- `member_get` → `logs[].note` 明文。
+
+取数层白名单按列名加 `reason`（`note` 已在列），同名明文列（`import_rows.reason`）靠 `enc:v1:` 前缀区分，原样返回不误伤。
+
+### 边界
+- `relation`（配偶/父/母…）不加密：枚举值要做等值比较与反向映射，加密会把逻辑废掉，且"有个父亲"本身泄露的信息远小于备注。
+- `cases.patient_name`/`cases.chief_complaint` 仍是明文：早期演示模块（`index.php`/`case.php`）的表，与正式病历不是同一套，已不在主流程上。
+- `audit_logs.summary` 保持明文：审计摘要要能被人读、被外部核对，这是设计取舍。
