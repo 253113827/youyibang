@@ -3034,3 +3034,34 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 只流转 `active`；`used`/`refunded` 不参与。
 - `valid_until IS NULL` 视为长期有效，不流转。
 - 批量流转不逐条写审计，追溯用 `updated_at`。
+
+## 过期预约惰性流转（2026-12-04）
+
+第六十六章。理疗预约的 `booked → no_show` 原先只有柜台点「未到店」才会写。没人点，昨天的预约永远停在 `booked`：当日统计里「已预约」虚高、「未到店」永远 0，爽约这个事实一次都记不上。
+
+### `therapy_appt_expire_lazy`
+- 新增函数（非接口），在两个读入口先跑：`therapy_appts_of_day()`（翻排期）、`therapy_stats()`（当日统计）。
+- 语句：`UPDATE therapy_appointments SET status='no_show' WHERE status='booked' AND appt_date < CURDATE()`。
+- **只判跨天**：今天的预约时间过了也算在等（患者可能迟到），不按 `appt_time` 判。
+- 索引 `idx_status_date(status,appt_date)`（`sql/migrate_appt_expire_index.sql`）：原 `idx_date(appt_date,status)` 前导列是范围条件，扫描范围随历史预约增长。
+
+### `therapy_stats` 口径变更
+- 新增 `no_show_rate`：`no_show / (arrived + in_progress + done + no_show)`，另下发 `due_total`。
+- **取消不计入分母**：提前说过的取消与"约了不来"是两件事。
+- 页面只在过去日期显示「未到店」与「爽约率」：今天的 0% 会被读成"没人爽约"，其实是"还没到判定的时候"。
+
+### 状态机变更
+- `therapy_appt_flow()` 补 `'no_show' => ['arrived']`：自动流转会在跨天时把 `booked` 记成 `no_show`，它认不出"其实来了但没人点"。没有这条出口，一次误判就钉死（`therapy_appt_terminal()` 含 `no_show`，改期也被挡）。
+- 页面无需改动：排期按钮按 `next` 渲染，加了这条后 `no_show` 行自动出现「已到店」。
+
+### 页面
+- 理疗页支持 `?day=YYYY-MM-DD` 指定查看日期（翻昨天的爽约记录、给截图固定落点）。
+
+### 实测
+- 造昨天与今天各一条 `booked` 预约 → `therapy_stats(昨天)` 返回 `booked=0`、`no_show=1`、`no_show_rate=1`；`therapy_stats(今天)` 的 `booked` 仍为 1、`no_show=0`；库内两条状态分别为 `no_show` 与 `booked`。
+- 页面 `?day=2026-12-02` 打开：KPI 出现「未到店 1」与「爽约率 100.0%（该来 1 人）」。
+
+### 边界
+- 到店但没人点「到店」的会被判爽约——流程问题，靠 `no_show → arrived` 纠正。
+- 跨天未结束的 `in_progress` 不自动 `done`（那是执行单的账）。
+- 首次上线若库里有几年未处理的 `booked`，会被一次性全判成爽约，上线前应先看一眼历史数据。

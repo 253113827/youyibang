@@ -1187,7 +1187,8 @@ CREATE TABLE IF NOT EXISTS `therapy_appointments` (
   PRIMARY KEY (`id`),
   KEY `idx_patient` (`patient_id`),
   KEY `idx_date` (`appt_date`,`status`),
-  KEY `idx_therapist` (`appt_date`,`therapist`)
+  KEY `idx_therapist` (`appt_date`,`therapist`),
+  KEY `idx_status_date` (`status`,`appt_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='理疗预约（按项目时长排期，与门诊叫号分开）';
 
 -- ---------- therapy_orders ----------

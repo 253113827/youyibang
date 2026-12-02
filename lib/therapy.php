@@ -23,11 +23,30 @@ function therapy_appt_flow(): array {
         'arrived'     => ['in_progress', 'cancelled'],
         'in_progress' => ['done', 'cancelled'],
         'done'        => [],
-        'no_show'     => [],
+        /* no_show → arrived 是「纠正通道」，不是跳级：惰性流转（therapy_appt_expire_lazy）
+         * 会在跨天时自动把 booked 记成 no_show，它只认状态、认不出"其实来了但没人点"。
+         * 不给这条出路的话，一次误判就把记录钉死，柜台想改都改不回来。 */
+        'no_show'     => ['arrived'],
         'cancelled'   => [],
     ];
 }
 function therapy_appt_terminal(): array { return ['done', 'no_show', 'cancelled']; }
+
+/* 过期预约惰性流转：日期已经过去、还停在「已预约」的，一律记成「未到店」。
+ *
+ * 为什么要有：booked→no_show 原先只有柜台点「未到店」才会写。没人点，昨天的预约
+ * 就永远停在 booked——当天的「已预约」虚高、「未到店」永远是 0，爽约这个事实一次
+ * 都记不上，柜台翻到昨天还以为是"待来的患者"。跟 therapy_expire_lazy() 一个思路：
+ * 事实该由事实本身推出来，不该等人去点。
+ *
+ * 只处理 appt_date 早于今天的：今天的预约时间过了也算在等（患者可能迟到，
+ * 柜台还有机会点「到店」），跨天才判定爽约。
+ */
+function therapy_appt_expire_lazy(PDO $pdo): int {
+    $n = $pdo->exec("UPDATE therapy_appointments SET status='no_show'
+        WHERE status='booked' AND appt_date < CURDATE()");
+    return (int)$n;
+}
 
 function therapy_check_transition(string $from, string $to): void {
     $m = therapy_status_map();
@@ -296,6 +315,7 @@ function therapy_appt_set_status(PDO $pdo, int $id, string $to, int $uid): array
 
 /* ---------- 列表与统计 ---------- */
 function therapy_appts_of_day(PDO $pdo, string $date): array {
+    therapy_appt_expire_lazy($pdo);   /* 翻到昨天的排期时，未到店的必须已显示为未到店 */
     $st = $pdo->prepare("SELECT a.*, p.name AS patient_name, p.phone AS patient_phone,
         (SELECT COUNT(*) FROM therapy_orders o WHERE o.patient_id=a.patient_id AND o.procedure_id=a.procedure_id AND o.status='active') AS active_orders
         FROM therapy_appointments a LEFT JOIN patients p ON p.id=a.patient_id
@@ -339,6 +359,7 @@ function therapy_dict(PDO $pdo): array {
 
 function therapy_stats(PDO $pdo, string $date): array {
     therapy_expire_lazy($pdo);
+    therapy_appt_expire_lazy($pdo);   /* 过去日期还停在 booked 的先记成未到店，否则爽约数永远是 0 */
     $st = $pdo->prepare("SELECT
         IFNULL(SUM(status='booked'),0) AS booked,
         IFNULL(SUM(status='arrived'),0) AS arrived,
@@ -358,5 +379,10 @@ function therapy_stats(PDO $pdo, string $date): array {
     $st = $pdo->prepare("SELECT COUNT(*) FROM therapy_orders WHERE status='active' AND used_times>=total_times-2 AND used_times<total_times");
     $st->execute([]);
     $r['near_done'] = (int)$st->fetchColumn(); /* 剩 ≤2 次：该提醒续卡了 */
+    /* 爽约率：没来的人 ÷ 该来的人（到店/理疗中/已完成/未到店）。取消不算——那是提前说过的，
+     * 跟"约了不来"是两件事。分母为 0 时给 0，不给 null（页面要能直接显示百分比）。 */
+    $due = (int)$r['arrived'] + (int)$r['in_progress'] + (int)$r['done'] + (int)$r['no_show'];
+    $r['no_show_rate'] = $due > 0 ? round((int)$r['no_show'] / $due, 4) : 0.0;
+    $r['due_total'] = $due;
     return $r;
 }

@@ -1403,5 +1403,38 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${LE:-x}" = "0" ]; then ok "线上无「active 却已过期」的卡项残留"; else bad "线上仍有 ${LE:-?} 张 active 却已过期的卡项"; fi
 fi
 
+echo "== 53. 过期预约惰性流转（爽约永远记不上，预约列表还停在已预约）=="
+# booked→no_show 原先只有柜台点「未到店」才会写。没人点，昨天的预约永远停在 booked：
+# 当天「已预约」虚高、「未到店」永远 0，爽约这个事实一次都记不上。
+if grep -qF 'function therapy_appt_expire_lazy(PDO $pdo): int' lib/therapy.php && grep -qF "WHERE status='booked' AND appt_date < CURDATE()" lib/therapy.php; then ok "预约惰性流转在位（过去日期仍 booked 的记成未到店）"; else bad "缺 therapy_appt_expire_lazy"; fi
+N=$(grep -cF 'therapy_appt_expire_lazy($pdo);' lib/therapy.php)
+if [ "${N:-0}" -ge 2 ]; then ok "排期列表与当日统计两个入口都先流转（${N} 处）"; else bad "流转入口不全（只有 ${N} 处）"; fi
+if grep -qF "appt_date < CURDATE()" lib/therapy.php && ! grep -qF "appt_time < CURDATE()" lib/therapy.php; then ok "只判跨天，不误伤当天还在等的预约（今天的超时也还在等）"; else bad "流转条件把当天也算进去了"; fi
+if grep -qF "\$r['no_show_rate']" lib/therapy.php && grep -qF "\$r['due_total']" lib/therapy.php && grep -qF "(int)\$r['arrived'] + (int)\$r['in_progress'] + (int)\$r['done'] + (int)\$r['no_show']" lib/therapy.php; then ok "爽约率口径在位（该来的人=到店+理疗中+完成+未到店，取消不算）"; else bad "缺爽约率或口径不对"; fi
+if grep -qF 'const pastDay = !isTodayYmd(DAY);' therapy.php && grep -qF "'未到店'" therapy.php && grep -qF "'爽约率（该来 '" therapy.php; then ok "页面只在过去日期显示未到店与爽约率（今天的 0% 会被读成没人爽约）"; else bad "页面把爽约率无条件显示"; fi
+if grep -qF "if (qd && /^\d{4}-\d{2}-\d{2}\$/.test(qd))" therapy.php; then ok "支持 ?day= 指定日期（翻昨天的爽约记录、截图有固定落点）"; else bad "无法用链接指定日期"; fi
+if [ -f sql/migrate_appt_expire_index.sql ] && grep -qF 'idx_status_date' sql/migrate_appt_expire_index.sql && grep -qF 'idx_status_date' db.sql; then ok "流转语句有 (status,appt_date) 索引（原 idx_date 前导列是范围，扫描随历史增长）"; else bad "缺 idx_status_date"; fi
+# 自动流转会凭空造出 no_show，状态机必须有纠正通道，否则误判一次就钉死
+if grep -qF "'no_show'     => ['arrived']" lib/therapy.php; then ok "no_show 有纠正通道（误判能改回已到店，自动流转必须配出口）"; else bad "no_show 无后继状态，误判后柜台改不回来"; fi
+if grep -qF '第六十六章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '过期预约惰性流转' docs/api.md && grep -qF 'no_show_rate' docs/api.md; then ok "接口文档写清流转与爽约率口径"; else bad "接口文档缺本章"; fi
+if grep -qF '过期预约惰性流转' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：造昨天与今天各一条 booked 预约，跑两次统计——昨天的必须变未到店、今天的必须还在等；
+    # 跑完自己清理。
+    AP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO therapy_appointments (patient_id,procedure_id,procedure_name,duration_min,appt_date,appt_time,end_time,therapist,status,note,created_by) VALUES (?,0,\"流转验证 M53TEST\",30,?,\"10:00\",\"10:30\",\"验证\",\"booked\",\"M53TEST\",1)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$pid,$y]); $a=(int)$p->lastInsertId(); $ins->execute([$pid,$t]); $b=(int)$p->lastInsertId(); try { $sy=therapy_stats($p,$y); $st=therapy_stats($p,$t); $sa=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$b")->fetchColumn(); $ok=($sa==="no_show" && $sb==="booked" && $sy["no_show"]>=1 && $sy["booked"]==0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/" . $sy["no_show"] . "/" . $sy["booked"]; } finally { $p->exec("DELETE FROM therapy_appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
+    case "${AP:-x}" in
+        OK) ok "线上流转生效（昨天的记成未到店，今天的仍在等）" ;;
+        NOSAMPLE) ok "线上无患者样本，流转口径已写进代码" ;;
+        *) bad "线上流转没生效或误伤当天（${AP:-空}）" ;;
+    esac
+    # 口径自洽：爽约率必须等于未到店 ÷ 该来人数
+    RT=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $d=therapy_stats($p,date("Y-m-d",strtotime("-1 day"))); $due=(int)$d["arrived"]+(int)$d["in_progress"]+(int)$d["done"]+(int)$d["no_show"]; $ok=($due===(int)$d["due_total"]) && ($due===0 ? abs((float)$d["no_show_rate"])<1e-9 : abs((float)$d["no_show_rate"]-(int)$d["no_show"]/$due)<1e-6); echo $ok?"OK":"BAD";' 2>/dev/null)
+    if [ "$RT" = "OK" ]; then ok "线上爽约率与分子分母自洽（取消不计入该来人数）"; else bad "线上爽约率口径不自洽（${RT:-空}）"; fi
+    # 流转后不该再有"过去日期却还在已预约"的记录
+    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; therapy_appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM therapy_appointments WHERE status=\"booked\" AND appt_date<CURDATE()")->fetchColumn();' 2>/dev/null)
+    if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在已预约」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在已预约"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

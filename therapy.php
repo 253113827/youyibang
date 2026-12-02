@@ -210,6 +210,9 @@ async function boot() {
   try {
     const s = await api('therapy_stats&date=' + DAY);
     const d = s.stats || {};
+    /* 「未到店」与「爽约率」只在过去日期显示：今天还没过完，判爽约太早，
+     * 显示 0% 会被读成"今天没人爽约"，其实是"还没到判定的时候"。 */
+    const pastDay = !isTodayYmd(DAY);
     document.getElementById('kpis').innerHTML = [
       ['已预约', d.booked || 0, ''],
       ['已到店', d.arrived || 0, ''],
@@ -218,7 +221,10 @@ async function boot() {
       ['今日划扣次数', d.exec_today || 0, 'hot'],
       ['生效执行单', d.active_orders || 0, ''],
       ['剩≤2 次待续', d.near_done || 0, 'hot'],
-    ].map(([t, v, cls]) => '<div class="kpi ' + cls + '"><b>' + esc(v) + '</b><span>' + esc(t) + '</span></div>').join('');
+    ].concat(pastDay ? [
+      ['未到店', d.no_show || 0, ''],
+      ['爽约率（该来 ' + (d.due_total || 0) + ' 人）', ((Number(d.no_show_rate) || 0) * 100).toFixed(1) + '%', 'hot'],
+    ] : []).map(([t, v, cls]) => '<div class="kpi ' + cls + '"><b>' + esc(v) + '</b><span>' + esc(t) + '</span></div>').join('');
     const dt = await api('therapy_dict');
     DICT = dt.rows || [];
     await loadAppts();
@@ -581,6 +587,10 @@ document.getElementById('dlg').addEventListener('click', ev => { if (ev.target.i
 /* 支持 ?tab=order 直达执行单、?order=ID 直达详情（给分享链接与截图一个落点） */
 const QS = new URLSearchParams(location.search);
 if (QS.get('tab') === 'order' || QS.get('order')) switchTab('order');
+/* ?day=YYYY-MM-DD 指定查看日期：翻昨天的爽约记录、或给截图一个固定落点，
+ * 不必每次都去点日期选择器。日期格式不对就当没传，不把页面搞成空白。 */
+const qd = QS.get('day');
+if (qd && /^\d{4}-\d{2}-\d{2}$/.test(qd)) document.getElementById('day').value = qd;
 boot().then(() => { if (QS.get('order')) openOrderDetail(QS.get('order')); });
 </script>
 </body>
