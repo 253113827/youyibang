@@ -1314,5 +1314,29 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "$WW" = "OK" ]; then ok "线上随访原因写入即密文（最新一条 enc:v1:）"; else bad "线上随访原因仍明文写入"; fi
 fi
 
+echo "== 50. 自评证据与覆盖面一致性（证据比实况落后，也是错）=="
+# 手写的自评文案与库里实况原先没有任何绑定：加密推进一批、文案忘了改就永久落后，
+# 测评时变成"证据与实况不符"。判据按批次对账，不按关键词猜。
+if grep -qF 'function sec_evidence_check' lib/sec.php && grep -qF "crypt_text_cols() as \$t => \$cols" lib/sec.php; then ok "证据一致性检查在位（按表逐批对账，不写死标签清单）"; else bad "缺 sec_evidence_check 或覆盖面写死"; fi
+if grep -qF "if (\$plain > 0 || \$enc === 0) continue;" lib/sec.php; then ok "只对已全密文的批次要求点名（没做完的不要求说做了）"; else bad "判据会对未完成批次报缺项（假报警）"; fi
+if grep -qF 'function sec_evidence_check(?string $textOverride = null)' lib/sec.php && grep -qF 'if ($textOverride !== null) $text = $textOverride;' lib/sec.php; then ok "支持传入文案做反证（绿要能证明它在看）"; else bad "无法反证，绿可能只是恒绿"; fi
+if grep -qF "array_values(array_unique(\$missing))" lib/sec.php; then ok "缺项去重（同一标签在桶里与表里重复出现会报两条）"; else bad "缺项未去重"; fi
+if grep -qF "case 'sec_evidence_check':" api.php && grep -qF "\$s['evidence'] = sec_evidence_check();" api.php; then ok "接口与 sec_stats 都下发结果（共用同一判据）"; else bad "接口缺失或未并入 sec_stats"; fi
+if ! grep -qF '代煎收件信息（收件人姓名参与代煎单 LIKE 检索' lib/sec.php && grep -qF '随访记录/随访原因/家属备注/会员流水备注（四列）' lib/sec.php; then ok "存储保密差距已按实况改写（旧文案的过期断言已删）"; else bad "存储保密差距仍停在加密之前"; fi
+if grep -qF 'cases 表的 patient_name/chief_complaint' lib/sec.php && grep -qF '审计摘要 audit_logs.summary' lib/sec.php; then ok "剩余明文写清是哪三类（不做过度的「都加密了」承诺）"; else bad "剩余明文没写清"; fi
+if grep -qF '第六十三章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '自评证据与覆盖面一致性' docs/api.md && grep -qF 'sec_evidence_check' docs/api.md; then ok "接口文档写清判据"; else bad "接口文档缺本章"; fi
+if grep -qF '自评证据与实际覆盖面对齐' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    EV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $a=sec_evidence_check(); echo $a["ok"] ? "OK" : ("BAD:" . implode("/", $a["missing"]));' 2>/dev/null)
+    if [ "$EV" = "OK" ]; then ok "线上证据与实况一致（十六批全部点名）"; else bad "线上证据缺项（${EV:-空}）"; fi
+    # 反证：把自由文本类标签从文案里删掉，检查必须立刻报缺项
+    NG=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $b=sec_evidence_check("病历正文、门诊病历自由文本、病历结构化、处方明细、手机号、姓名、证件号、预约、营销名单"); echo (!$b["ok"] && count($b["missing"]) >= 6) ? "OK" : "BAD";' 2>/dev/null)
+    if [ "$NG" = "OK" ]; then ok "线上反证成立（删标签即报缺项，检查不是恒绿）"; else bad "线上反证不成立（检查可能恒绿）"; fi
+    # 自评分数与结论仍在（文案改写不该把结论也改掉）
+    SC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $c=sec_check_summary(sec_selfcheck()); echo (int)$c["count"]["满足"]."/".(int)$c["count"]["部分满足"]."/".(int)$c["count"]["未满足"];' 2>/dev/null)
+    if [ "${SC:-x}" = "13/3/0" ]; then ok "线上自评结论未被改写（满足 13 / 部分 3 / 未满足 0）"; else bad "线上自评结论变了（${SC:-空}）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

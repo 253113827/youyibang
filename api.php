@@ -3246,6 +3246,8 @@ case 'sec_stats': {
     require_perm('sec_view');
     $s = sec_stats($pdo);
     $s['selfcheck'] = sec_check_summary(sec_selfcheck());
+    /* 证据与实况一致性：加密覆盖面推进了、自评文案没跟上，就在这里报缺项 */
+    $s['evidence'] = sec_evidence_check();
     $s['backup'] = sec_backup_status();
     $s['offsite'] = sec_offsite_status($pdo);
     $s['exposure'] = sec_exposure();
@@ -3253,6 +3255,10 @@ case 'sec_stats': {
     $s['me_expired'] = sec_pw_expired($pdo, (int)current_user()['uid']);
     $s['me'] = current_user();
     ok($s);
+}
+case 'sec_evidence_check': {
+    require_perm('sec_view');
+    ok(sec_evidence_check());
 }
 case 'sec_exposure': {
     /* 单独入口：盘点监听面与补丁状态（不掺在 sec_stats 的大对象里，便于直接核对） */
