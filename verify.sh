@@ -1050,6 +1050,7 @@ if grep -qF "require_once __DIR__ . '/name.php'" lib/wx.php && grep -qF "require
 if ! grep -qE 'FROM appointments[^"]*name=\?' api.php && ! grep -qE 'FROM appointments[^"]*name=\?' lib/wx.php; then ok "appointments 上不再有明文等值比对"; else bad "还有明文等值比对（加密后永不命中）"; fi
 if grep -qF "'appt_encrypted' =>" lib/crypt.php && grep -qF "'appt_plain' =>" lib/crypt.php && grep -qF "'appt_index' =>" lib/crypt.php; then ok "加密状态带预约表覆盖面字段"; else bad "加密状态没有预约表字段"; fi
 if grep -qF '预约表加密' sec.php; then ok "安全中心有预约表加密 KPI（部分明文按 warn 报）"; else bad "安全中心看不到预约表加密"; fi
+if grep -qF '预约/叫号表（appointments.name' lib/sec.php && ! grep -qF '仍明文的敏感项：预约/叫号表' lib/sec.php; then ok "自评证据写入预约表加密，且差距不再声称预约表仍明文（自评与实况对不上最容易被测评抓）"; else bad "自评还在说预约表是明文"; fi
 if grep -qF '第五十三章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
 if grep -qF '预约/叫号表加密' docs/api.md && grep -qF 'name_h' docs/api.md; then ok "接口文档写清等值口径与两列必须一起比"; else bad "接口文档缺本章"; fi
 if grep -qF '预约/叫号表库内加密' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
