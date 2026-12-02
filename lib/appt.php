@@ -105,3 +105,22 @@ function appt_fix(PDO $pdo): int {
     }
     return $n;
 }
+
+/* 过期预约惰性流转：日期已经过去、还停在「待诊/叫号中」的，一律记成「过号」。
+ *
+ * 为什么要有：pending→noshow 原先只有柜台点「过号」才会写。没人点，昨天约了没来的
+ * 预约就永远停在 pending——翻到昨天还显示「待诊」，护士以为还在等；到诊率算不出来
+ * （分子分母都没有）；患者端「我的预约」也一直说「待诊」。
+ *
+ * 不记 noshow_cnt：那一列是「过号次数」，指叫了没应、重新排队时累加的次数。待诊的
+ * 患者根本没被叫过，给他记一次过号会让「今日过号 3 次」这种话变得没意义。只写状态与
+ * noshow_at（判定时间），次数留给真正的过号动作。
+ *
+ * 放在这个库里而不是 api.php：api.php 是路由入口，require 它等于把整个入口跑一遍，
+ * 别的页面与验收脚本没法只拿这一个函数。事实修正与联动自检是同一类东西，放一起。
+ */
+function appt_expire_lazy(PDO $pdo): int {
+    $n = $pdo->exec("UPDATE appointments SET status='noshow', noshow_at=NOW()
+        WHERE visit_date<CURDATE() AND status IN ('pending','called')");
+    return (int)$n;
+}

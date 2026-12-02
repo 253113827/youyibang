@@ -618,6 +618,8 @@ function patient_history(int $patient_id, int $exclude_vid = 0): array {
 
 function queue_timeout_min(): int { return 10; }
 function queue_rank(): string { return "FIELD(time_period,'上午','下午'), queue_no ASC, id ASC"; }
+/* appt_expire_lazy() 在 lib/appt.php —— 它是"预约事实的修正"，跟联动自检同一类东西，
+ * 放库里才能被别的页面与验收脚本单独 require（api.php 是路由，require 它会执行整个入口）。 */
 /* 一条预约的可计算状态：叫号已过多久、是否建议过号 */
 function queue_row_ext(array $r): array {
     $el = 0;
@@ -2072,6 +2074,7 @@ case 'appt_mine': {
     $name = trim($_POST['name'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
     if ($name === '' || $phone === '') fail('请填写姓名和电话');
+    appt_expire_lazy($pdo);   /* 患者端翻前几天的预约时，没来的显示"过号"而不是一直"待诊" */
     $nf = name_fields($name); $pf = phone_fields($phone);
     $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name_h=? AND phone_h=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
     $st->execute([$nf['name_h'], $pf['phone_h']]);
@@ -2316,10 +2319,28 @@ case 'appt_admin_book': {
  */
 case 'appt_admin_list': {
     $d = $_GET['date'] ?? date('Y-m-d');
+    appt_expire_lazy($pdo);   /* 翻到昨天的排期时，没来的必须已显示为过号 */
     $st = $pdo->prepare("SELECT * FROM appointments WHERE visit_date=? ORDER BY " . queue_rank());
     $st->execute([$d]);
     $rows = array_map('queue_row_ext', $st->fetchAll());
-    ok(['list' => $rows, 'timeout_min' => queue_timeout_min()]);
+    /* 当日到诊口径：到诊=真的来了（就诊中/完成），爽约=没来（过号）。
+     * 取消不进分母——提前说过的取消与"约了不来"是两件事，混在一起会让到诊率失真。
+     * 叫号中（called）两边都不算：人可能正走进来，也可能走开了。 */
+    $stc = $pdo->prepare("SELECT COUNT(*) total,
+        IFNULL(SUM(status='pending'),0) pending, IFNULL(SUM(status='called'),0) called,
+        IFNULL(SUM(status='in_visit'),0) in_visit, IFNULL(SUM(status='done'),0) done,
+        IFNULL(SUM(status='noshow'),0) noshow, IFNULL(SUM(status='cancelled'),0) cancelled
+        FROM appointments WHERE visit_date=?");
+    $stc->execute([$d]);
+    $ds = $stc->fetch() ?: [];
+    foreach ($ds as $k => $v) $ds[$k] = (int)$v;
+    $arrived = $ds['in_visit'] + $ds['done'];
+    $due = $arrived + $ds['noshow'];
+    $ds['arrived'] = $arrived;
+    $ds['due'] = $due;
+    $ds['show_rate'] = $due > 0 ? round($arrived / $due, 4) : 0.0;
+    $ds['is_past'] = ($d < date('Y-m-d')) ? 1 : 0;
+    ok(['list' => $rows, 'timeout_min' => queue_timeout_min(), 'day_stats' => $ds]);
 }
 
 /* 屏显数据：公开接口（诊室外大屏无需登录），姓名脱敏；只给号、时段、状态与等待时长 */

@@ -29,6 +29,9 @@ body { background:#f5f6f7; }
 .atop .slots input { width:56px; padding:6px; border:1px solid #ddd; border-radius:6px; text-align:center; }
 .nowbanner { background:linear-gradient(135deg,#1565c0,#42a5f5); color:#fff; border-radius:10px; padding:10px 16px; margin-bottom:12px; font-size:15px; display:flex; gap:16px; align-items:center; }
 .nowbanner b { font-size:24px; }
+/* 当日到诊条：过去日期才出现到诊率，今天的还没判定 */
+.daystats { display:flex; gap:14px; flex-wrap:wrap; align-items:center; background:#fff; border:1px solid #e3e9f2; border-radius:8px; padding:8px 12px; margin-bottom:10px; font-size:13px; color:#4a5568; }
+.daystats b { color:#1565c0; font-size:15px; }
 .atab { width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden; box-shadow:0 1px 4px rgba(0,0,0,.05); }
 .atab th, .atab td { padding:9px 10px; border-bottom:1px solid #f0f0f0; font-size:13px; text-align:left; white-space:nowrap; }
 .atab th { background:#fafbfc; color:#66707a; font-weight:600; }
@@ -75,6 +78,8 @@ body { background:#f5f6f7; }
     <span>当前叫号</span><b id="nbNo">--</b><span id="nbMeta"></span>
   </div>
 
+  <div class="daystats" id="dayStats" style="display:none"></div>
+
   <table class="atab">
     <thead><tr><th>排号</th><th>患者</th><th>性别/年龄</th><th>电话</th><th>医生/时段</th><th>科室</th><th>挂号费</th><th>来源</th><th>状态</th><th>操作</th></tr></thead>
     <tbody id="tbody"><tr><td colspan="10" style="color:#99a1ad">加载中…</td></tr></tbody>
@@ -112,6 +117,22 @@ async function load() {
   const r = await fetch(A + 'appt_admin_list&date=' + $('d').value); const j = await r.json();
   if (!j.ok) return;
   const list = j.list || [];
+  /* 当日到诊条：过去日期才给到诊率——今天的预约还没过完，显示比例会被读成
+     "今天没人爽约"，其实只是还没到判定的时候。 */
+  const ds = j.day_stats || null;
+  const dst = $('dayStats');
+  if (ds) {
+    const parts = ['共 ' + ds.total + ' 条预约', '已到诊 ' + ds.arrived, '已完成 ' + ds.done, '过号 ' + ds.noshow];
+    if (ds.is_past) {
+      parts.push('到诊率 <b>' + ((Number(ds.show_rate) || 0) * 100).toFixed(1) + '%</b>（该来 ' + ds.due + ' 人；取消 ' + ds.cancelled + ' 条不计入）');
+    } else {
+      parts.push('待诊 ' + ds.pending, '叫号中 ' + ds.called);
+    }
+    dst.innerHTML = parts.join(' · ');
+    dst.style.display = 'flex';
+  } else {
+    dst.style.display = 'none';
+  }
   $('tbody').innerHTML = list.map(a => `<tr>
     <td data-l="排号"><b style="font-size:16px;color:#e53935">${a.queue_no} 号</b></td>
     <td data-l="患者"><b>${esc(a.name)}</b>${a.time_slot ? ' <small style="color:#1565c0">' + esc(a.time_period) + ' ' + esc(a.time_slot) + '</small>' : ' <small style="color:#999">' + esc(a.time_period) + '</small>'}</td>
@@ -306,6 +327,12 @@ async function importCommit() {
     } else { $('imStatus').textContent = '❌ ' + (j.error || '导入失败'); $('imCommitBtn').disabled = false; }
   } catch (e) { $('imStatus').textContent = '❌ 网络异常'; $('imCommitBtn').disabled = false; }
 }
+/* ?day=YYYY-MM-DD 指定查看日期：翻昨天的到诊率、或给截图一个固定落点，
+ * 不必每次都去点日期选择器。格式不对就当没传，不把页面搞成空白。 */
+try {
+  const qd = new URLSearchParams(location.search).get('day');
+  if (qd && /^\d{4}-\d{2}-\d{2}$/.test(qd)) $('d').value = qd;
+} catch (e) {}
 loadSlots(); load();
 setInterval(load, 30000);
 </script>

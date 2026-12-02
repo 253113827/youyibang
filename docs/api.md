@@ -3065,3 +3065,32 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 到店但没人点「到店」的会被判爽约——流程问题，靠 `no_show → arrived` 纠正。
 - 跨天未结束的 `in_progress` 不自动 `done`（那是执行单的账）。
 - 首次上线若库里有几年未处理的 `booked`，会被一次性全判成爽约，上线前应先看一眼历史数据。
+
+## 门诊预约惰性流转与到诊率（2026-12-04）
+
+第六十七章。`appointments.status` 的 `pending → noshow` 原先只有柜台点「过号」才会写。真实库里 48 条预约中有 12 条过去日期仍停在 `pending`——爽约一次都没记下来，到诊率没有分子，患者端也一直显示"待诊"。
+
+### `appt_expire_lazy`
+- 新增函数（非接口，位于 `lib/appt.php`），在两个入口先跑：`appt_admin_list`（叫号台翻任意日期）、`appt_mine`（患者查自己的预约）。
+- 语句：`UPDATE appointments SET status='noshow', noshow_at=NOW() WHERE visit_date<CURDATE() AND status IN ('pending','called')`。
+- **不写 `noshow_cnt`**：那列是"过号次数"（叫了没应、重新排队时累加），待诊患者没被叫过，给他记一次会让"今日过号 N 次"失去意义。只写状态与 `noshow_at`（判定时间，不是爽约时间）。
+- 索引不需要补：`appointments` 已有 `idx_status(status)`，`status IN (...)` 走等值前缀再过滤日期即可（与第六十六章的 `therapy_appointments` 情况不同，那张表原索引前导列是范围条件）。
+
+### `appt_admin_list` 新增 `day_stats`
+- `{total, pending, called, in_visit, done, noshow, cancelled, arrived, due, show_rate, is_past}`。
+- 口径：到诊 = `in_visit + done`（真的来了）；爽约 = `noshow`；**取消不进分母**；**叫号中（called）两边都不算**（人可能正走进来，也可能走开了）。
+- `is_past` 供页面判断：过去日期才显示到诊率。
+
+### 页面
+- 叫号台加当日到诊条：过去日期显示「共 N 条预约 · 已到诊 N · 已完成 N · 过号 N · 到诊率 x%（该来 N 人；取消 N 条不计入）」，今天只显示待诊/叫号中。
+- 支持 `?day=YYYY-MM-DD` 指定日期。
+
+### 实测
+- 造昨天与今天各一条 `pending` → `appt_expire_lazy()` 后昨天变 `noshow`、今天仍 `pending`、昨天那条 `noshow_cnt` 仍为 0。
+- 真实数据：`appt_admin_list&date=2026-11-13` 返回 `total=44, done=8, in_visit=1, noshow=12, cancelled=23, arrived=9, due=21, show_rate=0.4286`；"过去日期仍 pending"残留 12 → 0。
+- 页面 `?day=2026-11-13` 目检到诊条显示「到诊率 42.9%（该来 21 人；取消 23 条不计入）」。
+
+### 边界
+- 到店但没人点「到店」的会被判爽约——流程问题；`appointments` 的 `noshow` 暂无纠正通道（只能重新排队），当前不扩大改动面。
+- 不处理跨天的 `in_visit`（那是病历完整性，不是爽约）。
+- 批量流转会改动真实数据：若库里有多年 `pending`，上线前先看一眼，别把"历史导入没跑完"的数据判成爽约。

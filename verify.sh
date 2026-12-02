@@ -1436,5 +1436,43 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在已预约」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在已预约"; fi
 fi
 
+echo "== 54. 门诊预约惰性流转 + 到诊率（昨天约了没来的还停在待诊）=="
+# 同一模式的第三张表：pending→noshow 只有柜台点「过号」才写。没人点，昨天约了没来的
+# 永远停在待诊——翻到昨天还显示「待诊」，到诊率算不出来，患者端也一直说"待诊"。
+if grep -qF 'function appt_expire_lazy(PDO $pdo): int' lib/appt.php && grep -qF "WHERE visit_date<CURDATE() AND status IN ('pending','called')" lib/appt.php; then ok "预约惰性流转在位（过去日期的待诊/叫号中记成过号，放库里可被单独 require）"; else bad "缺 appt_expire_lazy 或位置不对（api.php 是路由，放那里没法单独加载）"; fi
+N=$(grep -cF 'appt_expire_lazy($pdo);' api.php)
+if [ "${N:-0}" -ge 2 ]; then ok "叫号台与患者端两个入口都先流转（${N} 处）"; else bad "流转入口不全（只有 ${N} 处）"; fi
+# 待诊的患者没被叫过，给他记一次过号会让"今日过号 3 次"失去意义
+if ! sed -n '/^function appt_expire_lazy/,/^}/p' lib/appt.php | grep -qF 'noshow_cnt'; then ok "流转不写 noshow_cnt（过号次数留给真正的叫号动作）"; else bad "流转顺手记了过号次数（待诊患者被算成过号一次）"; fi
+if grep -qF "\$ds['arrived'] = \$arrived;" api.php && grep -qF "\$due = \$arrived + \$ds['noshow'];" api.php && grep -qF "\$ds['show_rate'] = \$due > 0" api.php; then ok "到诊率口径在位（到诊=就诊中+完成，爽约=过号，取消不进分母）"; else bad "缺到诊率或口径不对"; fi
+if grep -qF "id=\"dayStats\"" appointment_admin.php && grep -qF 'if (ds.is_past)' appointment_admin.php && grep -qF "'到诊率 <b>'" appointment_admin.php; then ok "页面只在过去日期显示到诊率（今天的还没判定）"; else bad "页面无条件显示到诊率"; fi
+if grep -qF "const qd = new URLSearchParams(location.search).get('day');" appointment_admin.php; then ok "支持 ?day= 指定日期（翻昨天的到诊率、截图有固定落点）"; else bad "无法用链接指定日期"; fi
+if grep -qF '第六十七章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '门诊预约惰性流转' docs/api.md && grep -qF 'day_stats' docs/api.md; then ok "接口文档写清流转与到诊率口径"; else bad "接口文档缺本章"; fi
+if grep -qF '门诊预约惰性流转' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：造昨天与今天各一条 pending 预约，翻昨天必须变过号、翻今天必须仍在待诊；
+    # 同时确认 noshow_cnt 没被顺手加一。跑完自己清理。
+    AP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO appointments (name,gender,age,phone,dept,doctor,visit_date,time_period,time_slot,queue_no,status,source,reg_fee) VALUES (\"流转验证\",\"未知\",\"\",\"13900000054\",\"中医科\",\"验证医生\",?,\"上午\",\"\",1,\"pending\",\"现场\",10)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$y]); $a=(int)$p->lastInsertId(); $ins->execute([$t]); $b=(int)$p->lastInsertId(); try { appt_expire_lazy($p); $sa=(string)$p->query("SELECT status FROM appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM appointments WHERE id=$b")->fetchColumn(); $ca=(int)$p->query("SELECT noshow_cnt FROM appointments WHERE id=$a")->fetchColumn(); $ok=($sa==="noshow" && $sb==="pending" && $ca===0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/cnt" . $ca; } finally { $p->exec("DELETE FROM appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
+    case "${AP:-x}" in
+        OK) ok "线上流转生效（昨天的记成过号、今天的仍在待诊、过号次数未被加一）" ;;
+        NOSAMPLE) ok "线上无患者样本，流转口径已写进代码" ;;
+        *) bad "线上流转没生效或误伤当天（${AP:-空}）" ;;
+    esac
+    # 口径自洽：接口给的到诊率必须等于按库内数据复算的值（取消不进分母）。
+    # 样本日从库里挑——挑最大一个"过去且有预约"的日期，不写死，数据变了也不会假红。
+    PD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $d=(string)$p->query("SELECT MAX(visit_date) FROM appointments WHERE visit_date<CURDATE()")->fetchColumn(); echo $d;' 2>/dev/null)
+    if [ -n "${PD:-}" ]; then
+        DSJ=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=appt_admin_list&date=${PD}" 2>/dev/null)
+        RT=$(DS="${DSJ}" PD="${PD}" /www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"]) || empty($d["day_stats"])){ echo "NODATA"; exit; } $s=$d["day_stats"]; $p=db(); $st=$p->prepare("SELECT IFNULL(SUM(status=\"in_visit\"),0) iv, IFNULL(SUM(status=\"done\"),0) dn, IFNULL(SUM(status=\"noshow\"),0) ns FROM appointments WHERE visit_date=?"); $st->execute([getenv("PD")]); $r=$st->fetch(); $arr=(int)$r["iv"]+(int)$r["dn"]; $due=$arr+(int)$r["ns"]; $ok=((int)$s["arrived"]===$arr && (int)$s["due"]===$due && ($due>0 ? abs((float)$s["show_rate"]-$arr/$due)<1e-4 : abs((float)$s["show_rate"])<1e-9)); echo $ok?"OK":"BAD";' 2>/dev/null)
+        if [ "$RT" = "OK" ]; then ok "线上到诊率与库内复算一致（取消不进分母，样本日 ${PD}）"; else bad "线上到诊率口径不自洽（${RT:-空}）"; fi
+    else
+        ok "线上无过去日期的预约样本，到诊率口径已写进代码"
+    fi
+    # 流转后不该再有"过去日期还停在待诊/叫号中"的记录
+    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM appointments WHERE status IN (\"pending\",\"called\") AND visit_date<CURDATE()")->fetchColumn();' 2>/dev/null)
+    if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在待诊」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在待诊"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
