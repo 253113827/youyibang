@@ -1850,7 +1850,8 @@ case 'create_patient': {
     $idf = id_fields(trim($_POST['id_card'] ?? '')); /* 证件号同理 */
     $st = $pdo->prepare('INSERT INTO patients (name, name_h, gender, age, birthdate, phone, phone_h, id_card, id_h, allergy, py_abbr, clinic_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
     $st->execute([$nf['name'], $nf['name_h'], $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
-                  $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], trim($_POST['allergy'] ?? ''),
+                  $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'],
+                  crypt_enc(trim($_POST['allergy'] ?? '')),   /* 过敏史入库加密（见 lib/crypt.php crypt_text_cols） */
                   py_abbr($name), $cid]);
     $pid = (int)$pdo->lastInsertId();
     phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
@@ -1914,7 +1915,7 @@ case 'update_patient': {
     $idf = id_fields(trim($_POST['id_card'] ?? ''));
     $pdo->prepare('UPDATE patients SET name=?, name_h=?, gender=?, age=?, phone=?, phone_h=?, id_card=?, id_h=?, allergy=? WHERE id=?')
         ->execute([$nf['name'], $nf['name_h'], $gender, trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'],
-                   $idf['id_card'], $idf['id_h'], trim($_POST['allergy'] ?? ''), $pid]);
+                   $idf['id_card'], $idf['id_h'], crypt_enc(trim($_POST['allergy'] ?? '')), $pid]);
     phone_index_sync($pdo, $pid, trim($_POST['phone'] ?? ''));
     name_index_sync($pdo, $pid, $name);
     id_index_sync($pdo, $pid, trim($_POST['id_card'] ?? ''));
@@ -2685,8 +2686,12 @@ case 'patient_admin_save': {
     $nf = name_fields($name);                        /* 姓名/证件号加密与盲索引同一次写入 */
     $idf = id_fields(trim($_POST['id_card'] ?? ''));
     $fields = [$nf['name'], $nf['name_h'], $gender, trim($_POST['age'] ?? ''), ($_POST['birthdate'] ?? '') ?: null,
-               $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], trim($_POST['address'] ?? ''),
-               trim($_POST['allergy'] ?? ''), trim($_POST['note'] ?? '')];
+               $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'],
+               /* 住址/过敏史/备注三列入库加密（见 lib/crypt.php crypt_text_cols）；
+                  空串原样返回，所以"清空该字段"照样能用（crypt_enc 不把空串加密成密文） */
+               crypt_enc(trim($_POST['address'] ?? '')),
+               crypt_enc(trim($_POST['allergy'] ?? '')),
+               crypt_enc(trim($_POST['note'] ?? ''))];
     if ($pid > 0) {
         $st = $pdo->prepare('SELECT id FROM patients WHERE id=?'); $st->execute([$pid]);
         if (!$st->fetch()) fail('患者不存在', 404);
@@ -3382,14 +3387,20 @@ case 'csv_guard_check': {
         if (!$hit) $okPolicy = false;
         $rows[] = ['样本' => $v, '期望' => '原样', '实际' => $out, '通过' => $hit];
     }
-    /* 真实暴露面：库里已有多少自由文本以危险字符开头（这些行导出后本来会被 Excel 吃掉） */
+    /* 真实暴露面：库里已有多少自由文本以危险字符开头（这些行导出后本来会被 Excel 吃掉）。
+     * 判据必须在 PHP 侧按**解密后**的值算，不能写成 SQL LIKE：name/address/allergy 三列
+     * 现在都是密文，密文以 enc:v1: 开头，SQL 里 LIKE '=%' 永远不命中——这个计数会静默归零，
+     * 看上去"没有风险"，实际只是"看不见"。同理，判据用的是导出时真正会执行的那份规则
+     * （csv_cell_guard），不是另写一套近似规则，否则"检查通过"与"导出加前缀"会各说各话。 */
     $risk = 0;
-    $st = $pdo->query("SELECT
-        SUM(name LIKE '=%' OR name LIKE '+%' OR name LIKE '-%' OR name LIKE '@%') AS n1,
-        SUM(address LIKE '=%' OR address LIKE '+%' OR address LIKE '-%' OR address LIKE '@%') AS n2,
-        SUM(allergy LIKE '=%' OR allergy LIKE '+%' OR allergy LIKE '-%' OR allergy LIKE '@%') AS n3
-        FROM patients WHERE is_deleted = 0");
-    if ($st) { $r1 = $st->fetch(); $risk = (int)$r1['n1'] + (int)$r1['n2'] + (int)$r1['n3']; }
+    $st = $pdo->query('SELECT id, name, address, allergy FROM patients WHERE is_deleted = 0');
+    foreach ($st->fetchAll() as $r) {
+        foreach (['name', 'address', 'allergy'] as $c) {
+            $v = (string)($r[$c] ?? '');
+            if ($v === '') continue;
+            if (strncmp(csv_cell_guard($v), "'", 1) === 0) $risk++;
+        }
+    }
     /* 纯数字开头（如「-12.50」这种摘要）本就不加前缀，不算暴露，这里排除掉以免虚报 */
     $sa = $pdo->query("SELECT COUNT(*) FROM audit_logs WHERE (summary LIKE '=%' OR summary LIKE '+%' OR summary LIKE '-%' OR summary LIKE '@%')
         AND summary NOT REGEXP '^-?[0-9.]+$'");
@@ -4045,13 +4056,22 @@ case 'patient_ext_save': {
         allergy=?, note=?, occupation=?, marital=?, contact_name=?, contact_phone=?, height=?, weight=?,
         blood_pressure=?, past_history=?, family_history=?, source=?, tags=?, member_level=?, member_card=?
         WHERE id=?";
+    /* 自由文本七列整批加密（住址/过敏史/备注/职业/血压/既往史/家族史）。
+     * 这七列此前一直是明文，且没有任何 SQL 检索依赖——加密不影响任何查询语义。 */
+    $ft = crypt_text_fields([
+        'address' => trim($_POST['address'] ?? ''), 'allergy' => trim($_POST['allergy'] ?? ''),
+        'note' => trim($_POST['note'] ?? ''), 'occupation' => trim($_POST['occupation'] ?? ''),
+        'blood_pressure' => trim($_POST['blood_pressure'] ?? ''),
+        'past_history' => trim($_POST['past_history'] ?? ''),
+        'family_history' => trim($_POST['family_history'] ?? ''),
+    ]);
     $pdo->prepare($sql)->execute([
         $nf['name'], $nf['name_h'], $gender, trim($_POST['age'] ?? ''),
         ($_POST['birthdate'] ?? '') ?: null, $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'],
-        trim($_POST['address'] ?? ''), trim($_POST['allergy'] ?? ''), trim($_POST['note'] ?? ''),
-        trim($_POST['occupation'] ?? ''), $marital, name_enc(trim($_POST['contact_name'] ?? '')),
+        $ft['address'], $ft['allergy'], $ft['note'],
+        $ft['occupation'], $marital, name_enc(trim($_POST['contact_name'] ?? '')),
         crypt_enc(trim($_POST['contact_phone'] ?? '')), $num($_POST['height'] ?? ''), $num($_POST['weight'] ?? ''),
-        trim($_POST['blood_pressure'] ?? ''), trim($_POST['past_history'] ?? ''), trim($_POST['family_history'] ?? ''),
+        $ft['blood_pressure'], $ft['past_history'], $ft['family_history'],
         trim($_POST['source'] ?? ''), trim($_POST['tags'] ?? ''), trim($_POST['member_level'] ?? '') ?: '普通',
         trim($_POST['member_card'] ?? ''), $pid,
     ]);
@@ -5670,9 +5690,14 @@ case 'decoction_list': {
     if ($status !== '' && isset(deco_status_map()[$status])) { $w .= ' AND d.status=?'; $args[] = $status; }
     if ($express === '1' || $express === '0') { $w .= ' AND d.express_required=?'; $args[] = (int)$express; }
     if ($kw !== '') {
-        $w .= ' AND (d.express_no LIKE ? OR d.receiver LIKE ?';
+        /* 收件人一列已加密（enc:v1: 前缀），`d.receiver LIKE ?` 会一条都不命中且不报错，
+         * 故收件人这一支改在 PHP 侧按解密后的值匹配（见 lib/decoction.php deco_receiver_ids）。
+         * 快递单号仍走 SQL LIKE——它不加密。 */
+        $w .= ' AND (d.express_no LIKE ?';
         $like = '%' . $kw . '%';
-        array_push($args, $like, $like);
+        $args[] = $like;
+        $rids = deco_receiver_ids($pdo, $kw);
+        if ($rids) { $w .= ' OR d.id IN (' . implode(',', array_fill(0, count($rids), '?')) . ')'; array_push($args, ...$rids); }
         /* 姓名加密后 LIKE 一条都命中不了，改走子串盲索引（口径见 lib/name.php） */
         $nids = name_search_ids($pdo, $kw);
         if ($nids) { $w .= ' OR p.id IN (' . implode(',', array_fill(0, count($nids), '?')) . ')'; array_push($args, ...$nids); }
@@ -5718,10 +5743,13 @@ case 'decoction_save': {
     $method = trim((string)($_POST['method'] ?? ''));
     $urgency = ($_POST['urgency'] ?? 'normal') === 'urgent' ? 'urgent' : 'normal';
     $express = (int)!empty($_POST['express_required']);
-    $receiver = trim((string)($_POST['receiver'] ?? ''));
-    $rphone = trim((string)($_POST['receiver_phone'] ?? ''));
-    $addr = trim((string)($_POST['address'] ?? ''));
-    $remark = trim((string)($_POST['remark'] ?? ''));
+    /* 收件信息四列入库加密（收件人/号码/地址/备注）：快递面单上那一套，
+     * 库里存明文等于多一处泄露点（见 lib/crypt.php crypt_text_cols）。
+     * 这几列不参与任何 SQL 检索（代煎单按单号/就诊取），加密不影响查询。 */
+    $receiver = crypt_enc(trim((string)($_POST['receiver'] ?? '')));
+    $rphone = crypt_enc(trim((string)($_POST['receiver_phone'] ?? '')));
+    $addr = crypt_enc(trim((string)($_POST['address'] ?? '')));
+    $remark = crypt_enc(trim((string)($_POST['remark'] ?? '')));
     $unit = deco_unit_fee($pdo);
     /* 允许前端传自定义代煎费；不传则按单价×付数算，保证口径可复算 */
     $fee = isset($_POST['fee']) && $_POST['fee'] !== '' ? round((float)$_POST['fee'], 2) : deco_fee($packs, $unit);
@@ -5786,12 +5814,15 @@ case 'decoction_update': {
     $u = current_user();
     $st = $pdo->prepare('UPDATE decoction_orders SET packs=?, method=?, urgency=?, fee=?, express_required=?,
         receiver=?, receiver_phone=?, address=?, remark=? WHERE id=?');
+    /* 取数层把收件信息解密后交出来（见 lib/fetch_decrypt.php），这里写回必须再加密——
+       否则"改一次付数"就把收件人、号码、地址全变回明文。这是解密层与写入层的对称代价。 */
     $st->execute([$packs, trim((string)($_POST['method'] ?? $o['method'])),
         ($_POST['urgency'] ?? $o['urgency']) === 'urgent' ? 'urgent' : 'normal', $fee,
-        (int)!empty($_POST['express_required']), trim((string)($_POST['receiver'] ?? $o['receiver'])),
-        trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone'])),
-        trim((string)($_POST['address'] ?? $o['address'])),
-        trim((string)($_POST['remark'] ?? $o['remark'])), $oid]);
+        (int)!empty($_POST['express_required']),
+        crypt_enc(trim((string)($_POST['receiver'] ?? $o['receiver']))),
+        crypt_enc(trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone']))),
+        crypt_enc(trim((string)($_POST['address'] ?? $o['address']))),
+        crypt_enc(trim((string)($_POST['remark'] ?? $o['remark']))), $oid]);
     deco_log($pdo, $oid, 'edit', (string)$o['status'], (string)$o['status'],
         '修改：' . $o['packs'] . '→' . $packs . ' 付，代煎费 ' . $o['fee'] . '→' . $fee, $u['uid'], $u['username']);
     audit_write('decoction_update', 'decoction', (string)$oid, [
@@ -5827,9 +5858,10 @@ case 'decoction_set_status': {
         $set[] = 'shipped_at=NOW()';
         $set[] = 'express_co=?'; $args[] = trim((string)($_POST['express_co'] ?? $o['express_co']));
         $set[] = 'express_no=?'; $args[] = trim((string)($_POST['express_no'] ?? $o['express_no']));
-        $set[] = 'receiver=?'; $args[] = trim((string)($_POST['receiver'] ?? $o['receiver']));
-        $set[] = 'receiver_phone=?'; $args[] = trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone']));
-        $set[] = 'address=?'; $args[] = trim((string)($_POST['address'] ?? $o['address']));
+        /* 发货这一跳会把收件信息落库（快递单要能复打），同样要加密写回 */
+        $set[] = 'receiver=?'; $args[] = crypt_enc(trim((string)($_POST['receiver'] ?? $o['receiver'])));
+        $set[] = 'receiver_phone=?'; $args[] = crypt_enc(trim((string)($_POST['receiver_phone'] ?? $o['receiver_phone'])));
+        $set[] = 'address=?'; $args[] = crypt_enc(trim((string)($_POST['address'] ?? $o['address'])));
     }
     if ($to === 'done') { $set[] = 'done_at=NOW()'; }
     $args[] = $oid;
@@ -5854,8 +5886,10 @@ case 'decoction_cancel': {
     if (in_array($from, ['done', 'cancelled'], true)) fail('已完成/已作废的单不能再作废');
     if ($from === 'shipped') fail('已发货需先确认客户已收到，改为完成后再处理');
     $u = current_user();
+    /* 作废原因入库加密（"患者临时改自取""地址填错"这类话里常带人名地名）；
+     * 流转日志与审计仍记明文——那两处是给人看的，且不在加密清单里。 */
     $st = $pdo->prepare("UPDATE decoction_orders SET status='cancelled', cancel_reason=? WHERE id=?");
-    $st->execute([$reason, $oid]);
+    $st->execute([crypt_enc($reason), $oid]);
     deco_log($pdo, $oid, 'cancel', $from, 'cancelled', $reason, $u['uid'], $u['username']);
     audit_write('decoction_cancel', 'decoction', (string)$oid, [
         'visit_id' => (int)$o['visit_id'], 'patient_id' => (int)$o['patient_id'],

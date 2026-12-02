@@ -2311,6 +2311,8 @@ php scripts/repair_fee.php --apply    # 写库
 
 `csv_guard_check` 实测：`policy_ok=true`，7 组必须加前缀的样本（`=1+1`/`+86 138`/`-青霉素`/`@朝阳区`/制表符/回车/`=`/`-`）全部命中，8 组必须原样的样本（`-12.50`/`0.00`/`35`/`张三`/空串/`"引号"`/` 55 `）全部保留。反证：摘掉数字白名单后 `policy_ok=false` 且唯一失败样本是 `-12.50`。
 
+`risky_patients_cols` 的判据**在 PHP 侧按解密后的值算**，不是 SQL `LIKE`：`name`/`address`/`allergy` 三列已是密文，密文以 `enc:v1:` 开头，`SUM(address LIKE '=%' OR …)` 永远不命中、会**静默归零**（看上去"没有风险"，其实只是"看不见"）。判据用的就是导出时真正执行的那份规则（`csv_cell_guard`），不是另写一套近似规则——否则"检查通过"与"导出加前缀"会各说各话。实测：把某患者姓名改成 `@测试`，计数由 0 变 1；改回后归 0。
+
 已知边界：自检只报不改——异形号可能是人工指定或外部系统对接留下的，改之前要问过业务。
 
 ## CSV 导出通道（2026-12-01 统一）
@@ -2499,7 +2501,7 @@ php scripts/repair_fee.php --apply    # 写库
 ### 边界
 
 - 姓名与身份证已于同日加密（见下节「姓名与证件号存储加密」）；简拼检索仍走 `py_abbr`（拼音库只有简拼，这一列明文）
-- 预约表 `appointments.phone`、营销名单 `mkt_targets.phone`、快递收件 `decoction_orders.receiver_phone` 仍是明文副本（业务过程表，不是主档）
+- 预约表 `appointments.phone`、营销名单 `mkt_targets.phone` 是加密副本（各自独立加密，不是主档明文）
 - 盲索引只泄露"哪些患者共用同一段数字"，不泄露号码本身
 - 密钥丢失 = 手机号列全部变成占位 `［密文无法解密］`（与病历同一风险）
 
@@ -2686,8 +2688,8 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 
 ### 边界
 
-- 预约/叫号表（`appointments`）的姓名与号码仍是明文：那是"今天谁要来"的工作单，不是病历主档，加密会让当日排队的等值比对多绕一圈
-- 营销名单、快递收件人、住址/职业/备注仍是明文（业务过程表与自由文本）
+- 预约/叫号表（`appointments`）的姓名与号码已于 2026-12-03 加密（整值盲索引撑等值比对）
+- 患者档案自由文本（过敏史/既往史/家族史/血压/职业/住址/备注）与代煎收件信息已于 2026-12-04 加密，见下节「患者档案自由文本与代煎收件加密」
 - 盲索引只泄露"哪些患者共用同一段字符/同一段号码"，不泄露原文
 - 密钥丢失 = 姓名/证件号列全部变成占位 `［姓名密文无法解密］` / `［证件号密文无法解密］`（与病历同一风险）
 - 索引是重建式维护：绕过 `name_fields()` 手写 SQL 会留下"密文新、索引旧"的错位，`scripts/name_backfill.php --check` 与巡检「加密覆盖面」能查出来
@@ -2860,3 +2862,39 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - **核销明细与次数更新同事务**：分开写会出现"次数扣了明细没留"。
 - **补卡只换号**：一人一卡唯一键下不能新增行；新号逐号查重，旧号释放。
 - **等级变动不写流水**：流水是钱账，等级不动钱；历史看审计。
+
+## 患者档案自由文本与代煎收件加密（2026-12-04）
+
+`patients` 的过敏史 `allergy`、既往史 `past_history`、家族史 `family_history`、血压 `blood_pressure`、职业 `occupation`、住址 `address`、备注 `note`，以及 `decoction_orders` 的收件人 `receiver`、收件号码 `receiver_phone`、收件地址 `address`、备注 `remark`、作废原因 `cancel_reason`，共十二列改为 AES-256-GCM 密文入库。**接口口径不变**：所有读点经取数层白名单自动解密，对外一律返回明文，前端零改动。
+
+**这批列不建盲索引**：它们不参与任何 `LIKE`/`ORDER BY`/`GROUP BY`/聚合，加密不改变任何查询语义。这是与手机号/姓名那批最大的不同——那批加密必须先解决"加密后那批 SQL 全失效"，这批没有这个前提。
+
+写入侧口径：建档、`patient_admin_save`、`patient_ext_save`、`update_patient`、并档补录（`merge.php`）、代煎开单/改单/发货/作废全部过 `crypt_enc()`；一次写七列的那处用 `crypt_text_fields()` 按列名整批加密（位置参数里逐个调用，错位不报错、漏一个就留一条明文）。空串不加密（`crypt_enc('')` 返回 `''`），所以"清空该字段"照旧可用。
+
+### 列宽
+
+密文长度 = 7 + base64(28 + 明文字节)，原宽度装不下。迁移脚本 `sql/migrate_free_text_crypt.sql` 按"该列原宽度全填满"的最坏情况加宽：
+
+| 列 | 原宽 | 现宽 |
+| --- | --- | --- |
+| `patients.allergy` / `note` | 500 | 768 |
+| `patients.past_history` / `family_history` | 1000 | 1400 |
+| `patients.blood_pressure` | 20 | 96 |
+| `patients.occupation` | 50 | 128 |
+| `patients.address` | 200 | 400 |
+| `decoction_orders.receiver` / `receiver_phone` | 40 / 20 | 128 |
+| `decoction_orders.address` / `cancel_reason` | 255 / 200 | 400 |
+| `decoction_orders.remark` | 500 | 768 |
+
+不做这一步，写入直接报 `Data too long for column`——实测第一轮迁移 12 列里有 4 列（最窄的四列）全部失败。
+
+### 存量迁移
+
+`scripts/free_text_backfill.php`（`--apply` 写入，默认 dry-run，幂等、逐行单列 UPDATE）。**不要整行重写**：整行重写会把同一行里别的列（已解密的号码/姓名）一起写回去，那些列有自己的密文，一不留神就变回明文。迁完脚本会复核"剩余明文行数"并据此返回退出码。
+
+### 边界
+
+- **不配盲索引**，因此也不支持"按过敏史筛人群""按住址筛片区"这类 SQL 侧过滤：要么在 PHP 侧解密后过滤，要么另建索引。
+- **加密后不许再对这些列做 SQL 运算**。目前唯一一处是 `csv_guard_check` 的风险计数，已改成 PHP 侧按解密后的值算（见上）。
+- **未加密的自由文本**：`patient_family`（家庭成员）、`followup_logs.note`（随访记录）、`therapy_logs`、`insurance_settlements` 等表仍是明文。
+- 密钥丢失 = 这十二列全部变成占位 `［密文无法解密］`（与病历同一风险）。

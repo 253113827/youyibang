@@ -1226,5 +1226,39 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${SH%%:*}" = "$OS" ] && [ "${SH##*:}" = "1" ]; then ok "线上 SM3 与 openssl 摘要一致（自检通过）"; else bad "线上 SM3 与 openssl 不一致（${SH:-空} vs ${OS:-空}）"; fi
 fi
 
+echo "== 47. 患者档案自由文本与代煎收件加密（最后十二列敞着的病情与住址）=="
+# 这批列没有 SQL 运算依赖，属于"顺手就该锁上、却一直敞着"的部分；加密不改变任何查询语义。
+if grep -qF 'function crypt_text_cols' lib/crypt.php && grep -qF "'allergy', 'past_history', 'family_history', 'blood_pressure'" lib/crypt.php && grep -qF "'decoction_orders' => ['receiver', 'receiver_phone'" lib/crypt.php; then ok "加密清单单点（12 列，写入侧与统计侧共用）"; else bad "缺 crypt_text_cols 或列不全"; fi
+if grep -qF 'function crypt_text_fields' lib/crypt.php && grep -qF 'function crypt_text_cols(string $table' lib/crypt.php; then ok "整批加密助手在位（一次写七列，错位不报错）"; else bad "缺 crypt_text_fields"; fi
+if grep -qF "'free_encrypted' => \$ftEnc, 'free_plain' => \$ftPlain" lib/crypt.php; then ok "安全中心覆盖面统计含这批列"; else bad "覆盖面统计漏这批列"; fi
+if grep -qF "'allergy' => 1, 'past_history' => 1" lib/fetch_decrypt.php && grep -qF "'cancel_reason' => 1" lib/fetch_decrypt.php; then ok "取数层白名单含这十二列（明文靠前缀判断，不误伤同名明文列）"; else bad "取数层白名单漏列"; fi
+if grep -qF "'contact_name' => 1" lib/fetch_decrypt.php; then ok "补上 contact_name（此前写入加密、读侧没解，页面显示 enc:v1:…）"; else bad "contact_name 仍未进白名单"; fi
+if grep -qF '$ft = crypt_text_fields' api.php && grep -qF "crypt_enc(trim(\$_POST['allergy']" api.php; then ok "患者档案写点全部加密（建档/编辑/完整档案）"; else bad "患者档案写点有明文"; fi
+if grep -qF '$receiver = crypt_enc(trim' api.php && grep -qF "crypt_enc(trim((string)(\$_POST['receiver']" api.php && grep -qF "crypt_enc(trim((string)(\$_POST['receiver_phone']" api.php; then ok "代煎开单/改单/发货的收件信息加密"; else bad "代煎收件信息仍明文"; fi
+if grep -qF "crypt_enc(\$reason)" api.php; then ok "作废原因加密入库（流转日志与审计仍记明文，给人看的）"; else bad "作废原因仍明文"; fi
+if grep -qF 'crypt_text_cols(' lib/merge.php && grep -qF 'crypt_enc($sv)' lib/merge.php && grep -qF 'crypt_enc(mb_substr($ka' lib/merge.php; then ok "并档补录/软删除备注写回时再加密（解密层与写入层的对称代价）"; else bad "并档写回把明文写进库"; fi
+if grep -qF 'function deco_receiver_ids' lib/decoction.php && grep -qF 'deco_receiver_ids($pdo, $kw)' api.php; then ok "收件人检索改 PHP 侧匹配（receiver LIKE 加密后一条都不命中且不报错）"; else bad "收件人检索仍走 LIKE"; fi
+if grep -qF 'SELECT id, name, address, allergy FROM patients WHERE is_deleted = 0' api.php && ! grep -qF "SUM(address LIKE" api.php; then ok "CSV 风险计数改 PHP 侧按解密值算（SQL LIKE 对密文恒不命中，会静默归零）"; else bad "CSV 风险计数仍用 SQL LIKE"; fi
+if [ -f scripts/free_text_backfill.php ] && grep -qF -- '--apply' scripts/free_text_backfill.php && grep -qF 'NOT LIKE' scripts/free_text_backfill.php && grep -qF '复核：仍为明文的行' scripts/free_text_backfill.php; then ok "存量回填脚本在位（幂等、逐行单列、迁完复核）"; else bad "缺回填脚本或会整行重写"; fi
+if [ -f sql/migrate_free_text_crypt.sql ] && grep -qF 'blood_pressure` varchar(96)' sql/migrate_free_text_crypt.sql && grep -qF 'receiver_phone` varchar(128)' sql/migrate_free_text_crypt.sql && grep -qF 'past_history` varchar(1400)' sql/migrate_free_text_crypt.sql; then ok "列宽迁移脚本在位（密文装不下原宽度）"; else bad "缺列宽迁移"; fi
+if grep -qF 'blood_pressure` varchar(96)' db.sql && grep -qF 'receiver_phone` varchar(128)' db.sql; then ok "建库脚本同步列宽"; else bad "建库脚本仍窄"; fi
+if grep -qF '第六十章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '患者档案自由文本与代煎收件加密' docs/api.md && grep -qF 'crypt_text_fields' docs/api.md; then ok "接口文档写清口径与列宽"; else bad "接口文档缺本章"; fi
+if grep -qF '患者档案自由文本与代煎收件加密' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 线上残留明文：12 列全为密文（0 行明文才算全覆盖）
+    FT=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach(["allergy","past_history","family_history","blood_pressure","occupation","address","note"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM patients WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } foreach(["receiver","receiver_phone","address","remark","cancel_reason"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM decoction_orders WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
+    if [ "${FT:-x}" = "0" ]; then ok "线上这批列无明文残留（12 列全密文）"; else bad "线上仍有 ${FT:-?} 行明文"; fi
+    # 读侧：取数层要把密文解成明文交给页面（漏了就是页面显示 enc:v1:…）
+    RD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $r=db()->query("SELECT allergy,past_history,address FROM patients WHERE id=86")->fetch(); echo (strncmp((string)$r["allergy"],"enc:v1:",7)===0?"LEAK":"OK");' 2>/dev/null)
+    if [ "$RD" = "OK" ]; then ok "线上读侧解密正常（密文不外流到页面）"; else bad "线上读侧漏密文"; fi
+    # 写侧：整批加密助手的行为（加密 + 空串不加密 + 解回原文）
+    WF=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $f=crypt_text_fields(["address"=>"厦门市某区","allergy"=>"青霉素","note"=>""]); echo ((strncmp($f["address"],"enc:v1:",7)===0 && strncmp($f["allergy"],"enc:v1:",7)===0 && crypt_dec($f["address"])==="厦门市某区" && $f["note"]==="")?"OK":"BAD");' 2>/dev/null)
+    if [ "$WF" = "OK" ]; then ok "线上写侧整批加密正常（空串不加密，清空字段仍可用）"; else bad "线上写侧加密异常（${WF:-空}）"; fi
+    # 收件人检索：加密之后仍能按收件人搜到（PHP 侧匹配，不走 LIKE）
+    DR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/decoction.php"; echo count(deco_receiver_ids(db(), "林燕华"));' 2>/dev/null)
+    if [ "${DR:-0}" -ge 1 ] 2>/dev/null; then ok "线上按收件人仍可检索（${DR} 条，走 PHP 侧匹配）"; else bad "线上按收件人搜不到（receiver LIKE 对密文恒不命中）"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

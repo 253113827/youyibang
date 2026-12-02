@@ -49,7 +49,20 @@ class YybDecryptStatement extends PDOStatement {
         'patient_name' => 1,
         /* content 只给营销名单（mkt_targets）用：正文按模板渲染后含真名，只锁姓名列等于没锁。
          * messages.content 是 AI 对话文本、不带密文前缀，走同一个白名单是空操作，不误伤。 */
-        'content' => 1];
+        'content' => 1,
+        /* 患者档案自由文本 + 代煎收件信息（见 lib/crypt.php 的 crypt_text_cols）。
+         * 这批列名在别的表里大量重名（20 张表有 note、3 张表有 address、3 张表有 remark，
+         * 全是明文且不带前缀），所以"按前缀判断"这一层必须照旧——明文原样返回，不误伤。
+         * 反面风险由写入侧承担：取出的是明文，写回必须再过 crypt_enc()，否则库里留一条明文。 */
+        'allergy' => 1, 'past_history' => 1, 'family_history' => 1, 'blood_pressure' => 1,
+        'occupation' => 1, 'address' => 1, 'note' => 1, 'receiver' => 1, 'remark' => 1,
+        'cancel_reason' => 1,
+        /* contact_name（紧急联系人姓名）是**补漏**进来的：它早就按 name_enc() 加密写入，
+         * 却一直不在白名单里，于是 `SELECT * FROM patients` 这类读点把密文原样交给页面——
+         * 患者档案页「紧急联系人」那一栏显示的是 enc:v1:WHeA1uSb…。这类漏法不报错、
+         * 不报警，只有人眼看得出。加密列与白名单必须同一次改动（写入侧加了、读侧漏了，
+         * 就是"存进去了、显示不出来"）。 */
+        'contact_name' => 1];
 
     protected function __construct() {}
 

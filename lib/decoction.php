@@ -87,6 +87,35 @@ function deco_log(PDO $pdo, int $oid, string $action, ?string $from, ?string $to
     $st->execute([$oid, $action, $from, $to, mb_substr($note, 0, 500), $uid, $uname]);
 }
 
+/* 收件人关键词匹配（加密之后的替代路径）。
+ *
+ * 为什么需要：`decoction_list` 的关键词检索原本有一支 `d.receiver LIKE ?`——收件人常常
+ * 不是患者本人（家属代收），按"代收人姓名"搜单子是真实用法。receiver 加密成 enc:v1: 之后，
+ * 这一支 LIKE **一条都命中不了而且不报错**（密文以 enc:v1: 开头，永远不含关键词），
+ * 表现为"按收件人搜不到单子"，其它关键词（快递单号、患者姓名/号码）照样能搜到，
+ * 所以很难被察觉。
+ *
+ * 做法：在 PHP 侧按解密后的值做子串匹配，返回命中的单号，调用方拼成 `d.id IN (...)`。
+ * 代价是每次关键词检索要扫一遍 decoction_orders 的 (id, receiver)——取数层会顺手解密，
+ * 千条量级在几毫秒；单量增长到万级时这条扫描会成为检索成本，届时应改成给收件人建
+ * 子串盲索引（口径同 lib/name.php 的 name_idx）。
+ *
+ * 空关键词返回空数组（不参与拼条件），避免"关键词为空却把全表命中"。 */
+function deco_receiver_ids(PDO $pdo, string $kw): array {
+    $kw = trim($kw);
+    if ($kw === '') return [];
+    $ids = [];
+    try {
+        $st = $pdo->query('SELECT id, receiver FROM decoction_orders');
+        foreach ($st->fetchAll() as $r) {
+            $v = (string)($r['receiver'] ?? '');
+            if ($v === '') continue;
+            if (mb_strpos($v, $kw) !== false) $ids[] = (int)$r['id'];
+        }
+    } catch (Throwable $e) { return []; }
+    return $ids;
+}
+
 function deco_get(PDO $pdo, int $id): array {
     $st = $pdo->prepare("SELECT d.*, p.name AS patient_name, p.phone AS patient_phone FROM decoction_orders d LEFT JOIN patients p ON p.id=d.patient_id WHERE d.id=?");
     $st->execute([$id]);

@@ -228,18 +228,24 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
                     $set[] = "`{$f}`=?";
                     $args[] = ($f === 'id_card') ? id_enc($sv) : name_enc($sv);
                     if ($f === 'id_card') { $set[] = '`id_h`=?'; $args[] = id_h($sv); }
+                } elseif (in_array($f, crypt_text_cols('patients'), true)) {
+                    /* 自由文本列（住址/备注/职业/血压/既往史/家族史）同样：源档案的值是解密后的明文，
+                       直接 UPDATE 回去就把加密白做了。占位文字不能当成内容写回去。 */
+                    if (str_starts_with($sv, '［')) continue;
+                    $set[] = "`{$f}`=?"; $args[] = crypt_enc($sv);
                 } else {
                     $set[] = "`{$f}`=?"; $args[] = $sv;
                 }
                 $out['filled'][] = $f;
             }
         }
-        /* 过敏史是安全字段：两边都有且不同时追加，宁多留不漏掉 */
+        /* 过敏史是安全字段：两边都有且不同时追加，宁多留不漏掉。
+         * 追加后要加密写回——两边的值都是取数层解密出来的明文（见 lib/fetch_decrypt.php）。 */
         $ka = trim((string)($keep['allergy'] ?? ''));
         $sa = trim((string)($src['allergy'] ?? ''));
         if ($ka !== '' && $sa !== '' && $ka !== $sa && mb_strpos($ka, $sa) === false) {
             $set[] = '`allergy`=?';
-            $args[] = mb_substr($ka . '；并档补录（#' . $srcId . '）：' . $sa, 0, 500);
+            $args[] = crypt_enc(mb_substr($ka . '；并档补录（#' . $srcId . '）：' . $sa, 0, 500));
             $out['allergy_appended'] = true;
         }
         /* 枚举/数值字段：默认值等于没填，按空处理 */
@@ -285,8 +291,9 @@ function patient_merge(PDO $pdo, int $keepId, int $srcId): array {
         /* ---- 4. 源档案软删除，note 写明并入哪儿 ---- */
         $sn = trim((string)($src['note'] ?? ''));
         $mark = '已并入 #' . $keepId;
+        /* note 是加密列：$sn 来自取数层（已解密），拼上标记后必须再加密写回 */
         $pdo->prepare('UPDATE patients SET is_deleted=1, note=? WHERE id=?')
-            ->execute([mb_substr($sn === '' ? $mark : $sn . '；' . $mark, 0, 500), $srcId]);
+            ->execute([crypt_enc(mb_substr($sn === '' ? $mark : $sn . '；' . $mark, 0, 500)), $srcId]);
 
         $pdo->commit();
     } catch (Throwable $e) {

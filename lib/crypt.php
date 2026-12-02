@@ -220,6 +220,45 @@ function crypt_dec_or(string $stored, string $fallback = '［密文无法解密�
     return $p === null ? $fallback : $p;
 }
 
+/* 自由文本列清单（患者档案 + 代煎收件信息）。
+ *
+ * 为什么单列出来：前面那几批（病历正文、临床文本、处方明细、手机号、姓名证件号）
+ * 都是"有检索/比对依赖"的列，加密时得配盲索引或改判据；这一批相反——它们没有任何
+ * SQL 运算依赖，加密不改变任何查询语义，属于"顺手就该锁上、却一直敞着"的部分。
+ * 具体泄露形态很直白：allergy 写着"青霉素过敏"，past_history 写着"糖尿病十年"，
+ * address 写着"某某小区 3 栋 201"，receiver_phone 写着代收人号码——拿到库的人不用
+ * 解任何密文就知道这个人得了什么病、住哪儿、谁能代收。
+ *
+ * 口径：写入侧过 crypt_enc()（空串原样返回、已加密幂等），取数层白名单同名同义，
+ * 存量行由 scripts/free_text_backfill.php 一次性迁。**加密之后不许再对这些列做 SQL
+ * LIKE/ORDER BY/GROUP BY**——目前一处都没有（唯一一处 address LIKE 是 CSV 防注入的
+ * 风险计数，已改成在 PHP 侧按解密后的值判），新增查询时要注意。 */
+function crypt_text_cols(string $table = ''): array {
+    $m = [
+        'patients' => ['allergy', 'past_history', 'family_history', 'blood_pressure',
+                       'occupation', 'address', 'note'],
+        /* 代煎收件信息：收件人姓名/号码/地址/备注/作废原因——快递面单上那一套，
+         * 库里存一份明文等于多一处泄露点。 */
+        'decoction_orders' => ['receiver', 'receiver_phone', 'address', 'remark', 'cancel_reason'],
+    ];
+    return $table === '' ? $m : ($m[$table] ?? []);
+}
+
+/* 整批加密自由文本列：传入 [列=>明文]，返回同键的密文。
+ * 为什么有这一层：患者档案完整编辑那一处一次写七列，逐个 crypt_enc 排在位置参数里，
+ * 错位不会报错（值写进了别的列），漏一个就留一条明文。按列名进、按列名出，
+ * 调用方按列名取值，SQL 里再按列名写——错位在肉眼上就能对上。
+ * 不在清单里的键原样返回（不误伤：调用方顺手传进来的别的列不会被加密）。 */
+function crypt_text_fields(array $vals): array {
+    $cols = [];
+    foreach (crypt_text_cols() as $list) { foreach ($list as $c) { $cols[$c] = 1; } }
+    foreach ($vals as $k => $v) {
+        if (!isset($cols[$k])) continue;
+        $vals[$k] = crypt_enc((string)$v);
+    }
+    return $vals;
+}
+
 /* 加密状态（给安全中心 KPI 用）：密钥在位与否、已加密/仍明文的行数。
  * 行数用前缀计数，不解密——只想知道"覆盖面"，不想为此扫全表解密。 */
 function crypt_status(PDO $pdo): array {
@@ -300,6 +339,18 @@ function crypt_status(PDO $pdo): array {
             $mkPlain += (int)$pdo->query("SELECT COUNT(*) FROM mkt_targets WHERE $c<>'' AND $c NOT LIKE 'enc:v1:%'")->fetchColumn();
         }
     } catch (Throwable $e) {}
+    /* 患者档案自由文本 + 代煎收件信息（crypt_text_cols 里那 12 列）。
+     * 单列出来是因为它们散在两张表上，前面每个桶都只覆盖一类字段——只看那几个数字，
+     * 容易得出"都锁上了"的结论，而"青霉素过敏""某某小区 3 栋 201"仍是明文。 */
+    $ftEnc = 0; $ftPlain = 0;
+    try {
+        foreach (crypt_text_cols() as $t => $cols) {
+            foreach ($cols as $c) {
+                $ftEnc += (int)$pdo->query("SELECT COUNT(*) FROM {$t} WHERE {$c} LIKE 'enc:v1:%'")->fetchColumn();
+                $ftPlain += (int)$pdo->query("SELECT COUNT(*) FROM {$t} WHERE {$c} IS NOT NULL AND {$c}<>'' AND {$c} NOT LIKE 'enc:v1:%'")->fetchColumn();
+            }
+        }
+    } catch (Throwable $e) {}
     return ['key' => crypt_ready(), 'key_fp' => crypt_key_fp(), 'encrypted' => $enc, 'plain' => $plain,
         'clin_encrypted' => $clEnc, 'clin_plain' => $clPlain,
         'clin_json_encrypted' => $cjEnc, 'clin_json_plain' => $cjPlain,
@@ -309,6 +360,7 @@ function crypt_status(PDO $pdo): array {
         'id_encrypted' => $idEnc, 'id_plain' => $idPlain, 'id_index' => $idIdx, 'id_present' => $idPresent,
         'appt_encrypted' => $apEnc, 'appt_plain' => $apPlain, 'appt_index' => $apIdx,
         'mkt_encrypted' => $mkEnc, 'mkt_plain' => $mkPlain,
+        'free_encrypted' => $ftEnc, 'free_plain' => $ftPlain,
         /* 密钥可读性诊断：key 只答"能不能用"，key_perm 答"为什么不能用"。
          * 页面必须两个都看——只看 key 的话，一次权限变更就能让全站加密字段变占位符，
          * 而所有统计数字（encrypted/plain）照样全绿，因为它们数的是库里的密文行数，

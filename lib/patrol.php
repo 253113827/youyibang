@@ -144,7 +144,8 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
      * 而页面看着一切正常（明文本来就"能读"），这是最容易被漏掉的一种坏法。 */
     $cs = crypt_status($pdo);
     $plainAll = (int)$cs['plain'] + (int)$cs['clin_plain'] + (int)$cs['clin_json_plain']
-              + (int)$cs['rx_plain'] + (int)$cs['phone_plain'] + (int)$cs['name_plain'] + (int)$cs['id_plain'];
+              + (int)$cs['rx_plain'] + (int)$cs['phone_plain'] + (int)$cs['name_plain'] + (int)$cs['id_plain']
+              + (int)$cs['free_plain'];
     $noIdx = 0;
     try {
         $noIdx = (int)$pdo->query("SELECT COUNT(*) FROM patients
@@ -167,10 +168,11 @@ function patrol_items(PDO $pdo, string $kind = 'daily'): array {
         $items[] = patrol_item('加密覆盖面', 'warn',
             '仍明文 ' . $plainAll . ' 行（病历正文 ' . (int)$cs['plain'] . '、临床文本 ' . (int)$cs['clin_plain']
             . '、结构化列 ' . (int)$cs['clin_json_plain'] . '、处方 ' . (int)$cs['rx_plain'] . '、手机号 ' . (int)$cs['phone_plain']
-            . '、姓名 ' . (int)$cs['name_plain'] . '、证件号 ' . (int)$cs['id_plain'] . '）；无盲索引 ' . $noIdx . ' 份档案（跑 scripts/name_backfill.php）');
+            . '、姓名 ' . (int)$cs['name_plain'] . '、证件号 ' . (int)$cs['id_plain']
+            . '、档案自由文本与代煎收件 ' . (int)$cs['free_plain'] . '）；无盲索引 ' . $noIdx . ' 份档案（跑 scripts/name_backfill.php）');
     } else {
         $items[] = patrol_item('加密覆盖面', 'ok',
-            '病历/临床文本/结构化列/处方/手机号/姓名/证件号全部密文入库，盲索引齐全（姓名 ' . (int)$cs['name_index']
+            '病历/临床文本/结构化列/处方/手机号/姓名/证件号/档案自由文本全部密文入库，盲索引齐全（姓名 ' . (int)$cs['name_index']
             . ' 行、证件号 ' . (int)$cs['id_index'] . ' 行、号码 ' . (int)$cs['phone_index'] . ' 行）');
     }
 
