@@ -986,7 +986,7 @@ CREATE TABLE IF NOT EXISTS `member_logs` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `card_id` int(11) NOT NULL,
   `patient_id` int(11) NOT NULL,
-  `kind` enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close') NOT NULL,
+  `kind` enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend') NOT NULL,
   `amount` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '金额变动（负=减少）',
   `points_delta` int(11) NOT NULL DEFAULT '0' COMMENT '积分变动（负=减少）',
   `balance_after` decimal(12,2) NOT NULL DEFAULT '0.00' COMMENT '变动后余额（账本复算用）',
@@ -1807,3 +1807,12 @@ PREPARE _st10f FROM @ddl; EXECUTE _st10f; DEALLOCATE PREPARE _st10f;
 ALTER TABLE mkt_targets MODIFY COLUMN name varchar(255) NOT NULL DEFAULT '' COMMENT '收件人姓名（AES-256-GCM 密文，见 lib/name.php）';
 ALTER TABLE mkt_targets MODIFY COLUMN phone varchar(255) NOT NULL DEFAULT '' COMMENT '收件人电话（AES-256-GCM 密文，见 lib/phone.php）';
 ALTER TABLE mkt_targets MODIFY COLUMN content text COMMENT '按模板渲染后的正文（密文；正文里含渲染出的姓名，只锁姓名列等于没锁）';
+
+-- ========== v12: 会员卡项全生命周期（2026-12-02） ==========
+-- 补齐四类缺失动作：余额退款、卡项退卡退款、卡项延期、会员注销前置校验，另加卡项字典维护。
+-- 这些事件都要进会员流水（钱账必须可复算），所以先给 kind 补三个枚举值。
+-- 为什么不塞进 adjust：adjust 是纠错工具，"今日消费/今日充值"按 kind 聚合，
+-- 退款和延期混进 adjust 会让对账口径说不清；枚举值不够时加值比借道更诚实。
+-- 口径见 lib/member.php 与 docs/architecture.md 第五十五章。
+ALTER TABLE member_logs MODIFY `kind`
+  enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend') NOT NULL;

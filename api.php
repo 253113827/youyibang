@@ -5987,6 +5987,105 @@ case 'member_pkg_use': {
     ]);
     ok(['order' => $o]);
 }
+/* 退卡退款：金额由服务端按剩余次数算，前端只负责确认。
+ * 让前端算金额是常见的错源——页面上的卡项价可能已被改价，快照价只有库里有。 */
+case 'member_pkg_refund': {
+    require_perm('member_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $o = member_pkg_refund($pdo, $oid, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_pkg_refund', 'member', (string)$o['patient_id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '卡项退卡：' . (string)$o['name'] . '（剩余 ' . ((int)$o['times_total'] - (int)$o['times_used']) . ' 次）',
+    ]);
+    ok(['order' => $o, 'card' => member_card($pdo, (int)$o['patient_id'])]);
+}
+case 'member_pkg_extend': {
+    require_perm('member_edit');
+    $oid = (int)($_POST['order_id'] ?? 0);
+    $days = (int)($_POST['days'] ?? 0);
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $o = member_pkg_extend($pdo, $oid, $days, (int)$u['uid'], (string)$u['username'], $note); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_pkg_extend', 'member', (string)$o['patient_id'], [
+        'patient_id' => (int)$o['patient_id'],
+        'summary' => '卡项延期 ' . $days . ' 天：' . (string)$o['name'] . ' 有效期至 ' . (string)$o['valid_until'],
+    ]);
+    ok(['order' => $o]);
+}
+case 'member_pkg_save': {
+    require_perm('member_edit');
+    $id = (int)($_POST['id'] ?? 0);
+    /* 只把真正传上来的键交给库函数：这里补默认值会把"没传"变成"清空"，
+     * 前端整表单提交没问题，但接口被别的调用方（脚本/批量改价）用时就会踩。 */
+    $d = [];
+    foreach (['name', 'price', 'items', 'times', 'valid_days', 'active'] as $k) {
+        if (isset($_POST[$k])) $d[$k] = (string)$_POST[$k];
+    }
+    try { $pkg = member_pkg_save($pdo, $id, $d); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_pkg_save', 'member_pkg', (string)$pkg['id'], [
+        'summary' => ($id > 0 ? '修改' : '新增') . '卡项：' . (string)$pkg['name'] . ' ' . number_format((float)$pkg['price'], 2) . ' 元 / ' . (int)$pkg['times'] . ' 次',
+        'after' => ['name' => $pkg['name'], 'price' => $pkg['price'], 'times' => $pkg['times'], 'valid_days' => $pkg['valid_days'], 'active' => $pkg['active']],
+    ]);
+    ok(['pkg' => $pkg]);
+}
+/* 余额退款：钱从储值卡退回客户口袋，必须记支付方式（现金/微信/原路） */
+case 'member_refund': {
+    require_perm('member_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $amount = (float)($_POST['amount'] ?? 0);
+    $method = trim((string)($_POST['method'] ?? 'cash'));
+    $note = trim((string)($_POST['note'] ?? ''));
+    $u = current_user();
+    try { $c = member_refund_balance($pdo, $pid, $amount, $method, $note, (int)$u['uid'], (string)$u['username']); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('member_refund', 'member', (string)$pid, [
+        'patient_id' => $pid, 'summary' => '余额退款 ' . number_format($amount, 2) . ' 元（' . $method . '）',
+    ]);
+    ok(['card' => $c]);
+}
+/* 流水导出：会员卡流水是钱账，导出要给财务/客户对账用。
+ * 单卡导出走 card_id 精确匹配；不带 patient_id 时导出全部会员流水（近 1 年上限 2 万行）。 */
+case 'member_export': {
+    require_perm('member_view');
+    $pid = (int)($_GET['patient_id'] ?? 0);
+    $rows = [];
+    if ($pid > 0) {
+        $card = member_card($pdo, $pid);
+        if (!$card) fail('该患者还没有会员卡');
+        /* 单卡导出也要带卡号/患者/电话：只查 member_logs 会让这三列全空，
+         * 财务拿到的对账单看不出是谁的账。 */
+        $st = $pdo->prepare("SELECT l.*, c.card_no, p.name AS patient_name, p.phone AS patient_phone
+            FROM member_logs l LEFT JOIN member_cards c ON c.id=l.card_id
+            LEFT JOIN patients p ON p.id=l.patient_id
+            WHERE l.card_id=? ORDER BY l.id DESC LIMIT 500");
+        $st->execute([(int)$card['id']]);
+        $rows = $st->fetchAll();
+        csv_stream_start('member_' . $card['card_no'] . '_' . date('Ymd_His') . '.csv');
+    } else {
+        $st = $pdo->query("SELECT l.*, c.card_no, p.name AS patient_name, p.phone AS patient_phone
+            FROM member_logs l LEFT JOIN member_cards c ON c.id=l.card_id
+            LEFT JOIN patients p ON p.id=l.patient_id
+            WHERE l.created_at >= DATE_SUB(CURDATE(), INTERVAL 1 YEAR)
+            ORDER BY l.id DESC LIMIT 20000");
+        $rows = $st->fetchAll();
+        csv_stream_start('member_all_' . date('Ymd_His') . '.csv');
+    }
+    csv_stream_row(['时间', '卡号', '患者', '电话', '类型', '金额变动', '积分变动', '变动后余额', '变动后积分', '支付方式', '关联单号', '操作人', '备注']);
+    foreach ($rows as $r) {
+        csv_stream_row([
+            (string)$r['created_at'], (string)($r['card_no'] ?? ''), (string)($r['patient_name'] ?? ''), (string)($r['patient_phone'] ?? ''),
+            member_kind_cn((string)$r['kind']), number_format((float)$r['amount'], 2), (int)$r['points_delta'],
+            number_format((float)$r['balance_after'], 2), (int)$r['points_after'],
+            (string)($r['method'] ?? ''), (string)($r['ref'] ?? ''), (string)($r['username'] ?? ''), (string)($r['note'] ?? ''),
+        ]);
+    }
+    csv_stream_end();
+}
 
 /* ============ 理疗预约与执行单 ============
  * 预约是「占人占床」的资源排期，执行单是「次数」的账：两者口径不同，动作也分开。

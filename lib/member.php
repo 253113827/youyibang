@@ -203,6 +203,13 @@ function member_set_status(PDO $pdo, int $pid, string $to, int $uid, string $una
         if ($to === 'closed' && round((float)$c['balance'], 2) != 0.0) {
             throw new InvalidArgumentException('注销前需先退完余额（当前 ' . number_format((float)$c['balance'], 2) . ' 元）');
         }
+        /* 注销前还要求没有生效中的卡项：卡一注销就不能再核销，
+         * 剩下的次数会静默作废——柜台看不见这笔损失，客户回头来吵时才被发现。 */
+        if ($to === 'closed') {
+            $st = $pdo->prepare("SELECT COUNT(*) FROM member_package_orders WHERE patient_id=? AND status='active'");
+            $st->execute([$pid]);
+            if ((int)$st->fetchColumn() > 0) throw new InvalidArgumentException('注销前需先处理生效中的卡项（退卡或核销完）');
+        }
         $pdo->prepare("UPDATE member_cards SET status=? WHERE id=?")->execute([$to, (int)$c['id']]);
         $c['status'] = $to;
         member_write_log($pdo, $c, $to === 'active' ? 'unfreeze' : ($to === 'frozen' ? 'freeze' : 'close'),
@@ -231,6 +238,30 @@ function member_adjust(PDO $pdo, int $pid, float $amount, int $pointsDelta, stri
         $pdo->prepare("UPDATE member_cards SET balance=?, points=? WHERE id=?")->execute([$bal, $pts, (int)$c['id']]);
         $c['balance'] = $bal; $c['points'] = $pts;
         member_write_log($pdo, $c, 'adjust', $amount, $pointsDelta, '', $note, $uid, $uname);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    return member_card($pdo, $pid) ?: [];
+}
+
+/* 余额退款：把储值余额退成现金/原路。此前只能靠「手工调整」减余额，
+ * 调整是纠错工具、不是退款动作——不记支付方式，对账时分不清钱从哪个口袋出去的。
+ * 累计充值不因退款回退（等级看的是历史贡献），累计消费也不动（退款不是消费）。 */
+function member_refund_balance(PDO $pdo, int $pid, float $amount, string $method, string $note, int $uid, string $uname): array {
+    $amount = round($amount, 2);
+    if ($amount <= 0) throw new InvalidArgumentException('退款金额必须大于 0');
+    if (!pay_method_valid($method)) throw new InvalidArgumentException('支付方式非法');
+    $pdo->beginTransaction();
+    try {
+        $c = member_lock($pdo, $pid);
+        $bal = round((float)$c['balance'], 2);
+        if ($bal < $amount) throw new InvalidArgumentException('余额不足：当前 ' . number_format($bal, 2) . ' 元，本次退 ' . number_format($amount, 2) . ' 元');
+        $newBal = round($bal - $amount, 2);
+        $pdo->prepare("UPDATE member_cards SET balance=? WHERE id=?")->execute([$newBal, (int)$c['id']]);
+        $c['balance'] = $newBal;
+        member_write_log($pdo, $c, 'refund', -$amount, 0, $method, $note !== '' ? $note : ('余额退款 ' . number_format($amount, 2) . ' 元'), $uid, $uname);
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
@@ -314,7 +345,136 @@ function member_pkg_use(PDO $pdo, int $orderId, int $uid, string $uname, string 
     return $st->fetch() ?: [];
 }
 
-/* 搜索：按姓名/电话/卡号找会员（也返回未开卡的患者，方便现场直接开卡） */
+/* 退卡退款：只退未核销的次数，按次数比例折算回储值余额。
+ * 已全部核销的不退（钱已经变成服务了）；已过期未用完的也不退——过期是客户自己放弃的时段，
+ * 这条口径写在制度里，免得柜台各说各话。金额按剩余比例向下取整到分：
+ * 宁可少退几分钱，也不能出现「退完比原价多」的账。 */
+function member_pkg_refund(PDO $pdo, int $orderId, int $uid, string $uname, string $note = ''): array {
+    $pdo->beginTransaction();
+    try {
+        $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=? FOR UPDATE");
+        $st->execute([$orderId]);
+        $o = $st->fetch();
+        if (!$o) throw new InvalidArgumentException('卡项记录不存在');
+        if ($o['status'] === 'refunded') throw new InvalidArgumentException('该卡项已经退过');
+        if ($o['status'] === 'used') throw new InvalidArgumentException('次数已全部核销，无可退');
+        if ($o['status'] === 'expired') throw new InvalidArgumentException('卡项已过期，按制度不退（特殊处理请用手工调整）');
+        $total = max(1, (int)$o['times_total']);
+        $remain = $total - (int)$o['times_used'];
+        if ($remain <= 0) throw new InvalidArgumentException('次数已全部核销，无可退');
+        $price = round((float)$o['price'], 2);
+        $refund = floor($price * $remain / $total * 100) / 100;
+        if ($refund <= 0) throw new InvalidArgumentException('可退金额不足 0.01 元');
+        $c = member_lock($pdo, (int)$o['patient_id']);
+        $bal = round((float)$c['balance'] + $refund, 2);
+        /* 卡项购买时整笔计入累计消费，退了未用部分就要把对应金额从累计消费里扣回来，
+         * 否则「累计消费」永远大于实际消耗，会员等级与消费分析都会被抬高。 */
+        $cons = round(max(0, (float)$c['total_consume'] - $refund), 2);
+        $pdo->prepare("UPDATE member_cards SET balance=?, total_consume=? WHERE id=?")->execute([$bal, $cons, (int)$c['id']]);
+        $pdo->prepare("UPDATE member_package_orders SET status='refunded' WHERE id=?")->execute([$orderId]);
+        $c['balance'] = $bal; $c['total_consume'] = $cons;
+        member_write_log($pdo, $c, 'pkg_refund', $refund, 0, 'balance',
+            '退卡：' . $o['name'] . ' 未用 ' . $remain . '/' . $total . ' 次，退 ' . number_format($refund, 2) . ' 元'
+            . ($note !== '' ? '（' . $note . '）' : ''), $uid, $uname, 'PKGR' . $orderId);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=?");
+    $st->execute([$orderId]);
+    return $st->fetch() ?: [];
+}
+
+/* 延期：只改有效期，不动钱。已过期的卡延期后回到生效（前提是还有剩余次数）——
+ * 「客户出差两个月回来，卡过期了」是柜台最常见的诉求；已用完的卡延期没有意义，拒掉。 */
+function member_pkg_extend(PDO $pdo, int $orderId, int $days, int $uid, string $uname, string $note = ''): array {
+    $days = (int)$days;
+    if ($days <= 0) throw new InvalidArgumentException('延期天数必须大于 0');
+    if ($days > 365) throw new InvalidArgumentException('单次延期不能超过 365 天');
+    $pdo->beginTransaction();
+    try {
+        $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=? FOR UPDATE");
+        $st->execute([$orderId]);
+        $o = $st->fetch();
+        if (!$o) throw new InvalidArgumentException('卡项记录不存在');
+        if ($o['status'] === 'refunded') throw new InvalidArgumentException('已退卡的记录不能再延期');
+        if ($o['status'] === 'used') throw new InvalidArgumentException('次数已全部核销，延期没有意义');
+        /* 起算点取「原有效期」与「今天」中较晚的那个：过期卡从今天续，
+         * 未过期卡在原到期日上叠加，两种都不吃亏。 */
+        $base = max((string)$o['valid_until'], date('Y-m-d'));
+        $until = date('Y-m-d', strtotime($base . ' +' . $days . ' days'));
+        $status = ((int)$o['times_used'] < (int)$o['times_total']) ? 'active' : 'used';
+        $pdo->prepare("UPDATE member_package_orders SET valid_until=?, status=? WHERE id=?")->execute([$until, $status, $orderId]);
+        $pid = (int)$o['patient_id'];
+        $st = $pdo->prepare("SELECT * FROM member_cards WHERE patient_id=?");
+        $st->execute([$pid]);
+        $c = $st->fetch();
+        if ($c) {
+            member_write_log($pdo, $c, 'pkg_extend', 0, 0, '',
+                '卡项延期：' . $o['name'] . ' 有效期延至 ' . $until . ($note !== '' ? '（' . $note . '）' : ''), $uid, $uname, 'PKGE' . $orderId);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    $st = $pdo->prepare("SELECT * FROM member_package_orders WHERE id=?");
+    $st->execute([$orderId]);
+    return $st->fetch() ?: [];
+}
+
+/* 卡项字典维护：此前套餐只能靠建库脚本里的三条种子数据，改价要动数据库。
+ * 改价/改名只影响之后购买的卡项——已购记录存的是购买时快照（name/price/times_total），
+ * 这是有意的：改价不能改写客户已经买下的东西。 */
+function member_pkg_save(PDO $pdo, int $id, array $d): array {
+    /* 改一项就清空其它项是这类"整表单保存"接口最常见的坑：调用方少传一个键，
+     * 库里那列就被写成空。这里缺键时取原值，只有显式传了才改。 */
+    $cur = [];
+    if ($id > 0) {
+        $st = $pdo->prepare("SELECT * FROM member_packages WHERE id=?");
+        $st->execute([$id]);
+        $cur = $st->fetch();
+        if (!$cur) throw new InvalidArgumentException('卡项不存在');
+    }
+    $pick = function (string $k, $def = '') use ($d, $cur) {
+        if (array_key_exists($k, $d)) return $d[$k];
+        return $cur[$k] ?? $def;
+    };
+    $name = trim((string)$pick('name'));
+    if ($name === '') throw new InvalidArgumentException('卡项名称必填');
+    if (mb_strlen($name) > 80) throw new InvalidArgumentException('卡项名称不能超过 80 字');
+    $price = round((float)$pick('price', 0), 2);
+    if ($price < 0) throw new InvalidArgumentException('价格不能为负');
+    if ($price > 1000000) throw new InvalidArgumentException('价格过大（上限 100 万元）');
+    $times = (int)$pick('times', 0);
+    if ($times < 1 || $times > 999) throw new InvalidArgumentException('次数需在 1-999 之间');
+    $days = (int)$pick('valid_days', 0);
+    if ($days < 1 || $days > 3650) throw new InvalidArgumentException('有效期需在 1-3650 天之间');
+    $items = mb_substr(trim((string)$pick('items')), 0, 500);
+    $active = ((int)$pick('active', 1)) === 1 ? 1 : 0;
+    if ($id > 0) {
+        $pdo->prepare("UPDATE member_packages SET name=?, price=?, items=?, times=?, valid_days=?, active=? WHERE id=?")
+            ->execute([$name, $price, $items, $times, $days, $active, $id]);
+    } else {
+        $pdo->prepare("INSERT INTO member_packages (name, price, items, times, valid_days, active) VALUES (?,?,?,?,?,?)")
+            ->execute([$name, $price, $items, $times, $days, $active]);
+        $id = (int)$pdo->lastInsertId();
+    }
+    $st = $pdo->prepare("SELECT * FROM member_packages WHERE id=?");
+    $st->execute([$id]);
+    return $st->fetch() ?: [];
+}
+
+/* 流水类型的中文名：导出 CSV 用，与前端 KIND 映射保持一致（前端漏一个就会导出英文枚举） */
+function member_kind_cn(string $k): string {
+    $m = ['open' => '开卡', 'recharge' => '充值', 'consume' => '消费', 'points_earn' => '积分入账',
+        'points_redeem' => '积分兑换', 'adjust' => '手工调整', 'freeze' => '冻结', 'unfreeze' => '解冻',
+        'close' => '注销', 'refund' => '余额退款', 'pkg_refund' => '卡项退款', 'pkg_extend' => '卡项延期'];
+    return $m[$k] ?? $k;
+}
+
+
 function member_search(PDO $pdo, string $kw, int $limit = 30): array {
     $kw = trim($kw);
     $limit = max(1, min(100, $limit));

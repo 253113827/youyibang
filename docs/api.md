@@ -2783,3 +2783,26 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 
 - 正文解密后仍含姓名（内容本身如此）
 - 代煎收件信息（`receiver`/`receiver_phone`/`address`）仍明文：`receiver` 参与 `LIKE` 检索，加密它要建子串索引，而该表只有 1 条数据
+
+## 会员卡项全生命周期（2026-12-02）
+
+补齐会员工作台的"出口"动作。金额与状态判定全在 `lib/member.php`，接口只做参数校验、审计与错误翻译。
+
+### 新增动作
+
+| act | 权限 | 参数 | 说明 |
+| --- | --- | --- | --- |
+| `member_refund` | member_edit | patient_id, amount, method, note | 余额退款。记 `kind=refund` + 支付方式；累计充值不回退、累计消费不动 |
+| `member_pkg_refund` | member_edit | order_id, note | 卡项退卡。按购买快照价 × 剩余次数比例退款回余额，回冲累计消费，置 `refunded`，写 `PKGR{id}` 流水 |
+| `member_pkg_extend` | member_edit | order_id, days, note | 卡项延期。起算点 `max(原有效期, 今天)`，剩余次数>0 时过期卡复活为 `active`，写 `PKGE{id}` 流水 |
+| `member_pkg_save` | member_edit | id(0=新增), name, price, items, times, valid_days, active | 卡项字典维护。缺键取原值，只影响之后购买 |
+| `member_export` | member_view | patient_id(可空) | CSV 流水导出。单卡带卡号/患者/电话；不带 patient_id 导出近 1 年全量（上限 2 万行） |
+
+### 口径
+
+- **退款金额只能服务端算。** 用购买时快照价 `member_package_orders.price`，不用字典现价；按剩余次数比例 `floor(price×remain/total×100)/100`，向下取整到分。
+- **退卡要回冲累计消费。** 购买时整笔计入 `total_consume`，退款后按退款额回冲，否则累计消费永远大于实际消耗。
+- **注销是结清动作。** `member_status` 的 `closed` 要求余额为 0 **且** 无生效卡项；顺序是先退余额、再退卡项、最后注销。
+- **过期卡不退**，剩余次数作废（特殊处理走 `member_adjust` 并在备注写明）。
+- **改价不改已购**：已购订单存名称/价格/次数快照，字典改价只影响之后购买。
+- **导出必须自带关联列**：单卡导出同样 join `member_cards`/`patients`，否则卡号/患者/电话三列全空。

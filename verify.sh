@@ -1096,5 +1096,32 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${MC:-}" = "1" ]; then ok "线上读侧能解（正文里含渲染出的姓名，说明解回的是明文而不是密文/空串）"; else bad "线上读侧解不开（正文里找不到姓名，${MC:-空}）"; fi
 fi
 
+echo "== 42. 会员卡项全生命周期（钱与次数的出口）=="
+# 这一项守的是"钱能退、次数能续、注销要结清"三件事，外加卡项字典不再只能动数据库。
+if [ -f sql/migrate_member_lifecycle.sql ] && grep -qF "'refund','pkg_refund','pkg_extend'" sql/migrate_member_lifecycle.sql; then ok "迁移脚本在位且流水类型补了退款/退卡/延期三个枚举值"; else bad "缺迁移脚本或枚举没补"; fi
+if grep -qF 'v12: 会员卡项全生命周期' db.sql && grep -qF "'refund','pkg_refund','pkg_extend'" db.sql; then ok "建库脚本有 v12 幂等块且表定义同步"; else bad "建库脚本缺 v12 块"; fi
+if grep -qF 'function member_refund_balance' lib/member.php && grep -qF 'function member_pkg_refund' lib/member.php && grep -qF 'function member_pkg_extend' lib/member.php && grep -qF 'function member_pkg_save' lib/member.php; then ok "库函数齐全（余额退款/退卡/延期/字典维护）"; else bad "库函数缺项"; fi
+if grep -qF 'floor($price * $remain / $total * 100) / 100' lib/member.php; then ok "退款按剩余次数比例向下取整到分（宁可少退几分，不能退得比原价多）"; else bad "退款金额没按比例取整"; fi
+if grep -qF "total_consume'] - \$refund" lib/member.php; then ok "退卡回冲累计消费（不回冲则累计消费永远大于实际消耗）"; else bad "退卡没回冲累计消费"; fi
+if grep -qF "max((string)\$o['valid_until'], date('Y-m-d'))" lib/member.php; then ok "延期起算点取原有效期与今天较晚者（过期卡从今天续）"; else bad "延期起算点写死"; fi
+if grep -qF "COUNT(*) FROM member_package_orders WHERE patient_id=? AND status='active'" lib/member.php; then ok "注销前校验无生效卡项（否则剩余次数静默作废）"; else bad "注销没查卡项"; fi
+if grep -qF 'array_key_exists($k, $d)' lib/member.php; then ok "卡项维护缺键取原值（少传一个键就把那列清空是这类接口的通病）"; else bad "卡项维护会把没传的键清空"; fi
+if grep -qF "case 'member_pkg_refund'" api.php && grep -qF "case 'member_pkg_extend'" api.php && grep -qF "case 'member_pkg_save'" api.php && grep -qF "case 'member_refund'" api.php && grep -qF "case 'member_export'" api.php; then ok "接口五个动作齐全"; else bad "接口缺动作"; fi
+if grep -qF "patient_profile.php?id=" member.php && grep -qF "data-act=\"pkgrefund\"" member.php && grep -qF "data-act=\"pkgextend\"" member.php && grep -qF "data-act=\"pkgmanage\"" member.php && grep -qF "data-act=\"close\"" member.php; then ok "页面有档案直链与退卡/延期/注销/卡项设置入口"; else bad "页面入口缺项"; fi
+if grep -qF 'LEFT JOIN member_cards c ON c.id=l.card_id' api.php; then ok "单卡导出带卡号/患者/电话（只查流水会让三列全空，财务看不出是谁的账）"; else bad "单卡导出没带关联列"; fi
+if grep -qF '第五十五章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF 'member_pkg_refund' docs/api.md; then ok "接口文档写清五个动作与口径"; else bad "接口文档缺本章"; fi
+if grep -qF '会员卡项全生命周期' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    MK=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SHOW COLUMNS FROM member_logs LIKE 'kind'" 2>/dev/null)
+    if echo "$MK" | grep -qF "'pkg_refund','pkg_extend'"; then ok "线上流水类型含退款/退卡/延期"; else bad "线上枚举没迁（跑 sql/migrate_member_lifecycle.sql）"; fi
+    # 退款金额复算：每张已退订单的流水金额必须等于快照价×剩余比例向下取整；没有退款记录时跳过
+    MR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.price,o.times_total,o.times_used,l.amount FROM member_package_orders o JOIN member_logs l ON l.ref=CONCAT(\"PKGR\",o.id) WHERE o.status=\"refunded\"")->fetchAll(); $bad=0; foreach($rows as $r){ $exp=floor((float)$r["price"]*((int)$r["times_total"]-(int)$r["times_used"])/(int)$r["times_total"]*100)/100; if(abs((float)$r["amount"]-$exp)>0.001)$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
+    MN=${MR%%:*}; MB=${MR##*:}
+    if [ "${MB:-1}" = "0" ]; then ok "线上退卡金额复算一致（${MN:-0} 张已退订单，偏差 0）"; else bad "线上退卡金额与比例不符（${MR:-空}）"; fi
+    MG=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM member_cards c WHERE c.status='closed' AND EXISTS(SELECT 1 FROM member_package_orders o WHERE o.patient_id=c.patient_id AND o.status='active')" 2>/dev/null)
+    if [ "${MG:-1}" = "0" ]; then ok "线上没有「已注销但还挂着生效卡项」的卡"; else bad "有 ${MG:-?} 张已注销卡仍挂着生效卡项"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

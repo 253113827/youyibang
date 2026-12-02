@@ -32,7 +32,7 @@ $canEdit = can('member_edit');
 .hd h2{font-size:18px;color:#1f6f43;margin:0}
 .hd .sub{color:#66707a;font-size:12px}
 .hd .sp{margin-left:auto}
-.btn{background:#1f6f43;color:#fff;border:0;border-radius:6px;padding:7px 14px;font-size:13px;cursor:pointer}
+.btn{background:#1f6f43;color:#fff;border:0;border-radius:6px;padding:7px 14px;font-size:13px;cursor:pointer;white-space:nowrap}
 .btn.ghost{background:#fff;color:#1f6f43;border:1px solid #cfe3d7}
 .btn.sm{padding:4px 10px;font-size:12px}
 .btn.warn{background:#d48806}
@@ -71,6 +71,9 @@ $canEdit = can('member_edit');
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center;z-index:50}
 .modal.show{display:flex}
 .modal .box{background:#fff;border-radius:10px;padding:16px 18px;width:560px;max-width:calc(100vw - 24px);max-height:86vh;overflow:auto}
+/* 卡项设置是表格弹窗，560 宽度会把「365 天」折成两行、编辑按钮竖排，单独放宽 */
+.modal .box.wide{width:760px}
+#dlg .utable td{white-space:nowrap}
 .modal h4{margin:0 0 10px;font-size:15px;color:#1f6f43}
 .modal .row{display:flex;gap:8px;margin-bottom:9px;align-items:center;flex-wrap:wrap}
 .modal label{font-size:13px;color:#66707a;min-width:80px}
@@ -109,6 +112,7 @@ $canEdit = can('member_edit');
     <div class="filters">
       <input id="kw" placeholder="姓名 / 电话 / 卡号" onkeydown="if(event.key==='Enter')doSearch()">
       <button class="btn sm" onclick="doSearch()">查询</button>
+      <a class="btn sm ghost" href="api.php?act=member_export">导出全部流水</a>
     </div>
     <div id="searchBox"><div class="empty">加载中…</div></div>
   </div>
@@ -133,7 +137,8 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt
 const money = n => Number(n || 0).toFixed(2);
 const LV = { normal: '普通会员', silver: '银卡会员', gold: '金卡会员', diamond: '钻石会员' };
 const KIND = { open: '开卡', recharge: '充值', consume: '消费', points_earn: '积分入账',
-  points_redeem: '积分兑换', adjust: '手工调整', freeze: '冻结', unfreeze: '解冻', close: '注销' };
+  points_redeem: '积分兑换', adjust: '手工调整', freeze: '冻结', unfreeze: '解冻', close: '注销',
+  refund: '余额退款', pkg_refund: '卡项退款', pkg_extend: '卡项延期' };
 
 function msg(t, ok) {
   const m = document.getElementById('msg');
@@ -180,7 +185,10 @@ async function doSearch() {
       + rows.map(r => {
         const has = r.card_id != null;
         const ops = [];
-        ops.push('<button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">' + (has ? '查看' : '查看档案') + '</button>');
+        /* 档案是独立页面（就诊历史/费用/诊断/影像），不是会员卡面板：
+         * 之前未开卡的人点「查看档案」只看到一句「还没有会员卡」，等于把入口做成了死胡同。 */
+        ops.push('<a class="btn sm ghost" href="patient_profile.php?id=' + esc(r.patient_id) + '" target="_blank" rel="noopener">档案</a>');
+        ops.push('<button class="btn sm ghost" data-act="view" data-id="' + esc(r.patient_id) + '">' + (has ? '会员卡' : '详情') + '</button>');
         if (CAN_EDIT && !has) ops.push('<button class="btn sm" data-act="open" data-id="' + esc(r.patient_id) + '">开会员卡</button>');
         return '<tr><td>' + esc(r.name) + '</td><td class="dim">' + esc(r.phone) + '</td>'
           + '<td class="hide dim">' + esc(r.card_no || '—') + '</td>'
@@ -200,30 +208,47 @@ async function openMember(pid) {
   const s = j.settings || {};
   document.getElementById('detailCard').style.display = '';
   document.getElementById('detailTitle').innerHTML = esc(p.name || '') + ' · ' + esc(p.phone || '')
-    + (CARD ? ' ' + lvPill(CARD.level) + ' ' + stPill(CARD.status) : ' <span class="pill lv-normal">未开卡</span>');
+    + (CARD ? ' ' + lvPill(CARD.level) + ' ' + stPill(CARD.status) : ' <span class="pill lv-normal">未开卡</span>')
+    + ' <a class="btn sm ghost" style="font-weight:400" href="patient_profile.php?id=' + esc(pid) + '" target="_blank" rel="noopener">📂 完整档案</a>';
 
   if (!CARD) {
     document.getElementById('detailBox').innerHTML = '<div class="empty">该患者还没有会员卡。'
       + (CAN_EDIT ? ' <button class="btn sm" data-act="open" data-id="' + esc(pid) + '">立即开卡</button>' : '') + '</div>';
     return;
   }
-  const acts = CAN_EDIT ? [
-    '<button class="btn sm" data-act="recharge">充值</button>',
-    '<button class="btn sm ghost" data-act="consume">储值消费</button>',
-    '<button class="btn sm ghost" data-act="redeem">积分兑换</button>',
-    '<button class="btn sm ghost" data-act="adjust">手工调整</button>',
-    CARD.status === 'active'
-      ? '<button class="btn sm warn" data-act="freeze">冻结</button>'
-      : '<button class="btn sm" data-act="unfreeze">解冻</button>',
-  ].join('') : '';
+  /* 冻结/注销状态下余额与积分不能动（member_lock 会拒），所以只留能用的按钮：
+   * 把会报错的按钮摆在眼前，等于让柜台点一次错一次。 */
+  const acts = CAN_EDIT ? (CARD.status === 'closed'
+    ? ['<button class="btn sm" data-act="unfreeze">恢复启用</button>'].join('')
+    : CARD.status === 'frozen'
+      ? ['<button class="btn sm" data-act="unfreeze">解冻</button>',
+         '<button class="btn sm warn" data-act="close">注销</button>'].join('')
+      : [
+        '<button class="btn sm" data-act="recharge">充值</button>',
+        '<button class="btn sm ghost" data-act="consume">储值消费</button>',
+        '<button class="btn sm ghost" data-act="refund">余额退款</button>',
+        '<button class="btn sm ghost" data-act="redeem">积分兑换</button>',
+        '<button class="btn sm ghost" data-act="adjust">手工调整</button>',
+        '<button class="btn sm warn" data-act="freeze">冻结</button>',
+        '<button class="btn sm warn" data-act="close">注销</button>',
+      ].join('')) : '';
   const pkgRows = PKG_ORDERS.length
     ? '<table class="utable"><thead><tr><th>卡项</th><th>次数</th><th class="hide">有效期</th><th>状态</th><th>操作</th></tr></thead><tbody>'
       + PKG_ORDERS.map(o => {
         const st = o.status === 'active' ? '<span class="pill st-active">生效</span>'
           : o.status === 'used' ? '<span class="pill st-closed">已用完</span>'
             : '<span class="pill st-frozen">' + esc(o.status === 'expired' ? '已过期' : '已退') + '</span>';
-        const btn = (CAN_EDIT && o.status === 'active')
-          ? '<button class="btn sm" data-act="pkguse" data-id="' + esc(o.id) + '">核销一次</button>' : '';
+        const remain = Number(o.times_total) - Number(o.times_used);
+        let btn = '';
+        if (CAN_EDIT) {
+          if (o.status === 'active') {
+            btn += '<button class="btn sm" data-act="pkguse" data-id="' + esc(o.id) + '">核销一次</button>'
+              + '<button class="btn sm ghost" data-act="pkgrefund" data-id="' + esc(o.id) + '">退卡退款</button>';
+          }
+          /* 过期但还有剩余次数的卡允许延期复活；已用完/已退的延期无意义，按钮不出现 */
+          if (o.status === 'active' || (o.status === 'expired' && remain > 0))
+            btn += '<button class="btn sm ghost" data-act="pkgextend" data-id="' + esc(o.id) + '">延期</button>';
+        }
         return '<tr><td>' + esc(o.name) + '<div class="dim">' + money(o.price) + ' 元</div></td>'
           + '<td>' + esc(o.times_used) + ' / ' + esc(o.times_total) + '</td>'
           + '<td class="hide dim">' + esc(o.valid_until || '') + '</td><td>' + st + '</td>'
@@ -260,8 +285,12 @@ async function openMember(pid) {
     + '<div class="filters">' + acts + '</div>'
     + '<div class="hint" style="font-size:12px;color:#8a939b;line-height:1.6">积分规则：每消费 1 元返 '
     + esc(s.points_rate) + ' 分；' + esc(s.points_value) + ' 分可抵 1 元（兑换后直接存入余额）。</div>'
-    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px">卡项（套餐）</h3>' + pkgRows + pkgBuy
-    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px">储值/积分流水（' + logs.length + ' 条）</h3>' + logRows;
+    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px;display:flex;align-items:center">卡项（套餐）'
+    + (CAN_EDIT ? '<span style="margin-left:auto;font-weight:400"><button class="btn sm ghost" data-act="pkgmanage">卡项设置</button></span>' : '')
+    + '</h3>' + pkgRows + pkgBuy
+    + '<h3 style="font-size:13px;color:#1f6f43;margin:12px 0 6px;display:flex;align-items:center">储值/积分流水（' + logs.length + ' 条）'
+    + '<span style="margin-left:auto;font-weight:400"><a class="btn sm ghost" href="api.php?act=member_export&patient_id=' + esc(pid) + '">导出 CSV</a></span>'
+    + '</h3>' + logRows;
 }
 
 /* ---- 弹窗 ---- */
@@ -269,6 +298,7 @@ function closeDlg() { document.getElementById('dlg').classList.remove('show'); }
 function openDlg(html) {
   document.getElementById('dlgBody').innerHTML = html;
   document.getElementById('dlg').classList.add('show');
+  document.querySelector('#dlg .box').classList.remove('wide');
 }
 function row(label, inner) { return '<div class="row"><label>' + esc(label) + '</label>' + inner + '</div>'; }
 function paySel(id) {
@@ -346,6 +376,116 @@ async function doStatus(to) {
   catch (e) { msg(e.message, false); }
 }
 
+/* 余额退款：钱从卡里退出去，必须选支付方式（现金/微信/原路），否则对账时分不清钱的去向 */
+function dlgRefund() {
+  openDlg('<h4>余额退款</h4>'
+    + '<div class="hint">当前余额 ' + money(CARD.balance) + ' 元。退款只减余额，不改累计充值（等级看历史贡献）与累计消费。</div>'
+    + row('退款金额', '<input id="fAmt" type="number" step="0.01" min="0.01" max="' + money(CARD.balance) + '" value="' + money(CARD.balance) + '" style="width:120px"> 元')
+    + row('退款方式', paySel('fMethod'))
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：客户退卡离店">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doRefund()">确认退款</button></div>');
+}
+async function doRefund() {
+  const d = { patient_id: CUR, amount: document.getElementById('fAmt').value,
+    method: document.getElementById('fMethod').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_refund', d); closeDlg(); msg('已退款，余额 ' + money(j.card.balance) + ' 元', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 退卡退款：金额由服务端按剩余次数算；这里只做预估展示，不把预估当准数 */
+function dlgPkgRefund(oid) {
+  const o = PKG_ORDERS.find(x => Number(x.id) === Number(oid));
+  if (!o) return;
+  const remain = Number(o.times_total) - Number(o.times_used);
+  const est = Math.floor(Number(o.price) * remain / Number(o.times_total) * 100) / 100;
+  openDlg('<h4>退卡退款</h4>'
+    + '<div class="hint">' + esc(o.name) + '：已用 ' + esc(o.times_used) + ' 次，剩余 ' + remain + ' 次。'
+    + '按剩余次数比例退款，约 <b>' + money(est) + ' 元</b>（向下取整到分，以服务端结算为准）。退款直接退回储值余额。</div>'
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：客户改做别的疗程">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn warn" onclick="doPkgRefund(' + esc(o.id) + ')">确认退卡</button></div>');
+}
+async function doPkgRefund(oid) {
+  const d = { order_id: oid, note: document.getElementById('fNote').value };
+  try { const j = await api('member_pkg_refund', d); closeDlg(); msg('已退卡，余额 ' + money(j.card.balance) + ' 元', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+function dlgPkgExtend(oid) {
+  const o = PKG_ORDERS.find(x => Number(x.id) === Number(oid));
+  if (!o) return;
+  openDlg('<h4>卡项延期</h4>'
+    + '<div class="hint">' + esc(o.name) + ' 当前有效期至 ' + esc(o.valid_until || '—') + '。'
+    + '延期不改金额；已过期的卡延期后恢复生效（前提是还有剩余次数）。</div>'
+    + row('延期天数', '<input id="fDays" type="number" min="1" max="365" value="30" style="width:120px"> 天')
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：客户出差两个月">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn" onclick="doPkgExtend(' + esc(o.id) + ')">确认延期</button></div>');
+}
+async function doPkgExtend(oid) {
+  const d = { order_id: oid, days: document.getElementById('fDays').value, note: document.getElementById('fNote').value };
+  try { const j = await api('member_pkg_extend', d); closeDlg(); msg('已延期至 ' + j.order.valid_until, true); await openMember(CUR); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 注销：余额必须为 0、不能有生效卡项（服务端也会拒），这里先把话讲清楚 */
+function dlgClose() {
+  openDlg('<h4>注销会员卡</h4>'
+    + '<div class="hint">注销后卡号作废、积分清零，不能再充值/消费。<br>'
+    + '要求：余额为 0（当前 ' + money(CARD.balance) + ' 元）、无生效中的卡项。不满足请先退款/退卡。</div>'
+    + row('原因', '<input id="fNote" style="width:300px" placeholder="如：客户离店退会">')
+    + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">取消</button>'
+    + '<button class="btn warn" onclick="doClose()">确认注销</button></div>');
+}
+async function doClose() {
+  const d = { patient_id: CUR, status: 'closed', note: document.getElementById('fNote').value };
+  try { await api('member_status', d); closeDlg(); msg('会员卡已注销', true); await openMember(CUR); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
+/* 卡项字典维护：新增/改价/上下架。改价只影响之后购买（已购记录是快照价） */
+let PKG_ALL = [];
+async function dlgPkgManage() {
+  try {
+    const j = await api('member_pkg_list');
+    PKG_ALL = j.rows || [];
+    const rows = PKG_ALL.map(k => '<tr><td>' + esc(k.name) + '<div class="dim">' + esc(k.items || '') + '</div></td>'
+      + '<td>' + money(k.price) + ' 元</td><td>' + esc(k.times) + ' 次</td><td>' + esc(k.valid_days) + ' 天</td>'
+      + '<td>' + (Number(k.active) ? '<span class="pill st-active">上架</span>' : '<span class="pill st-frozen">下架</span>') + '</td>'
+      + '<td><button class="btn sm" onclick="dlgPkgEdit(' + esc(k.id) + ')">编辑</button></td></tr>').join('');
+    openDlg('<h4>卡项设置</h4>'
+      + '<div class="hint">改价/改名只影响之后购买的卡项；已购卡项存的是购买时的名称与价格快照。</div>'
+      + '<table class="utable"><thead><tr><th>卡项</th><th>价格</th><th>次数</th><th>有效期</th><th>状态</th><th>操作</th></tr></thead>'
+      + '<tbody>' + rows + '</tbody></table>'
+      + '<div class="foot"><button class="btn ghost" onclick="closeDlg()">关闭</button>'
+      + '<button class="btn" onclick="dlgPkgEdit(0)">新增卡项</button></div>');
+    document.querySelector('#dlg .box').classList.add('wide');
+  } catch (e) { msg(e.message, false); }
+}
+function dlgPkgEdit(id) {
+  let k = { name: '', price: '0', items: '', times: 10, valid_days: 365, active: 1 };
+  if (id) k = PKG_ALL.find(x => Number(x.id) === Number(id)) || k;
+  openDlg('<h4>' + (id ? '编辑卡项' : '新增卡项') + '</h4>'
+    + row('名称', '<input id="pkName" value="' + esc(k.name) + '" style="width:300px" placeholder="如：针灸调理 10 次卡">')
+    + row('价格（元）', '<input id="pkPrice" type="number" step="0.01" min="0" value="' + esc(k.price) + '" style="width:120px">')
+    + row('次数', '<input id="pkTimes" type="number" min="1" max="999" value="' + esc(k.times) + '" style="width:120px">')
+    + row('有效期（天）', '<input id="pkDays" type="number" min="1" max="3650" value="' + esc(k.valid_days) + '" style="width:120px">')
+    + row('包含内容', '<textarea id="pkItems" rows="2" style="width:300px">' + esc(k.items || '') + '</textarea>')
+    + row('上架', '<select id="pkActive"><option value="1"' + (Number(k.active) ? ' selected' : '') + '>上架（可购买）</option>'
+      + '<option value="0"' + (!Number(k.active) ? ' selected' : '') + '>下架</option></select>')
+    + '<div class="foot"><button class="btn ghost" onclick="dlgPkgManage()">返回列表</button>'
+    + '<button class="btn" onclick="doPkgSave(' + (id || 0) + ')">保存</button></div>');
+}
+async function doPkgSave(id) {
+  const d = { id: id, name: document.getElementById('pkName').value,
+    price: document.getElementById('pkPrice').value, times: document.getElementById('pkTimes').value,
+    valid_days: document.getElementById('pkDays').value, items: document.getElementById('pkItems').value,
+    active: document.getElementById('pkActive').value };
+  try { await api('member_pkg_save', d); msg('卡项已保存', true); await dlgPkgManage(); await loadStats(); }
+  catch (e) { msg(e.message, false); }
+}
+
 /* 事件委托：表格与面板按钮都从这里走，不在内联 onclick 里拼字符串 */
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-act]');
@@ -361,10 +501,15 @@ document.addEventListener('click', async ev => {
     }
     else if (act === 'recharge') dlgRecharge();
     else if (act === 'consume') dlgConsume();
+    else if (act === 'refund') dlgRefund();
     else if (act === 'redeem') dlgRedeem();
     else if (act === 'adjust') dlgAdjust();
     else if (act === 'freeze') dlgStatus('frozen');
     else if (act === 'unfreeze') dlgStatus('active');
+    else if (act === 'close') dlgClose();
+    else if (act === 'pkgmanage') await dlgPkgManage();
+    else if (act === 'pkgrefund') dlgPkgRefund(id);
+    else if (act === 'pkgextend') dlgPkgExtend(id);
     else if (act === 'pkgbuy') {
       const pid = document.getElementById('pkgSel').value;
       const j = await api('member_pkg_buy', { patient_id: CUR, package_id: pid });
@@ -381,9 +526,14 @@ document.addEventListener('click', async ev => {
 document.getElementById('dlg').addEventListener('click', ev => { if (ev.target.id === 'dlg') closeDlg(); });
 
 /* 进页即加载：空关键词返回全部患者（有卡的排前面），
-   这样会员工作台一打开就有名单，不用先点一次查询。 */
+   这样会员工作台一打开就有名单，不用先点一次查询。
+   带 ?patient_id=N 时直接打开该会员详情——从收费/接诊页跳过来要能落到人身上，
+   否则跳过来还得再搜一次名字。 */
 loadStats();
 doSearch();
+const QS = new URLSearchParams(location.search);
+if (QS.get('patient_id')) openMember(Number(QS.get('patient_id')));
+if (QS.get('pkg')) dlgPkgManage();
 </script>
 </body>
 </html>
