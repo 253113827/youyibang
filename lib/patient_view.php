@@ -17,10 +17,13 @@ function patient_visits_brief(PDO $pdo, array $pids, int $days = 7, int $aiLen =
     if (!$pids) return [];
     $in = implode(',', array_fill(0, count($pids), '?'));
     /* INTERVAL 后面的天数直接拼整数（已 int 化），不走占位符：MySQL 对 INTERVAL ? DAY 的预处理支持不稳 */
+    /* 作废（cancelled）的不给患者看：一条没有诊断、没有处方的挂号记录，患者看了只会问
+       「这次到底算不算看过」。作废本来就是"没形成就诊"，不进入患者的就诊记录。 */
     $st = $pdo->prepare("SELECT v.id, v.registered_at, v.status, o.diagnosis, o.chief_complaint, o.present_illness,
         o.physical_exam, o.inspection, o.notes
         FROM visits v LEFT JOIN opd_records o ON o.visit_id = v.id
-        WHERE v.patient_id IN ($in) AND v.registered_at >= DATE_SUB(NOW(), INTERVAL " . max(1, $days) . " DAY)
+        WHERE v.patient_id IN ($in) AND v.status <> 'cancelled'
+          AND v.registered_at >= DATE_SUB(NOW(), INTERVAL " . max(1, $days) . " DAY)
         ORDER BY v.registered_at DESC LIMIT " . max(1, $limit));
     $st->execute($pids);
     $visits = clinical_dec_rows($st->fetchAll()); /* 诊断/主诉/现病史/查体/医嘱密文入库 */

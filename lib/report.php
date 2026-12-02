@@ -11,9 +11,14 @@ function report_agg_pdo(PDO $pdo, string $from, string $to, int $doctorId = 0): 
     $dw = $doctorId > 0 ? ' AND doctor_id=?' : '';
     /* 费用构成只统计已完成就诊（status='done'）：未完成（waiting/in_visit）的挂号费还没结算，
        算进去就会出现「挂号费比总收入还高」这种自相矛盾的数字——管理层第一眼就会问是不是算错了。
-       人次仍按全部就诊计（当天确实来过），另给已完成/未完成两个数，让"27 人次里有 2 个没走完"可解释。 */
+       人次仍按全部就诊计（当天确实来过），另给已完成/未完成两个数，让"27 人次里有 2 个没走完"可解释。
+       未完成口径必须显式写 waiting/in_visit，不能用「总数-已完成」：作废（cancelled）的挂号既没
+       完成也没在等，减出来的"未完成"会把已经放弃的挂号算成"还在等"，报表永远带着几个解释不清
+       的未完成数。 */
     $st = $pdo->prepare("SELECT COUNT(*) visits, COUNT(DISTINCT patient_id) pts,
         SUM(status='done') done_visits,
+        IFNULL(SUM(status IN ('waiting','in_visit')),0) unfinished_visits,
+        IFNULL(SUM(status='cancelled'),0) cancelled_visits,
         COALESCE(SUM(total_fee),0) revenue,
         COALESCE(SUM(CASE WHEN status='done' THEN reg_fee ELSE 0 END),0) reg,
         COALESCE(SUM(CASE WHEN status='done' THEN herb_fee ELSE 0 END),0) herb,
@@ -38,7 +43,9 @@ function report_agg_pdo(PDO $pdo, string $from, string $to, int $doctorId = 0): 
     $ch = $st->fetch() ?: [];
     $rv = (int)($r['revisit_cnt'] ?? 0);
     $doneVisits = (int)($r['done_visits'] ?? 0);
-    return ['visits' => $visits, 'done_visits' => $doneVisits, 'unfinished_visits' => $visits - $doneVisits,
+    $unfinished = (int)($r['unfinished_visits'] ?? 0);
+    return ['visits' => $visits, 'done_visits' => $doneVisits, 'unfinished_visits' => $unfinished,
+        'cancelled_visits' => (int)($r['cancelled_visits'] ?? 0),
         'patients' => (int)($r['pts'] ?? 0), 'revenue' => $revenue,
         'net_revenue' => fee_net($revenue, $refund), 'refund_cnt' => (int)($r['refund_cnt'] ?? 0),
         'refund_fee' => $refund, 'avg_fee' => $visits > 0 ? round($revenue / $visits, 2) : 0.0,

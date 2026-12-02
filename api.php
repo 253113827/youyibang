@@ -2320,6 +2320,10 @@ case 'appt_admin_book': {
 case 'appt_admin_list': {
     $d = $_GET['date'] ?? date('Y-m-d');
     appt_expire_lazy($pdo);   /* 翻到昨天的排期时，没来的必须已显示为过号 */
+    /* 挂起就诊惰性收口：跨天 ≥14 天的，有病历/处方的补完成、三样全空的作废。原先这类只在
+     * 联动自检里报一个数字、没有任何入口去处理，未结算挂号费就一直挂着（线上 22 条、1540 元）。
+     * 收口是事实修正，不写审计；写审计的是人工的 visit_close_stale / visit_void。 */
+    $sweep = visit_stale_sweep($pdo);
     $st = $pdo->prepare("SELECT * FROM appointments WHERE visit_date=? ORDER BY " . queue_rank());
     $st->execute([$d]);
     $rows = array_map('queue_row_ext', $st->fetchAll());
@@ -2340,7 +2344,7 @@ case 'appt_admin_list': {
     $ds['due'] = $due;
     $ds['show_rate'] = $due > 0 ? round($arrived / $due, 4) : 0.0;
     $ds['is_past'] = ($d < date('Y-m-d')) ? 1 : 0;
-    ok(['list' => $rows, 'timeout_min' => queue_timeout_min(), 'day_stats' => $ds]);
+    ok(['list' => $rows, 'timeout_min' => queue_timeout_min(), 'day_stats' => $ds, 'stale_swept' => $sweep]);
 }
 
 /* 屏显数据：公开接口（诊室外大屏无需登录），姓名脱敏；只给号、时段、状态与等待时长 */
@@ -3360,11 +3364,48 @@ case 'appt_check': {
     $fix = (string)($_GET['fix'] ?? $_POST['fix'] ?? '') === '1';
     $fixed = $fix ? appt_fix($pdo) : 0;
     $r = appt_check($pdo, 20);
+    /* 第 ④ 类不再只给一个数字：按判据分档（有病历/处方=能证明看过、三样全空=能证明没看、
+     * 收了钱没写病历=判不了），带未结算挂号费合计。处置走下面两条通道，不是"得人看"三个字
+     * 打发掉——22 条挂起就诊推给人，等于没人看。 */
+    $r['stale'] = visit_stale_report($pdo, 30);
     if ($fix) {
         $r['fixed'] = $fixed;
         /* 修复改了业务数据就必须留痕：谁在什么时候把哪几条预约标成完成，事后要能查 */
         if ($fixed > 0) audit_write('appt_fix', 'appointment', 'batch', ['summary' => "修复 $fixed 条悬空预约（关联就诊已完成）"]);
     }
+    ok($r);
+}
+/* 挂起就诊补完成：只收「有诊疗事实」的那批（病历或处方存在＝医生确实看过，缺的只是那一下点击）。
+ * 与人工点完成走同一条联动（visit_done_sync_appts），不会留下「就诊已诊、预约还挂在就诊中」。
+ * 不收的那批在 skipped 里逐条给理由——补完还得知道为什么没补。 */
+case 'visit_close_stale': {
+    require_perm('opd_edit');
+    $raw = (string)($_POST['ids'] ?? '');
+    $ids = [];
+    foreach (preg_split('/[,\s]+/', $raw) as $x) { $x = (int)$x; if ($x > 0) $ids[] = $x; }
+    if (!$ids) fail('没有指定要补完成就诊');
+    $r = visit_close_stale($pdo, $ids);
+    if ($r['closed'] > 0) {
+        audit_write('visit_close', 'visit', implode(',', $ids), [
+            'summary' => '补完成 ' . $r['closed'] . ' 条挂起就诊（有病历/处方为凭，跳过 ' . count($r['skipped']) . ' 条）',
+            'after' => ['closed' => $r['closed'], 'skipped' => $r['skipped']],
+        ]);
+    }
+    ok($r);
+}
+/* 作废挂起就诊：挂号了没看的那批。作废表示这次挂号没有形成就诊事实——既不算完成也不算
+ * 未完成，挂号费从账上抹掉，所以理由必填、必须留痕。有诊疗事实或已结算收费单的拒绝作废。 */
+case 'visit_void': {
+    require_perm('opd_edit');
+    $vid = (int)($_POST['visit_id'] ?? 0);
+    $reason = (string)($_POST['reason'] ?? '');
+    if ($vid <= 0) fail('缺少 visit_id');
+    try { $r = visit_void($pdo, $vid, $reason); }
+    catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    audit_write('visit_void', 'visit', (string)$vid, [
+        'visit_id' => $vid,
+        'summary' => '作废挂起就诊（放弃挂号费 ¥' . number_format($r['reg_fee'], 2, '.', '') . '）：' . $r['reason'],
+    ]);
     ok($r);
 }
 /* 审计链自检：审计表是"谁在什么时候改了什么"的唯一凭据。此前它是普通表——直接 UPDATE 一行改掉摘要、
@@ -5043,26 +5084,10 @@ case 'finish_visit': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);
     $pdo->prepare("UPDATE visits SET status='done', finished_at=NOW() WHERE id=?")->execute([$vid]);
-    /* 联动：该患者预约同步标记完成，避免预约横幅残留「就诊中」。
-     * ① 先按 appt_walkin 接诊时写回的 visit_id 精确标记——那才是「这一条预约」的凭据。
-     * ② 只有当这条就诊**根本没有关联预约**（患者直接挂号、没走预约）时才回退按手机号匹配，
-     *    且日期取就诊自己的挂号日期而不是 CURDATE()：23:50 挂号、00:10 完成时 CURDATE()
-     *    已是次日、预约日期是昨天，用 CURDATE() 永远匹配不上，预约就悬在「就诊中」。
-     *    回退段必须有这道"没有关联才回退"的闸：同手机号一天两条预约时，光靠 a.visit_id IS NULL
-     *    拦不住——那条没关联的预约照样会被带走，等于把没接诊的也标成完成。 */
-    $pdo->prepare("UPDATE appointments SET status='done', finished_at=NOW()
-        WHERE visit_id=? AND status IN ('pending','called','in_visit')")->execute([$vid]);
-    $lk = $pdo->prepare('SELECT COUNT(*) FROM appointments WHERE visit_id=?');
-    $lk->execute([$vid]);
-    if ((int)$lk->fetchColumn() === 0) {
-        $pdo->prepare("UPDATE appointments a
-            JOIN visits v ON v.id = ?
-            JOIN patients p ON p.id = v.patient_id
-            SET a.status='done', a.finished_at=NOW()
-            WHERE a.visit_id IS NULL AND a.phone = p.phone AND a.visit_date = DATE(v.registered_at)
-              AND a.status IN ('pending','called','in_visit')")
-            ->execute([$vid]);
-    }
+    /* 联动：该患者预约同步标记完成，避免预约横幅残留「就诊中」。逻辑在 lib/appt.php 的
+     * visit_done_sync_appts()——补完成（visit_close_stale）必须走同一条，否则两处各写一份
+     * 必然漂移，补完成那条会漏掉预约、造出新的「就诊已诊、预约还挂在就诊中」。 */
+    visit_done_sync_appts($pdo, $vid);
     $vi = $pdo->prepare('SELECT patient_id, clinic_id, total_fee FROM visits WHERE id=?'); $vi->execute([$vid]); $v = $vi->fetch() ?: [];
     webhook_emit_safe($pdo, 'visit.finished', ['visit_id' => $vid, 'patient_id' => (int)($v['patient_id'] ?? 0),
         'clinic_id' => (int)($v['clinic_id'] ?? 0), 'total_fee' => (float)($v['total_fee'] ?? 0)]);

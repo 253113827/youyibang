@@ -71,6 +71,7 @@ body { background:#f5f6f7; }
     <button class="btn primary sm" onclick="openAdminBook()">＋ 代录预约</button>
     <button class="btn outline sm" style="border-color:#1565c0;color:#1565c0" onclick="openImport()">📥 导入预约(拍照识别)</button>
     <button class="btn outline sm" onclick="apptCheck()">🔗 联动自检</button>
+    <button class="btn outline sm" style="border-color:#e65100;color:#e65100" onclick="openStale()">🩺 挂起就诊</button>
     <a class="btn outline sm" href="appointment.php" target="_blank">患者端</a>
   </div>
 
@@ -239,12 +240,20 @@ async function apptCheck() {
   if (!j) return alert('自检失败：接口无响应');
   if (!j.ok && j.error) return alert('自检失败：' + j.error);
   const m = j.mismatch_cnt | 0, d = j.dangling_cnt | 0, u = j.unlinked_cnt | 0, s = j.stale_visit_cnt | 0;
+  const st = j.stale || {};
+  /* 挂起就诊不再只报一个数字：按判据分三档给处置建议（能证明看过的可补完成、三样全空的可作废、
+     收了钱没写病历的判不了）。22 条挂起就诊推给"得人看"等于没人看。 */
+  const staleLine = '\n· 挂号日期已过、就诊仍未完成：' + s + ' 条'
+    + (st.cnt ? '（1-7 天 ' + (st.bucket.d1_7 | 0) + ' / 8-30 天 ' + (st.bucket.d8_30 | 0) + ' / 30 天以上 ' + (st.bucket.d30p | 0) + '）'
+      + '\n  可补完成 ' + (st.closeable | 0) + ' 条（有病历或处方为凭）、可作废 ' + (st.voidable | 0) + ' 条（病历/处方/收费单三样全空）'
+      + (st.ambiguous ? '、判不了 ' + (st.ambiguous | 0) + ' 条（收了钱却没写病历）' : '')
+      + '\n  其中未结算挂号费 ¥' + Number(st.unpaid_reg || 0).toFixed(2) + '——点「🩺 挂起就诊」处理' : '');
   if (m === 0) {
     return alert('联动自检通过：没有「就诊已完成但预约未完成」的预约。\n\n'
       + '参考（只报不自动修）：\n'
       + '· 日期已过仍挂叫号/就诊中：' + d + ' 条\n'
-      + '· 无关联就诊记录的旧预约：' + u + ' 条\n'
-      + '· 挂号日期已过、就诊仍未完成：' + s + ' 条');
+      + '· 无关联就诊记录的旧预约：' + u + ' 条'
+      + staleLine);
   }
   if (!confirm('发现 ' + m + ' 条「就诊已完成但预约未完成」的预约。\n\n'
       + '修复只动关联就诊确实已完成的那批，其余照报。现在修复？')) return;
@@ -253,6 +262,84 @@ async function apptCheck() {
   if (!j2) return alert('修复失败：接口无响应');
   alert('已修复 ' + (j2.fixed | 0) + ' 条。\n剩余：联动漏 ' + (j2.mismatch_cnt | 0) + ' 条、悬空 ' + (j2.dangling_cnt | 0) + ' 条。');
   load();
+}
+/* ===== 挂起就诊：判据分档 + 两条收口通道 =====
+   一条跨天仍未完成的挂号，光看数字判不出「患者没看完」还是「没人点完成」。判据就在库里：
+   有病历/处方＝确实看过（补完成，走与人工点完成相同的预约联动）；病历/处方/收费单三样全空
+   且挂号费未收＝挂号了没看（作废，放弃挂号费）；收了钱却没写病历＝判不了，留给人看。 */
+let _staleRows = [];
+async function openStale() {
+  const j = await fetch(A + 'appt_check', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) return alert('读取失败：' + ((j && j.error) || '接口无响应'));
+  const st = j.stale || {};
+  _staleRows = st.rows || [];
+  const b = st.bucket || {};
+  $('staleSum').innerHTML = '共 <b>' + (st.cnt | 0) + '</b> 条：1-7 天 ' + (b.d1_7 | 0)
+    + ' 条、8-30 天 ' + (b.d8_30 | 0) + ' 条、30 天以上 ' + (b.d30p | 0) + ' 条。'
+    + ' 可补完成 <b style="color:#00b578">' + (st.closeable | 0) + '</b> 条、可作废 <b style="color:#e65100">' + (st.voidable | 0) + '</b> 条'
+    + (st.ambiguous ? '、判不了 ' + (st.ambiguous | 0) + ' 条（收了钱却没写病历）' : '')
+    + '。未结算挂号费合计 <b>¥' + Number(st.unpaid_reg || 0).toFixed(2) + '</b>';
+  $('staleBody').innerHTML = _staleRows.length ? _staleRows.map(v => {
+    const fact = v.closeable
+      ? '<span style="color:#00b578">有病历 ' + v.has_record + ' 篇、处方 ' + v.has_rx + ' 张</span>'
+      : (v.voidable ? '<span style="color:#e65100">病历/处方/收费单三样全空</span>'
+        : '<span style="color:#8a6d1a">已结算收费单，但没有病历——判不了</span>');
+    const ops = v.closeable ? `<button class="b-done" onclick="staleClose(${v.id})">✅ 补完成</button>`
+      : (v.voidable ? `<button class="b-ns" style="background:#ffe9d9;color:#e65100" onclick="staleVoid(${v.id},'${jsq(v.name)}')">🗑 作废</button>` : '<span style="color:#99a1ad;font-size:12px">留给人看</span>');
+    return `<tr><td data-l="患者">${esc(v.name)}</td>
+      <td data-l="挂号时间">${esc(String(v.registered_at).slice(0, 16))}</td>
+      <td data-l="挂起">${v.days} 天</td>
+      <td data-l="原状态">${esc(v.status === 'in_visit' ? '就诊中' : '待诊')}</td>
+      <td data-l="判据">${fact}</td>
+      <td data-l="挂号费">¥${Number(v.reg_fee || 0).toFixed(2)}${v.pay_status === 'paid' ? '（已收）' : ''}</td>
+      <td data-l="操作" class="ops">${ops}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" style="color:#99a1ad">没有挂起就诊</td></tr>';
+  $('staleCloseAll').style.display = (st.closeable | 0) > 0 ? '' : 'none';
+  $('staleVoidAll').style.display = (st.voidable | 0) > 0 ? '' : 'none';
+  $('staleCloseAll').textContent = '✅ 补完成全部可补的（' + (st.closeable | 0) + ' 条）';
+  $('staleVoidAll').textContent = '🗑 作废全部可作废的（' + (st.voidable | 0) + ' 条）';
+  $('mStale').classList.add('show');
+}
+async function staleClose(id) {
+  const fd = new FormData(); fd.append('ids', id);
+  const j = await fetch(A + 'visit_close_stale', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) return alert('补完成失败：' + ((j && j.error) || '接口无响应'));
+  if (j.closed | 0) alert('已补完成 ' + (j.closed | 0) + ' 条（预约已同步标记完成）');
+  else alert('未补完成：' + Object.values(j.skipped || {}).join('；'));
+  openStale(); load();
+}
+async function staleCloseAll() {
+  const ids = _staleRows.filter(v => v.closeable).map(v => v.id);
+  if (!ids.length) return;
+  if (!confirm('补完成 ' + ids.length + ' 条挂起就诊？\n\n只收有病历或处方为凭的那批——医生确实看过，缺的只是那一下点击。')) return;
+  const fd = new FormData(); fd.append('ids', ids.join(','));
+  const j = await fetch(A + 'visit_close_stale', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) return alert('补完成失败：' + ((j && j.error) || '接口无响应'));
+  alert('已补完成 ' + (j.closed | 0) + ' 条' + (Object.keys(j.skipped || {}).length ? '，跳过 ' + Object.keys(j.skipped).length + ' 条' : ''));
+  openStale(); load();
+}
+async function staleVoid(id, name) {
+  const why = prompt('作废「' + name + '」这次挂号——作废会放弃这笔挂号费，理由必填（事后要能解释凭什么说这个人没看）：', '挂号后未就诊');
+  if (why === null) return;
+  const fd = new FormData(); fd.append('visit_id', id); fd.append('reason', why);
+  const j = await fetch(A + 'visit_void', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+  if (!j || !j.ok) return alert('作废失败：' + ((j && j.error) || '接口无响应'));
+  alert('已作废，放弃挂号费 ¥' + Number(j.reg_fee || 0).toFixed(2));
+  openStale(); load();
+}
+async function staleVoidAll() {
+  const ids = _staleRows.filter(v => v.voidable).map(v => v.id);
+  if (!ids.length) return;
+  const why = prompt('作废 ' + ids.length + ' 条挂号了没看的就诊？\n\n作废会放弃这些挂号费，理由必填：', '跨天仍未就诊，且无病历/处方/收费单');
+  if (why === null) return;
+  let done = 0, failMsg = [];
+  for (const id of ids) {
+    const fd = new FormData(); fd.append('visit_id', id); fd.append('reason', why);
+    const j = await fetch(A + 'visit_void', { method: 'POST', body: fd }).then(r => r.json()).catch(() => null);
+    if (j && j.ok) done++; else failMsg.push((j && j.error) || '接口无响应');
+  }
+  alert('已作废 ' + done + ' 条' + (failMsg.length ? '，失败 ' + failMsg.length + ' 条：' + failMsg[0] : ''));
+  openStale(); load();
 }
 async function showRemind() {
   const r = await fetch(A + 'appt_remind_list&date=' + $('d').value); const j = await r.json();
@@ -335,6 +422,8 @@ try {
 } catch (e) {}
 loadSlots(); load();
 setInterval(load, 30000);
+/* ?stale=1 直接展开挂起就诊面板：给一个可复现的落点（截图、交接口头交代"看这个"都能用） */
+try { if (new URLSearchParams(location.search).get('stale') === '1') openStale(); } catch (e) {}
 </script>
 
 <div class="modal" id="mAdmin">
@@ -385,6 +474,25 @@ setInterval(load, 30000);
     <h3 style="font-size:16px;margin-bottom:10px">📨 诊前提醒（<span id="remindDate"></span> 预约患者）</h3>
     <div id="remindBody" style="max-height:60vh;overflow:auto"></div>
     <div style="text-align:right;margin-top:10px"><button class="btn gray sm" onclick="document.getElementById('mRemind').classList.remove('show')">关闭</button></div>
+  </div>
+</div>
+
+<div class="modal" id="mStale">
+  <div class="mbox" style="width:min(820px,96vw)">
+    <h3 style="font-size:16px;margin-bottom:6px">🩺 挂起就诊（挂号日期已过、仍未完成）</h3>
+    <div style="font-size:12px;color:#66707a;margin-bottom:8px">判据在库里：有病历/处方＝确实看过（补完成）；病历、处方、收费单三样全空＝挂号了没看（作废）。作废会放弃这笔挂号费，所以要写理由。</div>
+    <div id="staleSum" style="font-size:13px;color:#4a5568;background:#f7f9fc;border:1px solid #e3e9f2;border-radius:8px;padding:8px 10px;margin-bottom:8px"></div>
+    <div style="max-height:50vh;overflow:auto">
+      <table class="atab" style="box-shadow:none">
+        <thead><tr><th>患者</th><th>挂号时间</th><th>挂起</th><th>原状态</th><th>判据</th><th>挂号费</th><th>操作</th></tr></thead>
+        <tbody id="staleBody"></tbody>
+      </table>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end">
+      <button class="btn gray sm" onclick="document.getElementById('mStale').classList.remove('show')">关闭</button>
+      <button class="btn outline sm" id="staleCloseAll" onclick="staleCloseAll()">✅ 补完成全部可补的</button>
+      <button class="btn outline sm" id="staleVoidAll" style="border-color:#e65100;color:#e65100" onclick="staleVoidAll()">🗑 作废全部可作废的</button>
+    </div>
   </div>
 </div>
 </body>

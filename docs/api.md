@@ -2231,7 +2231,7 @@ ABC 的移动端是按角色给「手机上最常干的那几件事」。本项�
 |---|---|---|
 | `fee_selfcheck` | `report_view` | 库内金额一致性自检：就诊合计与费用构成不符的行数（`visit_mismatch`）、处方表金额与「单价×数量×剂数」重算不符的行数（`rx_mismatch`），附前 20 条明细；`ok` 为真表示无错账 |
 | `charge_check` | `report_view` | 收费单快照自检（收款侧）：应收≠明细合计的收费单数（`order_mismatch`，含 `no_items` 标记的无明细裸单）、明细金额≠单价×数量的行数（`item_mismatch`）、已收单 `paid−change_amt≠total` 的行数（`paid_mismatch`），各附前 20 条明细；未收单不查第三项；`ok` 为真表示快照自洽 |
-| `appt_check` | `report_view` | 预约与就诊联动自检：就诊已完成但预约仍挂在待诊/叫号/就诊中（`mismatch_cnt`，即联动漏了）、预约日期已过仍挂叫号/就诊中（`dangling_cnt`，跨零点完成那类落在这里）、状态已变但没有 `visit_id` 的旧数据（`unlinked_cnt`）、挂号日期已过就诊仍未完成（`stale_visit_cnt`，只报不修）。带 `fix=1` 时先做保守修复（只把「关联就诊确实已完成」的标成完成，一次就诊只修一条预约）再返回修复后的自检结果，`fixed` 为修复条数，修复量大于 0 时写一条 `appt_fix` 审计 |
+| `appt_check` | `report_view` | 预约与就诊联动自检：就诊已完成但预约仍挂在待诊/叫号/就诊中（`mismatch_cnt`，即联动漏了）、预约日期已过仍挂叫号/就诊中（`dangling_cnt`，跨零点完成那类落在这里）、状态已变但没有 `visit_id` 的旧数据（`unlinked_cnt`）、挂号日期已过就诊仍未完成（`stale_visit_cnt`）。第 ④ 类另给 `stale` 分档明细：`{cnt, bucket:{d1_7,d8_30,d30p}, closeable, voidable, ambiguous, unpaid_reg, rows}`——按病历/处方/已结算收费单三样判据分成「可补完成」「可作废」「判不了」三档，并给出未结算挂号费合计。带 `fix=1` 时先做保守修复（只把「关联就诊确实已完成」的标成完成，一次就诊只修一条预约）再返回修复后的自检结果，`fixed` 为修复条数，修复量大于 0 时写一条 `appt_fix` 审计 |
 | `sec_headers_check` | `sec_view` | 安全响应头自检：读本次响应真正发出的头（`headers_list`），逐条比对 `nosniff`/`SAMEORIGIN`/`same-origin`/CSP `default-src 'self'` 的期望口径，返回每组样本的期望/实际/通过与 `sent_count`；`ok` 为真表示四个头都在且口径未退化 |
 
 返回示例（修复后）：
@@ -3094,3 +3094,44 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - 到店但没人点「到店」的会被判爽约——流程问题；`appointments` 的 `noshow` 暂无纠正通道（只能重新排队），当前不扩大改动面。
 - 不处理跨天的 `in_visit`（那是病历完整性，不是爽约）。
 - 批量流转会改动真实数据：若库里有多年 `pending`，上线前先看一眼，别把"历史导入没跑完"的数据判成爽约。
+
+---
+
+## 第六十八章　挂起就诊：判据分化与两条收口通道
+
+### `appt_check` 第 ④ 类升级为分档判据
+
+`stale` 子对象：`{cnt, rows, bucket:{d1_7,d8_30,d30p}, closeable, voidable, ambiguous, unpaid_reg}`。逐条带 `has_record/has_rx/paid_order/pay_status` 与判决 `closeable/voidable/ambiguous`。
+
+判据是库里的三张表，不是人的主观判断：
+
+- **可补完成**（`closeable`）：有病历或处方＝医生确实看过，缺的只是那一下点击。
+- **可作废**（`voidable`）：病历、处方、已结算收费单三样全空，且挂号费未收款。
+- **判不了**（`ambiguous`）：收了钱却没写病历——补完成无凭据、作废会抹掉已收的钱，留给人。
+
+线上实测：`cnt=22, bucket={d1_7:3,d8_30:19,d30p:0}, closeable=7, voidable=15, ambiguous=0, unpaid_reg=1540.00`。
+
+### `visit_close_stale`（`POST`，权限 `opd_edit`）
+
+参数 `ids`（逗号分隔的就诊 id）。只收 `closeable` 那批，走与 `finish_visit` 相同的预约联动（`visit_done_sync_appts`），返回 `{closed, skipped}`；`skipped` 逐条给理由（"没有病历或处方，补完成无凭据（该作废）"）。`closed>0` 写一条 `visit_close` 审计。
+
+### `visit_void`（`POST`，权限 `opd_edit`）
+
+参数 `visit_id` + `reason`（**必填**）。三道闸全过才作废：无诊疗事实、无已结算收费单、挂号费未收款；否则返回错误说明该走哪条路（"有病历/处方，应补完成"／"已结算或已收款，作废会抹掉已收的钱"）。成功后就诊变 `cancelled`，返回 `{void, reason, reg_fee}`，写一条 `visit_void` 审计（摘要含放弃的挂号费金额）。
+
+### `appt_admin_list` 挂惰性收口
+
+`visit_stale_sweep($pdo)`：跨天 ≥14 天的按判据自动分两路——有诊疗事实的补完成、三样全空且未结算的作废、判不了的原地不动。返回 `stale_swept: {closed, voided, seen}`。**惰性收口是事实修正，不写审计**；写审计的是上面两条人工动作。
+
+### 口径变化
+
+- `visits.status` 枚举加 `cancelled`（作废）。作废既不算完成也不算未完成。
+- `report_agg` 的 `unfinished_visits` 改为显式 `SUM(status IN ('waiting','in_visit'))`，不再用"总数 − 已完成"减；新增 `cancelled_visits`。三项相加等于 `visits`（人次仍按全部挂号计——作废的挂号也是人到了店里）。线上 2026-11 全月复算：`visits=206, done=191, unfinished=3, cancelled=12`。
+- `patient_visits_brief` 排除 `cancelled`：一条没有诊断、没有处方的记录，患者看了只会困惑。患者端标签为「未就诊」。
+- **末次就诊口径不改**：`MAX(registered_at)` 仍取全部就诊——作废的就诊日期仍是"人来了店里"的日子，沉睡/流失判定问的是"多久没来店"。刻意不改，不是漏改。
+
+### 验收
+
+- `scripts/t_stale.php`（造三条跨天挂起就诊：有处方／三样全空／有已结算收费单）→ sweep 后分别 `done`/`cancelled`/`waiting`（`ambiguous=1`），再跑一次 `closed=0, voided=0`，跑完自清理，输出 `OK`。
+- 线上收口：`{closed:7, voided:12, seen:19}`，残留 `waiting` 3 条、`cancelled` 12 条、跨天 `in_visit` 0 条，挂起未结算挂号费 1540.00 → 410.00；作废的 12 条三样仍全空。
+- 页面 `?stale=1` 目检面板：分档汇总、未结算金额、逐条判据与按钮均正确。

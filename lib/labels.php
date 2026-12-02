@@ -33,12 +33,15 @@ function labels_role(string $role): string {
     return $m[$role] ?? $role;
 }
 
-/* 就诊状态（内部口径：接诊页、接口、审计、收费/发药引用） */
+/* 就诊状态（内部口径：接诊页、接口、审计、收费/发药引用）
+ * 作废是第四种事实：挂号了但没形成就诊（无病历/处方/收费单）。没有它，那批挂号只能永远
+ * 挂着或被人强行标完成——两种都在说谎。 */
 function labels_visit_map(): array {
     return [
-        'waiting'  => '待诊',
-        'in_visit' => '就诊中',
-        'done'     => '已诊',
+        'waiting'   => '待诊',
+        'in_visit'  => '就诊中',
+        'done'      => '已诊',
+        'cancelled' => '作废',
     ];
 }
 
@@ -47,12 +50,14 @@ function labels_visit(string $st): string {
     return $m[$st] ?? $st;
 }
 
-/* 就诊状态（患者端口径：不用「已诊」这种内部术语） */
+/* 就诊状态（患者端口径：不用「已诊」这种内部术语）
+ * 作废对患者说「未就诊」——「作废」是内部记账用语，患者看不懂，也不该看到一条"作废的就诊" */
 function labels_visit_patient_map(): array {
     return [
-        'waiting'  => '待诊',
-        'in_visit' => '就诊中',
-        'done'     => '已完成',
+        'waiting'   => '待诊',
+        'in_visit'  => '就诊中',
+        'done'      => '已完成',
+        'cancelled' => '未就诊',
     ];
 }
 

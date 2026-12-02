@@ -796,7 +796,7 @@ CREATE TABLE IF NOT EXISTS `visits` (
   `case_id` int(11) DEFAULT NULL,
   `doctor_id` int(11) NOT NULL DEFAULT '1',
   `doctor_name_snap` varchar(32) NOT NULL DEFAULT '' COMMENT '接诊医生姓名快照（写入时的名字，不随改名变化）',
-  `status` enum('waiting','in_visit','done') NOT NULL DEFAULT 'waiting',
+  `status` enum('waiting','in_visit','done','cancelled') NOT NULL DEFAULT 'waiting',
   `reg_fee` decimal(8,2) NOT NULL DEFAULT '0.00',
   `registered_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `finished_at` datetime DEFAULT NULL,
@@ -814,7 +814,8 @@ CREATE TABLE IF NOT EXISTS `visits` (
   KEY `doctor_id` (`doctor_id`,`status`,`registered_at`),
   KEY `idx_patient_date` (`patient_id`,`registered_at`),
   KEY `idx_source` (`source`),
-  KEY `idx_pay_status` (`pay_status`,`registered_at`)
+  KEY `idx_pay_status` (`pay_status`,`registered_at`),
+  KEY `idx_status_reg` (`status`,`registered_at`)
 ) ENGINE=InnoDB AUTO_INCREMENT=6531 DEFAULT CHARSET=utf8mb4;
 
 -- ========== 初始字典数据与幂等补列（原有内容保留） ==========

@@ -308,13 +308,15 @@ echo "== 14. 预约与就诊联动 =="
 # 写回的 visit_id，日期取的又是"今天"。23:50 挂号、00:10 完成时 CURDATE() 已是次日，预约日期是
 # 昨天，条件永远不成立——预约就悬在「就诊中」，横幅一直显示有人正在就诊。同手机号一天两条预约
 # 时按手机号更新还会把没接诊的那条也标完成。
-if ! grep -q "WHERE visit_id=? AND status IN ('pending','called','in_visit')" api.php; then bad "finish_visit 未按 visit_id 精确标记预约（联动漏）"; else ok "finish_visit 先按 visit_id 精确标记预约"; fi
-if [ "$(grep -c 'a.visit_date = CURDATE()' api.php)" = "0" ]; then ok "预约联动日期取就诊自身挂号日（不用 CURDATE()）"; else bad "预约联动仍在用 CURDATE()（跨零点匹配不上）"; fi
-if grep -q "a.visit_date = DATE(v.registered_at)" api.php; then ok "回退匹配按就诊挂号日期（跨零点可对上）"; else bad "回退匹配未取就诊挂号日期"; fi
+# 联动实现自第六十八章起收进 lib/appt.php 的 visit_done_sync_appts()（finish_visit 与补完成
+# 共用一份，避免两处各写一份漂移）。断言随之改看那个文件——检查的是"口径在哪"，不是"在哪个文件"。
+if ! grep -q "WHERE visit_id=? AND status IN ('pending','called','in_visit')" lib/appt.php; then bad "finish_visit 未按 visit_id 精确标记预约（联动漏）"; else ok "finish_visit 先按 visit_id 精确标记预约"; fi
+if [ "$(grep -c 'a.visit_date = CURDATE()' api.php lib/appt.php | awk -F: '{s+=$2} END{print s}')" = "0" ]; then ok "预约联动日期取就诊自身挂号日（不用 CURDATE()）"; else bad "预约联动仍在用 CURDATE()（跨零点匹配不上）"; fi
+if grep -q "a.visit_date = DATE(v.registered_at)" lib/appt.php; then ok "回退匹配按就诊挂号日期（跨零点可对上）"; else bad "回退匹配未取就诊挂号日期"; fi
 # 回退段必须有"该就诊没有关联预约才回退"的闸，否则同手机号一天两条预约时，没接诊的那条也会被带走
 # 用 grep -F（固定串）而不是默认正则：模式里带 () 时，不同 grep 实现对括号的处理不一致，
 # 实测 toybox grep 会把 "COUNT(*)" 判成不匹配、GNU grep 又匹配——检查项自己先得稳。
-if grep -qF "SELECT COUNT(*) FROM appointments WHERE visit_id=?" api.php && grep -qF "fetchColumn() === 0" api.php; then ok "回退匹配有「无关联才回退」闸（不二次带走）"; else bad "回退匹配缺闸（同手机号另一条会被带走）"; fi
+if grep -qF "SELECT COUNT(*) FROM appointments WHERE visit_id=?" lib/appt.php && grep -qF "fetchColumn() === 0" lib/appt.php; then ok "回退匹配有「无关联才回退」闸（不二次带走）"; else bad "回退匹配缺闸（同手机号另一条会被带走）"; fi
 # 自检/修复只许有一份实现；修复只修"能证明"的（关联就诊已完成）
 if [ -f lib/appt.php ] && [ "$(grep -rn 'function appt_check' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ] && [ "$(grep -rn 'function appt_fix' --include=*.php . | grep -v "/_bak" | wc -l | tr -d ' ')" = "1" ]; then ok "预约联动自检/修复唯一实现（lib/appt.php）"; else bad "预约联动自检/修复存在第二份实现或缺实现"; fi
 if grep -q "WHERE a.status IN ('pending','called','in_visit') AND v.status = 'done'" lib/appt.php; then ok "修复只动已完成的就诊（不把没点完成的强行标完成）"; else bad "修复口径不明（可能虚高完成率）"; fi
@@ -1472,6 +1474,54 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 流转后不该再有"过去日期还停在待诊/叫号中"的记录
     LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM appointments WHERE status IN (\"pending\",\"called\") AND visit_date<CURDATE()")->fetchColumn();' 2>/dev/null)
     if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在待诊」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在待诊"; fi
+fi
+
+echo "== 55. 挂起就诊判据分化与两条收口通道（只报不修＝没找判据）=="
+# appt_check 第 ④ 类原先「只报不修」，理由是"是患者没看完还是没人点完成，得人看"。但判据就在库里：
+# 有没有病历、处方、已结算收费单。三样全空=挂号了没看，有病历/处方=看过只是没点完成。
+if grep -qF 'function visit_stale_facts(PDO $pdo, int $vid): array' lib/appt.php && grep -qF "'closeable' => \$hasFact ? 1 : 0" lib/appt.php && grep -qF "'ambiguous' => (!\$hasFact && !\$voidable) ? 1 : 0" lib/appt.php; then ok "判据函数在位（有诊疗事实可补完成／三样全空可作废／收了钱没写病历判不了）"; else bad "缺 visit_stale_facts 或三档判决不全"; fi
+if grep -qF 'function visit_stale_report(PDO $pdo, int $limit = 50): array' lib/appt.php && grep -qF "'unpaid_reg' => round(\$unpaid, 2)" lib/appt.php && grep -qF "'d1_7' => 0, 'd8_30' => 0, 'd30p' => 0" lib/appt.php; then ok "分档清单在位（按挂起天数分档 + 未结算挂号费合计）"; else bad "缺分档清单或未结算金额"; fi
+# 作废比挂着更狠：挂着只是没结案，作废是把事实抹掉，三道闸少一道就可能作废错
+if grep -qF "'该就诊有病历/处方，说明确实看过——应补完成，不该作废'" lib/appt.php && grep -qF "'该就诊已结算收费单或挂号费已收款，作废会抹掉已收的钱'" lib/appt.php && grep -qF "'作废必须写明理由（作废会放弃这笔挂号费）'" lib/appt.php; then ok "作废三道闸在位（无事实／无已结算收费单／未收款 + 理由必填）"; else bad "作废闸不全（可能把看过或收过钱的写成作废）"; fi
+if grep -qF 'function visit_close_stale(PDO $pdo, array $ids): array' lib/appt.php && grep -qF "'没有病历或处方，补完成无凭据（该作废）'" lib/appt.php; then ok "补完成只收有凭据的（跳过时逐条给理由，不硬标完成）"; else bad "补完成没有凭据闸（会把没写病历的也标成完成）"; fi
+if grep -qF 'function visit_stale_sweep(PDO $pdo, int $days = 14): array' lib/appt.php && grep -qF 'visit_stale_sweep($pdo);' api.php; then ok "惰性收口在位并挂在叫号台读入口（判不了的原地不动）"; else bad "缺惰性收口或没有入口"; fi
+# 补完成必须走与人工点完成相同的预约联动，否则会造出「就诊已诊、预约还挂在就诊中」
+if grep -qF 'function visit_done_sync_appts(PDO $pdo, int $vid): int' lib/appt.php && [ "$(grep -cF 'visit_done_sync_appts($pdo,' api.php lib/appt.php | awk -F: '{s+=$2} END{print s}')" -ge 2 ]; then ok "预约联动单一实现（finish_visit 与补完成共用，不各写一份）"; else bad "预约联动存在两份实现或补完成漏了联动"; fi
+if grep -qF "enum('waiting','in_visit','done','cancelled')" sql/migrate_visit_cancelled.sql && grep -qF "enum('waiting','in_visit','done','cancelled')" db.sql && grep -qF 'idx_status_reg' sql/migrate_visit_cancelled.sql && grep -qF 'idx_status_reg' db.sql; then ok "作废状态与 (status,registered_at) 索引都进迁移与基线（status 原非前导列）"; else bad "缺作废状态或索引未同步基线"; fi
+if grep -qF "IFNULL(SUM(status IN ('waiting','in_visit')),0) unfinished_visits" lib/report.php && ! grep -qF "'unfinished_visits' => \$visits - \$doneVisits" lib/report.php; then ok "报表未完成口径显式枚举（不能用总数−已完成减，否则作废被算成还在等）"; else bad "报表未完成口径仍按减法算"; fi
+if grep -qF 'cancelled_visits' lib/report.php && grep -qF "AND v.status <> 'cancelled'" lib/patient_view.php; then ok "作废单列且不进患者端就诊记录（没有诊断的记录只会让患者困惑）"; else bad "缺 cancelled_visits 或患者端未排除作废"; fi
+if grep -qF "'cancelled' => '作废'" lib/labels.php && grep -qF "'cancelled' => '未就诊'" lib/labels.php; then ok "两张标签表都补了作废（患者端说「未就诊」不说内部术语）"; else bad "标签表缺作废"; fi
+if grep -qF 'id="mStale"' appointment_admin.php && grep -qF 'function staleCloseAll' appointment_admin.php && grep -qF 'function staleVoidAll' appointment_admin.php && grep -qF "get('stale') === '1'" appointment_admin.php; then ok "页面有挂起就诊面板与两条通道按钮（?stale=1 可复现落点）"; else bad "页面缺面板或按钮"; fi
+if grep -qF "case 'visit_close_stale'" api.php && grep -qF "case 'visit_void'" api.php && grep -qF "audit_write('visit_void'" api.php; then ok "两条人工通道都有接口且作废留痕"; else bad "缺 visit_close_stale / visit_void 接口或审计"; fi
+if grep -qF '第六十八章' docs/architecture.md; then ok "架构文档有本章"; else bad "架构文档缺本章"; fi
+if grep -qF '挂起就诊' docs/api.md && grep -qF 'unpaid_reg' docs/api.md; then ok "接口文档写清判据与两条通道"; else bad "接口文档缺本章"; fi
+if grep -qF '挂起就诊' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：造三条跨天挂起就诊（有处方／三样全空／有已结算收费单），跑一次惰性收口，
+    # 期望 done／cancelled／仍 waiting（判不了的不能动），再跑一次幂等。跑完自清理。
+    ST=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_stale.php 2>/dev/null)
+    case "${ST:-x}" in
+        OK) ok "线上三种判据各走各的路（补完成／作废／判不了原地不动，且幂等）" ;;
+        NOSAMPLE) ok "线上无患者样本，判据口径已写进代码" ;;
+        *) bad "线上判据分流不对（${ST:-空}）" ;;
+    esac
+    # 收口后不该还有"跨天 ≥14 天、判据成立却没被收"的残留（判不了的不算）
+    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; visit_stale_sweep(db()); $r=visit_stale_report(db(),200); $n=0; foreach($r["rows"] as $x){ if($x["days"]>=14 && ($x["closeable"]||$x["voidable"])) $n++; } echo $n;' 2>/dev/null)
+    if [ "${LE:-x}" = "0" ]; then ok "线上无「≥14 天且判据成立却没收口」的挂起残留"; else bad "线上仍有 ${LE:-?} 条可收口却没收"; fi
+    # 口径自洽：已完成+未完成+作废 必须等于人次（作废不能减人次，也不能混进未完成）
+    RP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/report.php"; $p=db(); $m=(string)$p->query("SELECT DATE_FORMAT(MIN(registered_at),\"%Y-%m\") FROM visits WHERE status=\"cancelled\"")->fetchColumn(); if(!$m){ echo "NOSAMPLE"; exit; } $from=$m . "-01"; $to=date("Y-m-d", strtotime($from . " +1 month -1 day")); $r=report_agg_pdo($p,$from,$to); $sum=(int)$r["done_visits"]+(int)$r["unfinished_visits"]+(int)$r["cancelled_visits"]; echo $sum===(int)$r["visits"] ? "OK" : "BAD:" . $sum . "/" . $r["visits"];' 2>/dev/null)
+    case "${RP:-x}" in
+        OK) ok "线上报表三项相加等于人次（作废单列、未完成不用减法）" ;;
+        NOSAMPLE) ok "线上无作废样本，口径已写进代码" ;;
+        *) bad "线上报表口径不自洽（${RP:-空}）" ;;
+    esac
+    # 患者端不该看到作废的就诊：挑一个既有作废又有正常就诊的患者，作废条数必须为 0
+    PV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/patient_view.php"; $p=db(); $pid=(int)$p->query("SELECT v.patient_id FROM visits v WHERE v.status=\"cancelled\" AND EXISTS (SELECT 1 FROM visits w WHERE w.patient_id=v.patient_id AND w.status=\"done\" AND w.registered_at>=DATE_SUB(CURDATE(), INTERVAL 400 DAY)) LIMIT 1")->fetchColumn(); if(!$pid){ echo "NOSAMPLE"; exit; } $b=patient_visits_brief($p,[$pid],400,160,500); $n=0; foreach($b as $x){ if((string)$x["status"]==="cancelled") $n++; } echo (count($b)>0 && $n===0) ? "OK" : "BAD:" . count($b) . "/" . $n;' 2>/dev/null)
+    case "${PV:-x}" in
+        OK) ok "线上患者端就诊记录已剔除作废（同一患者仍有正常就诊）" ;;
+        NOSAMPLE) ok "线上无「既作废又正常就诊」的患者样本，过滤口径已写进代码" ;;
+        *) bad "线上患者端仍显示作废就诊（${PV:-空}）" ;;
+    esac
 fi
 
 echo
