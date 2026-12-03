@@ -1528,8 +1528,9 @@ fi
 
 echo "== 56. 透明解密与 SQL 等值比较（密文比对永远不命中，且不报错）=="
 # 三处落点都必须改成盲索引对盲索引。用 grep -F（固定串）避免正则对括号/空格的解释差异。
-if grep -qF 'SELECT a.id, a.phone_h, a.visit_date FROM appointments a' lib/appt.php && grep -qF 'WHERE p.phone_h = ? AND DATE(v.registered_at) = ? AND v.status' lib/appt.php; then ok "appt_fix 旧数据段取盲索引并按盲索引匹配"; else bad "appt_fix 旧数据段仍在比密文列"; fi
-if grep -qF 'WHERE a.visit_id IS NULL AND a.phone_h = p.phone_h AND p.phone_h <>' lib/appt.php; then ok "就诊完成回退段按盲索引匹配且有空索引闸"; else bad "回退段仍在比密文列或缺空索引闸"; fi
+# 第 71 章把「没关联」判据换成 ref_visit_unlinked_sql()（挂空引用也算没关联），字面串随之变了。
+if grep -qF 'SELECT a.id, a.phone_h, a.visit_date, a.visit_id FROM appointments a' lib/appt.php && grep -qF 'ref_visit_unlinked_sql(' lib/appt.php && grep -qF 'WHERE p.phone_h = ? AND DATE(v.registered_at) = ? AND v.status' lib/appt.php; then ok "appt_fix 旧数据段取盲索引并按盲索引匹配（判据含挂空引用）"; else bad "appt_fix 旧数据段仍在比密文列"; fi
+if grep -qF 'ref_visit_unlinked_sql(' lib/appt.php && grep -qF 'AND a.phone_h = p.phone_h AND p.phone_h <>' lib/appt.php; then ok "就诊完成回退段按盲索引匹配且有空索引闸"; else bad "回退段仍在比密文列或缺空索引闸"; fi
 if grep -qF 'WHERE name_h=? AND visit_date=DATE(?)' api.php && grep -qF 'p.id pid, p.name, p.name_h, p.gender' api.php; then ok "挂号条号位按姓名盲索引匹配（print_visit_base 补取 name_h）"; else bad "挂号条仍在拿明文姓名比密文列"; fi
 if grep -qF 'a.phone = p.phone' scripts/t_phone_h.php && grep -qF 'a.phone_h = p.phone_h' scripts/t_phone_h.php; then ok "行为脚本含反向对照（密文等值必须命中 0）与正向盲索引断言"; else bad "行为脚本缺反向对照，验不出「换成盲索引才有意义」"; fi
 if grep -qF '第六十九章' docs/architecture.md && grep -qF '盲索引' docs/api.md && grep -qF '密文比对永远不命中' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
@@ -1590,6 +1591,44 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         0) ok "线上两本账相等（总账/流水/批次/负数四项计数全 0）" ;;
         NODATA) ok "线上自检无数据，口径已写进代码" ;;
         *) bad "线上两本账仍差 ${CT} 项（补账脚本未跑或又漏记流水）" ;;
+    esac
+fi
+
+echo "== 58. 引用完整性（挂空引用不是 NULL：判据看不见、内容看不见、统计看不见）=="
+# 引用指向已删的行时，`visit_id IS NULL` 判据看不见它——既不算悬空也不算旧数据，
+# 修复通道永远走不到。线上 appt 74 就是这样一条：appt_fix 返回 0、appt_check 四类都不属于它。
+if grep -qF 'function ref_visit_unlinked_sql(string $alias = ' lib/refs.php && grep -qF 'NOT EXISTS (SELECT 1 FROM visits rv WHERE rv.id =' lib/refs.php; then ok "「挂空也算没关联」判据片段在位"; else bad "缺 ref_visit_unlinked_sql（判据仍按 IS NULL）"; fi
+NU=$(grep -cF 'ref_visit_unlinked_sql(' lib/appt.php)
+if [ "${NU:-0}" -ge 3 ]; then ok "三处「没关联就诊」判据统一改用它（${NU} 处）"; else bad "判据只改了 ${NU} 处（同一句判据的复制品，改一处等于没改）"; fi
+if grep -qF 'function ref_orphan_scan(PDO $pdo' lib/refs.php && grep -qF 'function ref_has_col(PDO $pdo' lib/refs.php && grep -qF 'function ref_unlink_ghost_visit(PDO $pdo' lib/refs.php; then ok "孤儿扫描/列存在检查/清挂空关联都在位（不假设每张表都有 id 列）"; else bad "缺孤儿扫描或清挂空关联"; fi
+if grep -qF 'function ref_purge_unowned(PDO $pdo' lib/refs.php && grep -qF "'opd_records'" lib/refs.php && grep -qF "'rx_check_logs'" lib/refs.php; then ok "无归属清理只清正文类（留痕类在白名单里，删了说不清当时审过没）"; else bad "缺清理函数或留痕类没进白名单"; fi
+if grep -qF "'审计留原引用" lib/refs.php && grep -qF "'开方审核留痕" lib/refs.php && grep -qF '不写理由的白名单会变成遮羞布' lib/refs.php; then ok "白名单每条都写理由（挡住不等于看不见）"; else bad "白名单缺理由"; fi
+if grep -qF "'member_pkg_uses'," lib/merge.php && grep -qF 'function patient_ref_missing(PDO $pdo)' lib/merge.php && grep -qF "ref_tables_with(\$pdo, 'patient_id')" lib/merge.php; then ok "改挂清单补上核销记录，且清单完整性由库结构反查"; else bad "改挂清单仍靠人记（新表会漏且不报错）"; fi
+if grep -qF "case 'ref_check'" api.php && grep -qF "case 'ref_purge'" api.php && grep -qF "audit_write('ref_purge'" api.php; then ok "两个接口在位且清理留痕"; else bad "缺 ref_check / ref_purge 或清理不留痕"; fi
+if grep -qF 'function refCheck' patients.php && grep -qF 'function refPurge' patients.php && grep -qF '引用完整性' patients.php; then ok "患者页有引用完整性面板（业务孤儿/白名单/漏项/清理）"; else bad "患者页缺面板"; fi
+if grep -qF '999999' scripts/t_refs.php && grep -qF 'appt_fix' scripts/t_refs.php; then ok "行为脚本验「挂空预约能被看见并修上」与合并改挂"; else bad "行为脚本缺挂空引用断言"; fi
+if grep -qF '第七十一章' docs/architecture.md && grep -qF '第七十一章' docs/api.md && grep -qF '引用完整性' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：合并改挂核销记录/就诊、挂空预约被 appt_fix 看见并修上、挂空病历可清理
+    RF=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_refs.php 2>/dev/null)
+    case "${RF:-x}" in
+        OK) ok "线上合并改挂与挂空引用修复都成立（核销记录跟到保留档案、挂空预约不再隐形）" ;;
+        NOSAMPLE) ok "线上无样本，口径已写进代码" ;;
+        *) bad "线上引用完整性行为不成立（${RF:-空}）" ;;
+    esac
+    # 挂空关联必须清零：假关联留着既看不见也 JOIN 不到
+    GH=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); echo (int)$p->query("SELECT COUNT(*) FROM appointments a LEFT JOIN visits v ON v.id=a.visit_id WHERE a.visit_id>0 AND v.id IS NULL")->fetchColumn();' 2>/dev/null)
+    case "${GH:-x}" in
+        0) ok "线上无「预约挂着已删就诊」的假关联" ;;
+        *) bad "线上仍有 ${GH:-?} 条预约挂着已删就诊（判据看不见它们）" ;;
+    esac
+    # 接口口径：改挂清单无漏项 + 业务孤儿为 0（白名单照实报数，不计入）
+    RC=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=ref_check" 2>/dev/null)
+    RS=$(DS="${RC}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; } $c=(int)($d["scan"]["cnt"]??-1); $cl=!empty($d["clean"])?"1":"0"; $m=count($d["missing"]??[]); echo ($c===0 && $cl==="1" && $m===0) ? "OK" : ("BAD:cnt".$c."/clean".$cl."/miss".$m);' 2>/dev/null)
+    case "${RS:-x}" in
+        OK) ok "线上业务孤儿 0、改挂清单无漏项（白名单照实报数）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上引用完整性不达标（${RS:-空}）" ;;
     esac
 fi
 

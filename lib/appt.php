@@ -16,6 +16,7 @@
  */
 
 require_once __DIR__ . '/phone.php'; /* 按手机号对档改走整号盲索引（密文没法比等值） */
+require_once __DIR__ . '/refs.php';  /* 「挂空引用不是 NULL」判据（ref_visit_unlinked_sql） */
 
 /* 自检：返回四类不一致的清单与计数，不写库。
  * limit 控制明细条数（页面上不需要几百行）。 */
@@ -44,11 +45,14 @@ function appt_check(PDO $pdo, int $limit = 20): array {
     $danglingCnt = (int)$st->fetchColumn();
 
     /* ③ 旧数据：状态已是就诊中/已完成，但没有 visit_id——加列之前接诊的那批，靠关联认不出来 */
+    /* 挂空引用（visit_id 指向已删就诊）也算「没关联」：IS NULL 判据把它漏掉，
+     * 于是它既不在悬空里、也不在旧数据里——线上 appt 74 就是这样一条。 */
+    $unl = ref_visit_unlinked_sql('appointments');
     $st = $pdo->prepare("SELECT id, name, visit_date, status FROM appointments
-        WHERE visit_id IS NULL AND status IN ('in_visit','done') ORDER BY visit_date DESC, id DESC LIMIT $lim");
+        WHERE {$unl} AND status IN ('in_visit','done') ORDER BY visit_date DESC, id DESC LIMIT $lim");
     $st->execute();
     $unlinked = $st->fetchAll();
-    $st = $pdo->query("SELECT COUNT(*) FROM appointments WHERE visit_id IS NULL AND status IN ('in_visit','done')");
+    $st = $pdo->query("SELECT COUNT(*) FROM appointments WHERE {$unl} AND status IN ('in_visit','done')");
     $unlinkedCnt = (int)$st->fetchColumn();
 
     /* ④ 就诊本身挂起：挂号日期已过但就诊仍未完成（这类会让「今日就诊中」永远有一个人）。
@@ -95,8 +99,8 @@ function appt_fix(PDO $pdo): int {
      * 不了（实测 48 条预约 × 395 个患者，明文比对命中 0 条）。也不能拿 a.phone（密文）去喂
      * phone_h()：哈希的是密文串，算出来的索引跟患者表存的 phone_h 不是同一个值。这两条错法
      * 都在线上跑过，症状是"联动悄悄不做"，不报错、不崩、只是预约一直悬着。 */
-    $rows = $pdo->query("SELECT a.id, a.phone_h, a.visit_date FROM appointments a
-        WHERE a.visit_id IS NULL AND a.status IN ('called','in_visit') AND a.visit_date < CURDATE()
+    $rows = $pdo->query("SELECT a.id, a.phone_h, a.visit_date, a.visit_id FROM appointments a
+        WHERE " . ref_visit_unlinked_sql('a') . " AND a.status IN ('called','in_visit') AND a.visit_date < CURDATE()
         ORDER BY a.id")->fetchAll();
     $find = $pdo->prepare("SELECT v.id, v.finished_at FROM visits v JOIN patients p ON p.id = v.patient_id
         WHERE p.phone_h = ? AND DATE(v.registered_at) = ? AND v.status = 'done' ORDER BY v.id DESC LIMIT 1");
@@ -238,7 +242,7 @@ function visit_done_sync_appts(PDO $pdo, int $vid): int {
             JOIN visits v ON v.id = ?
             JOIN patients p ON p.id = v.patient_id
             SET a.status='done', a.finished_at=NOW()
-            WHERE a.visit_id IS NULL AND a.phone_h = p.phone_h AND p.phone_h <> ''
+            WHERE " . ref_visit_unlinked_sql('a') . " AND a.phone_h = p.phone_h AND p.phone_h <> ''
               AND a.visit_date = DATE(v.registered_at)
               AND a.status IN ('pending','called','in_visit')");
         $st->execute([$vid]);

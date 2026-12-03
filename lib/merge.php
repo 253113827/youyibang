@@ -36,7 +36,30 @@ function patient_ref_tables(): array {
         'therapy_appointments', 'therapy_logs', 'therapy_orders', 'tongue_dx',
         'trace_codes', 'wx_tokens',
         'member_cards', 'mkt_targets', 'patient_family', 'patient_tag_links',
+        /* 第七十一章补：卡项核销记录也挂 patient_id。原先漏了这张——合并后源档案被软删除，
+         * 核销记录仍挂在已删档案上，成了孤儿行。清单靠人记就会漏，所以下面
+         * patient_ref_missing() 用库结构反查，漏了当场报出来。 */
+        'member_pkg_uses',
     ];
+}
+
+/* 改挂清单的完整性：拿 information_schema 里所有含 patient_id 的表，减去白名单，
+ * 再减改挂清单——剩下的就是漏掉没改挂的表。返回 {missing: {表: 理由}, ok: bool}
+ *
+ * 为什么要反查：清单是手写的，每加一张带 patient_id 的表就漏一次，而漏了不报错
+ * （合并照常"成功"，只是那张表的数据留在已删档案名下）。让库结构当考官，
+ * 漏项会当场变成一条 FAIL，而不是几个月后有人发现"核销记录不见了"。 */
+function patient_ref_missing(PDO $pdo): array {
+    require_once __DIR__ . '/refs.php';
+    $have = patient_ref_tables();
+    $wl = ref_orphan_whitelist();
+    $missing = [];
+    foreach (ref_tables_with($pdo, 'patient_id') as $t) {
+        if (in_array($t, $have, true)) continue;
+        if (isset($wl[$t])) continue;
+        $missing[$t] = '含 patient_id 却不在改挂清单里（合并后会变成孤儿行）';
+    }
+    return ['missing' => $missing, 'ok' => !$missing, 'have' => count($have)];
 }
 
 /* 有患者维度唯一键的表：改挂前要先清掉"目标已有"的重复行。

@@ -3193,3 +3193,32 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 行为验证
 
 `scripts/t_stock.php`：造临时药品 + 过期批次 100 + 有效批次 50 → 可用量 `valid=50/expired=100`；扣 30 只动有效批次；再要 40 报「有效批次不足…另有 100 已过期」；跑完自清理。输出 `OK`。
+
+## 第七十一章　引用完整性（孤儿行扫描与无归属清理）
+
+### `ref_check`
+
+`GET/POST api.php?act=ref_check`，权限 `patient_view`。返回：
+
+- `scan`：`{cnt, tables:{表:{引用列:条数}}, samples:{表.列:[id...]}, whitelisted:{表:条数}}`。`cnt` 是业务孤儿总数（不含白名单）；`whitelisted` 单独报数——挡住不等于看不见。
+- `missing` / `have` / `clean`：改挂清单漏项（`patient_ref_missing()` 用库结构反查），`clean=true` 表示无漏项。
+- `purgeable`：`{dry, tables:{表:条数}, total}`，可清理的无归属记录（只含正文类表，有钱在里面的只报不删）。
+- `whitelist`：白名单每张表的理由（给页面显示，理由必须写出来）。
+
+### `ref_purge`
+
+`GET/POST api.php?act=ref_purge`，权限 `patient_edit`。删除无归属记录（`opd_records`/`tongue_dx`/`visit_images`/`visit_recordings` 这类只有 `visit_id` 一条父链的正文表），写审计 `ref_purge`（含条数与按表分布）。收费/发药/处方与留痕类不在此列。
+
+### 判据口径
+
+- **挂空引用不是 NULL**：`ref_visit_unlinked_sql($alias)` 给出 `(alias.visit_id IS NULL OR NOT EXISTS (...))`，所有「没关联就诊」型判据必须用它。按 `IS NULL` 写会永久漏掉挂空引用，而且不报错。
+- **挂空关联清成 NULL**：`ref_unlink_ghost_visit($pdo, $dry)`，只动可空列（`appointments.visit_id`）；`patient_id` 是 NOT NULL，靠改挂/清理解决。
+- **改挂清单由库结构校验**：`patient_ref_missing($pdo)` 返回 `{missing, ok, have}`；新增带 `patient_id` 的表而没进清单，这里当场报出来。
+
+### 页面
+
+患者页「🧹 引用完整性」面板：业务孤儿（表/引用列/条数/样本）、设计内挂空（表/条数/理由）、改挂清单覆盖与漏项、无归属记录清理按钮。
+
+### 行为验证
+
+`scripts/t_refs.php`：合并改挂核销记录与就诊、挂空预约被 `appt_fix` 看见并修上、挂空病历被扫描报出且可清理、跑完自清理。输出 `OK`。

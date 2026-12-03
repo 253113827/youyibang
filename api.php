@@ -33,6 +33,7 @@ require_once __DIR__ . '/lib/wx.php';
 require_once __DIR__ . '/lib/sec.php';
 require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成但状态没跟上的 */
 require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
+require_once __DIR__ . '/lib/refs.php';  /* 引用完整性：孤儿行扫描（挂空引用不是 NULL）、无归属记录清理 */
 require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
 require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 + 人工签收 */
 require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：号码密文入库，模糊检索走子串索引 */
@@ -2770,6 +2771,32 @@ case 'patient_merge': {
             . ($r['sealed_card'] ? '；源会员卡封存，余额 ' . $r['sealed_card']['balance'] . ' 未相加' : '') . '）',
         'before' => $r['before'], 'after' => $r['after'],
     ]);
+    ok($r);
+}
+
+/* 引用完整性：孤儿行扫描 + 改挂清单漏项 + 无归属记录清理。
+ * 挂空引用（指向已删父行）不报错、不崩，症状是判据看不见（IS NULL 判据漏掉它）、
+ * 内容看不见（按父行查不到）、统计偏少（JOIN 直接漏行）。 */
+case 'ref_check': {
+    require_perm('patient_view');
+    $scan = ref_orphan_scan($pdo);
+    $pm = patient_ref_missing($pdo);
+    $pg = ref_purge_unowned($pdo, true);
+    ok(['scan' => $scan, 'missing' => $pm['missing'], 'have' => $pm['have'],
+        'clean' => $pm['ok'], 'purgeable' => $pg,
+        'whitelist' => ref_orphan_whitelist()]);
+}
+
+/* 清理无归属内容（病历/审核留痕这类只有 visit 一条父链的记录）。
+ * 只删「内容无处可归」的表；有钱在里面的（收费/发药/处方）只报不删。留痕写审计。 */
+case 'ref_purge': {
+    require_perm('patient_edit');
+    $r = ref_purge_unowned($pdo, false);
+    if ($r['total'] > 0) {
+        $mv = [];
+        foreach ($r['tables'] as $t => $n) $mv[] = $t . ' ' . $n;
+        audit_write('ref_purge', 'ref', 'orphan', ['summary' => '清理无归属记录 ' . $r['total'] . ' 条（' . implode('、', $mv) . '）']);
+    }
     ok($r);
 }
 

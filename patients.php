@@ -79,6 +79,7 @@ body { background:#f5f6f7; }
     <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="showDel" onchange="load()" style="width:auto">含已删除</label>
     <button class="btn primary sm" onclick="openEdit(0)">＋ 新增患者</button>
     <button class="btn sm" onclick="dupScan()">🔍 重复档案</button>
+    <button class="btn sm" onclick="refCheck()">🧹 引用完整性</button>
   </div>
   <div class="stats" id="stats"></div>
   <div class="filters">
@@ -114,6 +115,18 @@ body { background:#f5f6f7; }
     <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
       <button class="btn gray sm" onclick="closeEdit()">取消</button>
       <button class="btn primary sm" onclick="save()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="mRef">
+  <div class="mbox wide">
+    <h3>🧹 引用完整性</h3>
+    <div class="duptip" id="refTip">检查中…</div>
+    <div id="refList"></div>
+    <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
+      <button class="btn gray sm" onclick="closeRef()">关闭</button>
+      <button class="btn primary sm" id="refPurgeBtn" style="display:none" onclick="refPurge()">清理无归属记录</button>
     </div>
   </div>
 </div>
@@ -208,6 +221,61 @@ async function restore(id) {
 /* ---- 重复档案：扫描候选 + 人工确认后合并 ----
  * 不自动合：手机号在线上大量被一家人共用，只按号合会把一家人合成一个人。
  * 所以每组的保留对象由人点选，点错了还能靠源档案的软删除 + 审计记录追回来。 */
+
+async function refCheck() {
+  $('mRef').classList.add('show'); $('refTip').textContent = '检查中…'; $('refList').innerHTML = '';
+  $('refPurgeBtn').style.display = 'none';
+  const r = await fetch(A + 'ref_check'); const j = await r.json();
+  if (!j.ok) { $('refTip').textContent = '检查失败：' + (j.error || ''); return; }
+  const sc = j.scan || {}, tb = sc.tables || {}, wl = sc.whitelisted || {}, ms = j.missing || {};
+  const cntOf = t => Object.values(tb[t]).reduce((a, b) => a + b, 0);
+  const tbTxt = Object.keys(tb).length
+    ? Object.keys(tb).map(t => `${esc(t)} ${cntOf(t)}`).join('、') : '无';
+  const wlTxt = Object.keys(wl).length ? Object.keys(wl).map(t => `${esc(t)} ${wl[t]}`).join('、') : '无';
+  $('refTip').innerHTML = `孤儿行 <b>${sc.cnt || 0}</b> 条（${tbTxt}）；设计内的挂空 ${wlTxt}。`
+    + ` 改挂清单覆盖 ${j.have || 0} 张表，` + (Object.keys(ms).length
+      ? `漏 <b>${Object.keys(ms).length}</b> 张（${Object.keys(ms).map(esc).join('、')}）——合并后这些表的数据会留在已删档案名下。`
+      : `无漏项。`);
+  let h = '';
+  const samples = sc.samples || {};
+  if (Object.keys(tb).length) {
+    h += '<div class="dgrp"><div class="gh">业务孤儿（会漏判据、漏内容、漏统计）</div><table><thead><tr><th>表</th><th>引用列</th><th>条数</th><th>样本 id</th></tr></thead><tbody>';
+    Object.keys(tb).forEach(t => {
+      Object.keys(tb[t]).forEach(c => {
+        const ids = (samples[t + '.' + c] || []).join('、') || '-';
+        h += `<tr><td><b>${esc(t)}</b></td><td>${esc(c)}</td><td>${tb[t][c]}</td><td>${ids}</td></tr>`;
+      });
+    });
+    h += '</tbody></table></div>';
+  }
+  if (Object.keys(wl).length) {
+    h += '<div class="dgrp"><div class="gh">设计内的挂空（白名单，不计入孤儿）</div><table><thead><tr><th>表</th><th>条数</th><th>理由</th></tr></thead><tbody>';
+    Object.keys(wl).forEach(t => {
+      h += `<tr><td>${esc(t)}</td><td>${wl[t]}</td><td style="color:#666;font-size:12px">${esc((j.whitelist || {})[t] || '')}</td></tr>`;
+    });
+    h += '</tbody></table></div>';
+  }
+  const pg = j.purgeable || {};
+  if (pg.total > 0) {
+    h += `<div class="dgrp"><div class="gh">无归属记录（只有就诊一条父链，就诊删了就翻不到）</div><table><thead><tr><th>表</th><th>条数</th></tr></thead><tbody>`;
+    Object.keys(pg.tables || {}).forEach(t => { h += `<tr><td>${esc(t)}</td><td>${pg.tables[t]}</td></tr>`; });
+    h += '</tbody></table></div>';
+    $('refPurgeBtn').style.display = '';
+    $('refPurgeBtn').textContent = '清理无归属记录（' + pg.total + ' 条）';
+  }
+  $('refList').innerHTML = h || '<div style="color:#99a1ad;font-size:13px;padding:10px 0">没有孤儿行，引用完整。</div>';
+}
+
+function closeRef() { $('mRef').classList.remove('show'); }
+
+async function refPurge() {
+  if (!confirm('删除无归属记录（病历/审核留痕/舌诊/附图/录音）。删除会写审计，不可恢复——继续？')) return;
+  const r = await fetch(A + 'ref_purge'); const j = await r.json();
+  if (!j.ok) { alert('清理失败：' + (j.error || '')); return; }
+  alert('已清理 ' + (j.total || 0) + ' 条。');
+  refCheck();
+}
+
 async function dupScan() {
   $('mDup').classList.add('show');
   $('dupTip').textContent = '扫描中…';
