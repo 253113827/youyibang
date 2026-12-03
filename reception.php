@@ -1447,6 +1447,14 @@ async function saveOpd() {
     if (noArc.length) msg += '\n⚠ 无饮片档案 ' + noArc.length + ' 味（发药会卡）：' + noArc.slice(0, 8).join('、') + (noArc.length > 8 ? '…' : '');
     if (noDoses.length) msg += '\n⚠ 中药处方缺剂数，按 1 剂计费';
     if (h.filled) msg += '\n（已按价格来源自动补价 ' + h.filled + ' 味）';
+    /* 费用有没有被这次保存改动，也要说清楚：没有处方明细的就诊（历史导入型）会保留原费用，
+       页面上不写明，柜台会以为合计是按新处方重算出来的。 */
+    const kept = j.fee_kept || [];
+    if (kept.length) {
+      const cn = { herb: '中药费', drug: '西药费', treat: '治疗费' };
+      msg += '\n（本次未提交' + kept.map(k => cn[k] || k).join('、') + '，按原值保留）';
+    }
+    if (j.rx_cleared) msg += '\n（处方已清空，中药/西药费按 0 计）';
     alert(msg);
     loadQueue();
   } else alert(j.error || '保存失败');

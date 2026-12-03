@@ -3739,9 +3739,19 @@ case 'save_opd': {
     }
     $auxArr = json_decode($aux, true);
     $trtArr = json_decode($trt, true);
-    $feeC = fee_compose($rx, is_array($auxArr) ? $auxArr : [], is_array($trtArr) ? $trtArr : []);
-    $fee = ['herb' => $feeC['herb'], 'drug' => $feeC['drug'], 'treat' => $feeC['treat']];
-    $total = $feeC['total'];
+    /* 费用构成该不该改，由 lib/fee.php 的 fee_opd_parts() 判（单一实现）：没有明细可依据时保留原值。
+       原先这里无条件用提交值重算并写回，于是「保存病历」把历史导入的费用清零（线上 2680 条
+       有构成但没有处方行的就诊，点一次保存中药费就归 0，且没有处方行可以重算回来）。 */
+    $fp = fee_opd_parts($pdo, $vid, [
+        'rx_posted' => isset($_POST['rx_items']),
+        'rx_items' => $rx,
+        'aux_posted' => isset($_POST['auxiliary_exam']),
+        'aux_items' => is_array($auxArr) ? $auxArr : [],
+        'trt_posted' => isset($_POST['treatments']),
+        'trt_items' => is_array($trtArr) ? $trtArr : [],
+        'pre' => ['had_rx' => $preRx, 'aux' => $preAux, 'trt' => $preTrt],
+    ]);
+    $fee = ['herb' => $fp['parts']['herb'], 'drug' => $fp['parts']['drug'], 'treat' => $fp['parts']['treat']];
     /* 中医四诊勾选（JSON，可选；非法 JSON 存 NULL 不阻断保存） */
     $tcmRaw = trim($_POST['tcm_checklist'] ?? '');
     $tcm = null;
@@ -3769,6 +3779,15 @@ case 'save_opd': {
        校验与计算都在事务外完成，事务内只有写入，避免长事务。 */
     $pdo->beginTransaction();
     try {
+    /* 写之前的费用明细状态：处方行数、检查项、治疗项。
+       判据必须看写之前——处方行先被删掉再算，就永远判不出「本来有处方、这次清空」，
+       于是把「清空」误判成「本来就没有」，费用该归零的留着（或反之）。 */
+    $preRx = (int)$pdo->query('SELECT COUNT(*) FROM prescriptions WHERE visit_id=' . $vid)->fetchColumn();
+    $stPre = $pdo->prepare('SELECT auxiliary_exam, treatments FROM opd_records WHERE visit_id=?');
+    $stPre->execute([$vid]);
+    $preRec = $stPre->fetch() ?: [];
+    $preAux = json_decode((string)($preRec['auxiliary_exam'] ?? ''), true) ?: [];
+    $preTrt = json_decode((string)($preRec['treatments'] ?? ''), true) ?: [];
     /* 自由文本临床字段密文入库：口径见 lib/clinical.php。dx_chronic 是派生列，必须与诊断
        同一次写入——改诊断而派生列不跟，lib/followup.php 的慢病失访人群会悄悄筛错人。
        结构化列（望诊/检查/治疗/四诊勾选/牙位图）同一趟过加密：这五列是"望诊结果、做了什么检查、
@@ -3817,11 +3836,11 @@ case 'save_opd': {
                 ->execute([$vid, $t, rx_items_enc(json_encode($items, JSON_UNESCAPED_UNICODE)), $doses, $t_total]);
         }
     }
-    /* 费用合计写回就诊记录：口径与历史导入一致（挂号费 + 药品/检查/治疗），并分类写回三列，
-       否则实时接诊的 visits.total_fee 恒为 0，工作汇总/数据分析的收入统计对实时接诊全部失效 */
-    $regFee = (float)($pdo->query('SELECT reg_fee FROM visits WHERE id=' . (int)$vid)->fetchColumn() ?: 0);
-    $pdo->prepare('UPDATE visits SET total_fee = ?, herb_fee = ?, drug_fee = ?, treat_fee = ? WHERE id = ?')
-        ->execute([fee_visit_total($regFee, $total), round($fee['herb'], 2), round($fee['drug'], 2), round($fee['treat'], 2), $vid]);
+    /* 费用合计写回就诊记录：走统一入口 fee_visit_apply（合计由构成算出，挂号费一并计入）。
+       原先这里自己拼一条 UPDATE 写四列——那是第七条写路径：口径一旦在 fee_visit_apply 里改，
+       这里不改就漂移（两处各算一次合计，谁也不报错，只是数字对不上）。 */
+    $resFee = fee_visit_apply($pdo, (int)$vid, null, $fee);
+    $total = (float)$resFee['total_fee'];
     $pdo->prepare("UPDATE visits SET status = IF(status='waiting','in_visit',status) WHERE id=?")->execute([$vid]);
     $pdo->commit();
     } catch (Throwable $e) {
@@ -3836,7 +3855,11 @@ case 'save_opd': {
         'summary' => $diffCnt ? ('保存病历与处方，' . $diffCnt . ' 处字段变更') : '保存病历与处方（无字段变化）',
         'before' => $beforeSnap, 'after' => $afterSnap,
     ]);
-    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)], 'diff_cnt' => $diffCnt, 'herb' => $herbWarn]);
+    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)],
+        /* 哪几列是「保留原值」、哪一列是「明确清空」要回报：保存成功不等于费用被重算过，
+           页面上不写清楚，柜台会以为这次保存把费用按新处方重算了一遍。 */
+        'fee_src' => $fp['src'], 'fee_kept' => $fp['kept'], 'rx_cleared' => $fp['rx_cleared'],
+        'diff_cnt' => $diffCnt, 'herb' => $herbWarn]);
 }
 
 /* 读取接诊数据：患者 + 病历 + 处方 + 历史就诊 */

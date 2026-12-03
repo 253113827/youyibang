@@ -1777,5 +1777,41 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 62. 接诊保存的费用构成判据（没有明细可依据时不许静默归零）=="
+# save_opd 原先无条件用前端提交的数组重算三列并写回，而前端没处方时提交空数组——
+# 于是「保存病历」这个动作本身把费用清零：线上 2680 条有构成但没有处方行的历史导入就诊，
+# 在接诊页点一次保存（哪怕只改主诉）中药费就从 520.23 变成 0，且没有处方行可以重算回来。
+if [ -f lib/fee.php ] && grep -qF 'function fee_opd_parts' lib/fee.php && grep -qF '没有明细可依据时保留原值' lib/fee.php; then ok "费用构成判据单一实现在位（没有明细保留原值，不许静默归零）"; else bad "缺 fee_opd_parts 判据"; fi
+if grep -qF 'fee_opd_parts($pdo, $vid' api.php && grep -qF "'rx_posted' => isset(\$_POST['rx_items'])" api.php && grep -qF "'pre' => ['had_rx' => \$preRx" api.php; then ok "接诊保存按提交意图判（未提交≠清空，判据看写之前的状态）"; else bad "接诊保存仍无条件按提交数组重算"; fi
+# 判据必须看写之前的库状态：处方行先删再算，永远判不出「本来有处方、这次清空」
+if grep -qF '$preRx = (int)$pdo->query' api.php && grep -qF '$preAux = json_decode' api.php; then ok "写库前先抓处方行数与检查治疗明细（判据不看写后状态）"; else bad "判据用了写之后的状态（清空会被误判成本来就没有）"; fi
+# 合计写回走统一入口，不再自己拼一条 UPDATE
+if grep -qF 'fee_visit_apply($pdo, (int)$vid, null, $fee)' api.php; then ok "接诊保存的合计走统一入口（不再有第二条写路径）"; else bad "接诊保存仍自己 UPDATE 四列"; fi
+N=$(grep -c 'UPDATE visits SET total_fee' api.php); if [ "${N:-0}" -eq 0 ]; then ok "api.php 里已无直写 total_fee（写路径收口到 lib/fee.php）"; else bad "api.php 仍有 ${N:-0} 处直写 total_fee"; fi
+if grep -qF "j.fee_kept" reception.php && grep -qF "j.rx_cleared" reception.php; then ok "接诊页回报「哪几列按原值保留 / 处方已清空」"; else bad "接诊页不回报费用是否被改动"; fi
+if grep -qF '导入型就诊提交空处方就把费用归零了' scripts/t_opd_fee.php && grep -qF '只提交治疗项时，库里已有的检查费被当成 0 了' scripts/t_opd_fee.php && grep -qF '明确清空没有回报 rx_cleared' scripts/t_opd_fee.php; then ok "行为脚本验「保留/清空/部分提交」三种情形"; else bad "行为脚本缺反向对照"; fi
+if grep -qF '第七十五章' docs/architecture.md && grep -qF '第七十五章' docs/api.md && grep -qF '费用构成判据' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TF=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_opd_fee.php 2>/dev/null)
+    case "${TF:-x}" in
+        OK) ok "线上构成判据行为成立（无明细保留、有明细清空、部分提交不误伤）" ;;
+        *) bad "线上构成判据行为不成立（${TF:-空}）" ;;
+    esac
+    # 端到端：造一条「有中药费、没有处方行」的就诊 → 提交空处方保存 → 费用必须原样保留
+    TV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db();
+        $p->prepare("INSERT INTO visits (patient_id,doctor_id,status,reg_fee,herb_fee,drug_fee,treat_fee,total_fee,visit_type,clinic_id,doctor_name_snap) VALUES (0,1,\"done\",10,100,0,0,110,\"初诊\",0,\"构成验证\")")->execute();
+        echo $p->lastInsertId();' 2>/dev/null)
+    curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=save_opd" -F "visit_id=${TV}" -F "rx_items=[]" -F "auxiliary_exam=[]" -F "treatments=[]" >/dev/null 2>&1
+    # 变量必须随命令传进子进程：shell 变量不 export 的话 getenv 读不到，$v=0 会让断言查不到行（误报 gone）
+    EV=$(TV="${TV}" /www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $v=(int)getenv("TV");
+        $r=$p->query("SELECT herb_fee,total_fee FROM visits WHERE id=$v")->fetch();
+        echo ($r && abs((float)$r["herb_fee"]-100)<0.01 && abs((float)$r["total_fee"]-110)<0.01) ? "OK" : ("BAD:".($r?$r["herb_fee"]."/".$r["total_fee"]:"gone"));
+        $p->exec("DELETE FROM opd_records WHERE visit_id=$v"); $p->exec("DELETE FROM visits WHERE id=$v");' 2>/dev/null)
+    case "${EV:-x}" in
+        OK) ok "线上「有费用无处方行」的就诊保存一次后费用仍原样（不再被清成 0）" ;;
+        *) bad "线上保存把导入的费用清零了（${EV:-空}）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

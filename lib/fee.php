@@ -128,6 +128,86 @@ function fee_visit_apply(PDO $pdo, int $vid, ?float $regFee = null, ?array $part
             'before' => round((float)$v['total_fee'], 2)];
 }
 
+/* 接诊保存时「费用构成该不该改」的判据（单一实现）。
+ *
+ * 为什么需要这个判据：save_opd 原先无条件用前端提交的 rx_items/aux/treatments 重算三列并写回。
+ * 前端确实每次都提交（没处方时提交空数组），于是「保存病历」这个动作本身就把费用清零了——
+ * 只要这位患者的费用来自历史导入（有 herb_fee 但没有处方行，线上 2680 条这种行），
+ * 在接诊页点一次保存（哪怕只改主诉），中药费就从 520.23 变成 0，而且没有处方行可以重算回来。
+ * 症状是静默的：保存成功、页面合计变成挂号费、收费台按处方算出的应收却还是原值，两边对不上。
+ *
+ * 口径（与第七十三章「取不到价是未定价不是 0 元」同一条）：
+ *  - 费用构成只能由明细算出；**没有明细可依据时保留原值，不许静默归零**——那是「未知」不是「没有」；
+ *  - 明细确实存在过（库里有处方行 / 检查治疗项）而这次提交是空的，才算「用户明确清空」，归零；
+ *  - 客户端没提交某个分类时，这个分类一律不动（未提交≠清空）。
+ * 判据要用写之前的库状态（pre），不能用写之后——处方行先被删掉再算，就永远判不出「本来有」。
+ */
+function fee_opd_parts(PDO $pdo, int $vid, array $opt = []): array {
+    $rxPosted = !empty($opt['rx_posted']);
+    $auxPosted = !empty($opt['aux_posted']);
+    $trtPosted = !empty($opt['trt_posted']);
+    $rxItems = is_array($opt['rx_items'] ?? null) ? $opt['rx_items'] : [];
+    $auxItems = is_array($opt['aux_items'] ?? null) ? $opt['aux_items'] : [];
+    $trtItems = is_array($opt['trt_items'] ?? null) ? $opt['trt_items'] : [];
+
+    /* 现值：构成列是这次要决定改不改的对象 */
+    $st = $pdo->prepare('SELECT reg_fee, herb_fee, drug_fee, treat_fee FROM visits WHERE id=?');
+    $st->execute([$vid]);
+    $cur = $st->fetch();
+    if (!$cur) return ['ok' => false, 'error' => '就诊不存在'];
+    $parts = ['herb' => round((float)$cur['herb_fee'], 2), 'drug' => round((float)$cur['drug_fee'], 2),
+              'treat' => round((float)$cur['treat_fee'], 2)];
+
+    /* 写之前的状态：调用方应当传入（保存流程里处方行与病历都先写后算）；测试可直接让函数自己读 */
+    if (isset($opt['pre']['had_rx'])) {
+        $hadRx = (int)$opt['pre']['had_rx'];
+        $preAux = is_array($opt['pre']['aux'] ?? null) ? $opt['pre']['aux'] : [];
+        $preTrt = is_array($opt['pre']['trt'] ?? null) ? $opt['pre']['trt'] : [];
+    } else {
+        $hadRx = (int)$pdo->query('SELECT COUNT(*) FROM prescriptions WHERE visit_id=' . $vid)->fetchColumn();
+        $st = $pdo->prepare('SELECT auxiliary_exam, treatments FROM opd_records WHERE visit_id=?');
+        $st->execute([$vid]);
+        $r = $st->fetch();
+        $preAux = json_decode((string)($r['auxiliary_exam'] ?? ''), true) ?: [];
+        $preTrt = json_decode((string)($r['treatments'] ?? ''), true) ?: [];
+    }
+
+    $kept = []; $src = [];
+    /* 中药/西药：由处方条目算 */
+    if ($rxPosted) {
+        if ($rxItems) {
+            $f = fee_compose($rxItems, [], []);
+            $parts['herb'] = $f['herb']; $parts['drug'] = $f['drug'];
+            $src['herb'] = 'posted';
+        } elseif ($hadRx > 0) {
+            $parts['herb'] = 0.0; $parts['drug'] = 0.0;
+            $src['herb'] = 'cleared';   /* 本来有处方行、这次提交为空 = 用户明确清空 */
+        } else {
+            $kept[] = 'herb'; $kept[] = 'drug'; $src['herb'] = 'kept';  /* 本来就没有处方明细 */
+        }
+    } else {
+        $kept[] = 'herb'; $kept[] = 'drug'; $src['herb'] = 'kept';      /* 未提交 = 不动 */
+    }
+
+    /* 检查/治疗：由检查项与治疗项算（两者合并进治疗费，visits 没有检查费列） */
+    if ($auxPosted || $trtPosted) {
+        $aux = $auxPosted ? $auxItems : $preAux;   /* 只提交一边时，另一边按库里的明细算，不许当成 0 */
+        $trt = $trtPosted ? $trtItems : $preTrt;
+        if (!$aux && !$trt) {
+            if ($preAux || $preTrt) { $parts['treat'] = 0.0; $src['treat'] = 'cleared'; }
+            else { $kept[] = 'treat'; $src['treat'] = 'kept'; }
+        } else {
+            $parts['treat'] = fee_compose([], $aux, $trt)['treat'];
+            $src['treat'] = 'posted';
+        }
+    } else {
+        $kept[] = 'treat'; $src['treat'] = 'kept';
+    }
+
+    return ['ok' => true, 'parts' => $parts, 'kept' => $kept, 'src' => $src,
+            'had_rx' => $hadRx, 'rx_cleared' => $rxPosted && !$rxItems && $hadRx > 0];
+}
+
 /* 净额 = 收款 − 退费。$floorZero=true 时不允许为负（用于提成基数冲减，退多了按 0 算而不是倒扣）。 */
 function fee_net(float $gross, float $refund, bool $floorZero = false): float {
     $n = round($gross - $refund, 2);
