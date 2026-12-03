@@ -41,6 +41,7 @@ require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：
 require_once __DIR__ . '/lib/rx_crypt.php'; /* 处方明细库内加密：items 密文入库，读侧由取数层解密 */
 require_once __DIR__ . '/lib/name.php'; /* 姓名与身份证库内加密与盲索引：等值/分组/判空走整值索引，模糊检索走子串索引 */
 require_once __DIR__ . '/lib/stock.php'; /* 库存批次可用量与扣减单一实现：可用量按批次判、扣减只扣未过期批次 */
+require_once __DIR__ . '/lib/herb.php'; /* 药材取价与饮片档案单一实现：饮片售价按报价取、0 元条目必须回报 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -517,9 +518,24 @@ function dispense_build(int $vid): array {
             if ($name === '') continue;
             $qty = round((float)($it['qty'] ?? 0) * ($rx['type'] === 'chinese' ? $doses : 1), 2);
             if ($qty <= 0) continue;
-            $st2 = $pdo->prepare('SELECT id, spec, unit, stock FROM drug_dict WHERE name=? LIMIT 1');
-            $st2->execute([$name]);
-            $d = $st2->fetch();
+            /* 档案匹配：先按条目自带的 drug_id，再按名称。饮片走 herb_archive_get（含炮制前缀/别名
+             * 降级，口径与取价同一份），不再只按 name 精确查字典——原先中药条目 91/91 条 drug_id
+             * 为空，只按名称查又查不到炮制品，整张方在发药页被标成「无档案」而发不出去。 */
+            $d = null;
+            if (!empty($it['drug_id'])) {
+                $st2 = $pdo->prepare('SELECT id, name, spec, unit, stock FROM drug_dict WHERE id=?');
+                $st2->execute([(int)$it['drug_id']]);
+                $d = $st2->fetch() ?: null;
+            }
+            if (!$d) {
+                if ($rx['type'] === 'chinese') {
+                    $d = herb_archive_get($pdo, $name);
+                } else {
+                    $st2 = $pdo->prepare('SELECT id, name, spec, unit, stock FROM drug_dict WHERE name=? LIMIT 1');
+                    $st2->execute([$name]);
+                    $d = $st2->fetch() ?: null;
+                }
+            }
             /* 够不够按批次可用量判，不按总账 stock 判：扣减扣的是批次，判据必须与扣减同一本账。
              * 两本账不一致时按总账判会出现「药在药柜里、系统说库存不足」（线上柴胡总账 0、
              * 批次实物 300，就诊 43 的柴胡 42 克被拒发）。总账 stock 仍照旧给页面显示，
@@ -536,6 +552,7 @@ function dispense_build(int $vid): array {
                 'avail' => round($av['valid'], 2),
                 'expired' => round($av['expired'], 2),
                 'matched' => $d ? true : false,
+                'archive' => $d ? (string)($d['name'] ?? '') : '', /* 挂到哪条档案上：降级匹配要让人看得出 */
                 'enough' => $d ? ($av['valid'] >= $qty) : false,
             ];
         }
@@ -1947,17 +1964,105 @@ case 'herb_suppliers': {
     ok(['suppliers' => $rows]);
 }
 case 'herb_price_batch': {
+    /* 批量取价走 lib/herb.php 的单一实现。原先这里只按 supplier+name 精确匹配 herb_prices，
+     * 供应商为空就直接返回空对象，前端于是把整方价格归零——「没选价格源」被当成「这味药没价」。
+     * 现在 supplier 为空按字典价兜底、兜不到再退最新报价；每味都回报 src，页面能看出价从哪本账来。
+     * 返回 prices（名称→价，兼容旧调用）与 meta（名称→{src,supplier,norm,matched}）。 */
     $supplier = trim($_POST['supplier'] ?? '');
-    if ($supplier === '') ok(['prices' => new stdClass()]);
     $names = json_decode($_POST['names'] ?? '[]', true);
-    if (!is_array($names) || !$names) ok(['prices' => new stdClass()]);
+    if (!is_array($names) || !$names) ok(['prices' => new stdClass(), 'meta' => new stdClass()]);
     $names = array_slice(array_map('trim', $names), 0, 300);
-    $ph = implode(',', array_fill(0, count($names), '?'));
-    $st = $pdo->prepare("SELECT name, price FROM herb_prices WHERE supplier=? AND name IN ($ph)");
-    $st->execute(array_merge([$supplier], $names));
-    $out = [];
-    foreach ($st->fetchAll() as $r) $out[$r['name']] = (float)$r['price'];
-    ok(['prices' => $out ?: new stdClass()]);
+    $prices = []; $meta = []; $none = [];
+    foreach ($names as $n) {
+        if ($n === '') continue;
+        $lk = herb_price_lookup($pdo, $n, $supplier);
+        if ($lk['price'] > 0) {
+            $prices[$n] = $lk['price'];
+            $meta[$n] = ['src' => $lk['src'], 'supplier' => $lk['supplier'], 'norm' => $lk['norm'], 'matched' => $lk['matched']];
+        } else {
+            $none[] = $n;
+        }
+    }
+    ok(['prices' => $prices ?: new stdClass(), 'meta' => $meta ?: new stdClass(),
+        'none' => $none, 'supplier' => $supplier]);
+}
+
+/* 药材报价表：分页浏览 + 覆盖对照（有价无药 / 有药无价 / 两本账价差）。
+ * 原先报价表只有 herb_price_batch 一个读点，548 味药在页面上根本看不见，
+ * 「有价无药 527 味」这种结构性问题只能靠连库查才发现。 */
+case 'herb_price_list': {
+    $kw = trim($_GET['kw'] ?? '');
+    $sup = trim($_GET['supplier'] ?? '');
+    $page = max(1, (int)($_GET['page'] ?? 1));
+    $per = min(200, max(20, (int)($_GET['per'] ?? 50)));
+    $w = '1=1'; $args = [];
+    if ($kw !== '') { $w .= ' AND (h.name LIKE ? OR h.supplier LIKE ?)'; $args[] = '%' . $kw . '%'; $args[] = '%' . $kw . '%'; }
+    if ($sup !== '') { $w .= ' AND h.supplier = ?'; $args[] = $sup; }
+    $stc = $pdo->prepare("SELECT COUNT(*) FROM herb_prices h WHERE $w");
+    $stc->execute($args);
+    $total = (int)$stc->fetchColumn();
+    $off = ($page - 1) * $per;
+    $st = $pdo->prepare("SELECT h.id, h.supplier, h.name, h.price, h.unit, h.updated_at,
+            (SELECT d.id FROM drug_dict d WHERE d.name=h.name AND d.type='chinese' LIMIT 1) dict_id
+        FROM herb_prices h WHERE $w ORDER BY h.name, h.supplier LIMIT $per OFFSET $off");
+    $st->execute($args);
+    $rows = $st->fetchAll();
+    foreach ($rows as &$r) {
+        $r['price'] = (float)$r['price'];
+        $r['archived'] = (bool)$r['dict_id'];
+        $r['no_archive'] = !$r['dict_id'];
+    }
+    unset($r);
+    ok(['rows' => $rows, 'total' => $total, 'page' => $page, 'per' => $per,
+        'suppliers' => $pdo->query('SELECT DISTINCT supplier FROM herb_prices WHERE supplier<>"" ORDER BY supplier')->fetchAll(PDO::FETCH_COLUMN)]);
+}
+
+/* 报价改价：按 supplier+name 定位，没有就新增（报价表原先只能靠导库维护）。
+ * 改价不回头改已有处方——处方存的是开方当时的价格快照，这是对的，但要在结果里说清楚。 */
+case 'herb_price_save': {
+    require_perm('drug_master');
+    $name = trim((string)($_POST['name'] ?? ''));
+    $sup = trim((string)($_POST['supplier'] ?? ''));
+    $price = round((float)($_POST['price'] ?? 0), 4);
+    $unit = mb_substr(trim((string)($_POST['unit'] ?? '克')), 0, 10);
+    if ($name === '') fail('药名必填');
+    if ($sup === '') fail('供应商必填');
+    if ($price < 0) fail('价格不能为负');
+    $st = $pdo->prepare('SELECT id FROM herb_prices WHERE supplier=? AND name=? LIMIT 1');
+    $st->execute([$sup, $name]);
+    $id = (int)$st->fetchColumn();
+    if ($id > 0) {
+        $pdo->prepare('UPDATE herb_prices SET price=?, unit=?, updated_at=NOW() WHERE id=?')->execute([$price, $unit, $id]);
+    } else {
+        $pdo->prepare('INSERT INTO herb_prices (supplier, name, price, unit, updated_at) VALUES (?,?,?,?,NOW())')
+            ->execute([$sup, $name, $price, $unit]);
+        $id = (int)$pdo->lastInsertId();
+    }
+    audit_write('herb_price_save', 'herb', (string)$id, ['summary' => $sup . ' ' . $name . ' 报价改为 ' . $price . ' 元/' . $unit]);
+    ok(['id' => $id, 'price' => $price]);
+}
+
+/* 饮片档案补建：报价表里有、字典里没有的批量建档（dry 默认只看不写）。
+ * 不建档案，中药条目在发药页永远是「无档案」，一条都发不出去。 */
+case 'herb_archive_sync': {
+    require_perm('drug_master');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    /* scope=rx 只补建处方里用过的饮片（默认），scope=all 才按整张报价表建。
+     * 默认取 rx 的理由：报价表 548 味里绝大多数还没开过方，全建进去会让库存页多出五百多条
+     * 「未入库」噪音行，而真正卡住发药的只是方子上出现过的那几十味。 */
+    $scope = (string)($_POST['scope'] ?? $_GET['scope'] ?? 'rx');
+    $only = $scope === 'all' ? [] : herb_rx_archive_names($pdo);
+    $r = herb_archive_sync($pdo, $dry, 0, $only);
+    $r['scope'] = $scope === 'all' ? 'all' : 'rx';
+    $r['scope_names'] = count($only);
+    if (!$dry) audit_write('herb_archive_sync', 'drug', '0', ['summary' => '补建饮片档案 ' . count($r['created']) . ' 味（' . $r['scope'] . '）']);
+    ok($r);
+}
+
+/* 药材两本账自检：中药条目的计价与建档覆盖率 + 两本账覆盖差。
+ * 与页面卡片同一份实现（lib/herb.php herb_ledger_scan），verify.sh 线上复算也走这里。 */
+case 'herb_ledger': {
+    ok(herb_ledger_scan($pdo, (int)($_GET['sample'] ?? 5)));
 }
 
 /* ===== 预约挂号（复刻 ABC：就诊前/中/后，患者端公开 + 医生端叫号） ===== */
@@ -3604,6 +3709,18 @@ case 'save_opd': {
         if (!is_array($rx)) fail('处方 JSON 格式错误');
         foreach ($rx as $it) { if (!isset($it['name'])) fail('处方条目缺药名'); }
     }
+    /* 中药条目统一取价与建档（口径见 lib/herb.php）：饮片售价按供应商报价取，取不到就标 none，
+     * 0 元条目在响应里点名。原先条目价由前端带着走，前端没选价格源时一律归零——保存成功、
+     * 计价失败，91 条里 79 条 0 元、9/10 张处方中药费为 0，没有任何地方报错。
+     * 已带价（price>0）的条目原样保留：手工改过的价不能被批量取价冲掉。 */
+    $herbWarn = null;
+    if ($rx) {
+        $hn = herb_rx_normalize($pdo, $rx, trim((string)($_POST['herb_src'] ?? '')));
+        $rx = $hn['items'];
+        $herbWarn = ['filled' => $hn['filled'], 'kept' => $hn['kept'], 'blank' => $hn['blank'],
+                     'zero' => $hn['zero'], 'no_archive' => $hn['no_archive'],
+                     'norm' => $hn['norm'], 'src' => $hn['src']];
+    }
     $auxArr = json_decode($aux, true);
     $trtArr = json_decode($trt, true);
     $feeC = fee_compose($rx, is_array($auxArr) ? $auxArr : [], is_array($trtArr) ? $trtArr : []);
@@ -3669,8 +3786,11 @@ case 'save_opd': {
             if (!$items) continue;
             $doses = null;
             if ($t === 'chinese') {
-                /* 中药剂数为整方属性：取首味携带的 doses，并从逐味 items 中剔除 */
+                /* 中药剂数为整方属性：取首味携带的 doses，并从逐味 items 中剔除。
+                 * 剂数缺失原先静默按 1 剂计（线上 5 张中药方就是这样），收费少算几倍也不报错，
+                 * 现在把缺剂数的处方记进响应，让人在页面上看得见。 */
                 $doses = isset($items[0]['doses']) ? max(1, (int)$items[0]['doses']) : null;
+                if ($doses === null && $herbWarn !== null) $herbWarn['no_doses'][] = $t;
                 foreach ($items as &$it) unset($it['doses']);
                 unset($it);
             }
@@ -3700,7 +3820,7 @@ case 'save_opd': {
         'summary' => $diffCnt ? ('保存病历与处方，' . $diffCnt . ' 处字段变更') : '保存病历与处方（无字段变化）',
         'before' => $beforeSnap, 'after' => $afterSnap,
     ]);
-    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)], 'diff_cnt' => $diffCnt]);
+    ok(['visit_id' => $vid, 'total' => round($total, 2), 'fee' => ['herb' => round($fee['herb'], 2), 'drug' => round($fee['drug'], 2), 'treat' => round($fee['treat'], 2)], 'diff_cnt' => $diffCnt, 'herb' => $herbWarn]);
 }
 
 /* 读取接诊数据：患者 + 病历 + 处方 + 历史就诊 */
@@ -5006,17 +5126,32 @@ case 'tpl_get': {
     $t['aux'] = json_decode((string)$t['aux'], true) ?: [];
     $t['treatments'] = json_decode((string)$t['treatments'], true) ?: [];
     $t['inspection'] = json_decode((string)$t['inspection'], true) ?: [];
-    /* 模板存的是「方子」，不是价格快照——套用时按药品字典重新取价。
+    /* 模板存的是「方子」，不是价格快照——套用时重新取价。
      * 旧模板迁过来的条目 price 全是 0、drug_id 为空（迁移那会儿字典里没有这几味），照原样套用
-     * 就是按 0 元开方：收费少收、还不报错。这里按 drug_id / 名称回查字典补价与规格，查不到的
-     * 进 unpriced 让页面提示，而不是静悄悄按 0 收。中药/外治不在此列：中药按克计价走
-     * herb_price_batch（饮片价与字典口径不同），外治是手法项目不挂字典。 */
+     * 就是按 0 元开方：收费少收、还不报错。西药按字典补价与规格，中药按饮片口径补价
+     * （lib/herb.php：供应商报价→字典兜底），查不到价的进 unpriced 让页面点名；
+     * 外治是手法项目不挂字典，跳过。中药原先靠前端 sessionStorage 里存的价格源取价，
+     * 换台机器或清了缓存就整方按 0 元套用——取价不该依赖浏览器里存的那点状态。 */
     $priced = 0; $unpriced = [];
     $findById = $pdo->prepare('SELECT id, spec, price FROM drug_dict WHERE id=?');
     $findByName = $pdo->prepare('SELECT id, spec, price FROM drug_dict WHERE name=? ORDER BY id LIMIT 1');
     foreach ($t['rx_items'] as &$it) {
         $ty = (string)($it['type'] ?? 'western');
-        if ($ty === 'chinese' || $ty === 'external') continue;
+        if ($ty === 'external') continue;
+        if ($ty === 'chinese') {
+            $nm = (string)($it['name'] ?? '');
+            $lk = herb_price_lookup($pdo, $nm, '');
+            if ($lk['price'] > 0) {
+                $it['price'] = $lk['price'];
+                $it['price_src'] = $lk['src'];
+                if ($lk['norm']) $it['price_name'] = $lk['matched'];
+                $priced++;
+            } else {
+                $unpriced[] = $nm;
+            }
+            if (empty($it['drug_id'])) { $a = herb_archive_get($pdo, $nm); if ($a) $it['drug_id'] = (int)$a['id']; }
+            continue;
+        }
         $d = null;
         if (!empty($it['drug_id'])) { $findById->execute([(int)$it['drug_id']]); $d = $findById->fetch() ?: null; }
         if (!$d && (string)($it['name'] ?? '') !== '') { $findByName->execute([(string)$it['name']]); $d = $findByName->fetch() ?: null; }

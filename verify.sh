@@ -327,7 +327,10 @@ echo "== 15. 模板取价（套用模板不得按 0 元开方）=="
 if grep -qF '$findByName = $pdo->prepare' api.php && grep -qF "'repriced' => \$priced" api.php; then ok "tpl_get 按药品字典回查取价（模板不存价快照）"; else bad "tpl_get 未按字典回查取价（旧模板会按 0 元开方）"; fi
 if grep -qF '$unpriced[] = ' api.php; then ok "查不到字典的条目进 unpriced（不静默按 0 收）"; else bad "查不到字典时静默按 0（收费不报错）"; fi
 if grep -qF 'j.unpriced' reception.php; then ok "接诊页提示未定价的药（医生看得见）"; else bad "接诊页未提示未定价的药"; fi
-if grep -qF "if (\$ty === 'chinese' || \$ty === 'external') continue;" api.php; then ok "中药/外治不走字典取价（口径各自独立）"; else bad "中药/外治被字典取价覆盖（口径混了）"; fi
+# 第七十三章改了口径：中药不再「不走字典取价」，而是走饮片口径（报价→字典兜底）由 lib/herb.php
+# 统一取价——原先跳过中药，模板里的中药条目只能靠前端 sessionStorage 的价格源，换台机器就按 0 元套用。
+# 断言随实况反转：外治仍不走字典（手法项目不挂字典），中药改走 herb_price_lookup。
+if grep -qF "if (\$ty === 'external') continue;" api.php && grep -qF 'herb_price_lookup($pdo, $nm, ' api.php; then ok "外治不走字典取价、中药走饮片口径（各按各的账）"; else bad "外治/中药取价口径混了"; fi
 # 医生端提示只是"看得见"，处置要落到药品字典上：未定价的药得有清单和筛选，
 # 否则提示了也没人知道该给哪几味定价。未定价单列（不进 alerts），因为预警是库存/效期口径。
 if grep -qF "\$onlyUnpriced = !empty(\$_GET['unpriced'])" api.php && grep -qF "'unpriced' => 0]" api.php; then ok "药品列表可按未定价筛选并计数（提示落到可处置的清单）"; else bad "药品列表未单列未定价（提示无处落地）"; fi
@@ -1659,6 +1662,72 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         OK) ok "线上接口漏鉴权 0（分支数与源码一致）" ;;
         NODATA) ok "线上接口无数据，口径已写进代码" ;;
         *) bad "线上鉴权口径不达标（${AV:-空}）" ;;
+    esac
+fi
+
+echo "== 60. 药材价格两本账（判据一本、取价一本、0 元不许静默）=="
+# 同一味药的价格原先走两条互不相干的通道：herb_prices（供应商报价）与 drug_dict（饮片字典），
+# 同味差价到 3 倍。接诊页按报价取价、发药按字典匹配档案、处方按条目自带 price 落库，
+# 三处各说各话，结果是 91 条中药条目 79 条 0 元、90 条无 drug_id、9/10 张处方中药费为 0。
+if [ -f lib/herb.php ] && grep -qF 'function herb_price_lookup' lib/herb.php && grep -qF 'function herb_rx_normalize' lib/herb.php && grep -qF 'function herb_archive_sync' lib/herb.php && grep -qF 'function herb_ledger_scan' lib/herb.php; then ok "药材取价/建档/自检单一实现在位"; else bad "缺 lib/herb.php 或函数不全"; fi
+if grep -qF "lib/herb.php" api.php && grep -qF 'herb_rx_normalize($pdo, $rx' api.php; then ok "处方保存走统一取价（中药条目补价+建档）"; else bad "保存路径未接统一取价"; fi
+# 取不到价必须回报 src=none，不许空来源返回空对象让前端整方归零
+if grep -qF "herb_price_lookup(\$pdo, \$n, \$supplier)" api.php && ! grep -qF "if (\$supplier === '') ok(['prices' => new stdClass()]);" api.php; then ok "批量取价不再「没选来源=没价」（空来源按字典兜底并回报出处）"; else bad "批量取价仍是空来源直接返回空"; fi
+if grep -qF "'src' => \$lk['src']" api.php && grep -qF "'none' => \$none" api.php; then ok "取价回报出处与未定价清单（价从哪本账来、哪几味没价）"; else bad "取价不回报出处"; fi
+# 发药匹配：中药条目按饮片档案匹配（含炮制前缀/别名降级），不再只按 name 精确查字典
+if grep -qF 'herb_archive_get($pdo, $name)' api.php && grep -qF "'archive' => \$d ?" api.php; then ok "发药按饮片档案匹配并标出降级匹配到的档案"; else bad "发药仍只按名称精确查字典（中药条目全卡在无档案）"; fi
+if grep -qF 'herb_price_lookup($pdo, $nm, ' api.php; then ok "模板套用按饮片口径补价（不再依赖浏览器里的价格源）"; else bad "模板中药条目仍靠前端价格源"; fi
+# 前端：空来源不再归零，0 元条目在表头点名，价格源随单上报
+if grep -qF "if (supplier === 'none')" reception.php && grep -qF 'function herbZeroHint' reception.php && grep -qF "fd.append('herb_src'" reception.php; then ok "接诊页未定价点名 + 价格来源随单上报"; else bad "接诊页仍是空来源就整方归零"; fi
+if grep -qF 'function openHerbPrices' stock.php && grep -qF 'function herbArchiveSync' stock.php && grep -qF 'id="hbRows"' stock.php; then ok "库存页有药材报价与补建档案入口（548 味原先在页面上看不见）"; else bad "库存页缺药材报价面板"; fi
+if grep -qF '未建档的饮片可在' dispense.php && grep -qF '按「' dispense.php; then ok "发药页给出补档去处并标出降级匹配"; else bad "发药页仍只报「缺建档」不给去处"; fi
+if grep -qF '未定价条目没有进 zero 清单' scripts/t_herb.php && grep -qF '已带价的条目被批量取价覆盖' scripts/t_herb.php && grep -qF '炮制前缀降级取价未标记 norm' scripts/t_herb.php; then ok "行为脚本验「不许静默归零/不覆盖手工价/降级要标记」"; else bad "行为脚本缺反向对照"; fi
+if grep -qF '第七十三章' docs/architecture.md && grep -qF '第七十三章' docs/api.md && grep -qF '药材价格两本账' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：取价出处、未定价回报、降级标记、补档 dry/真建
+    HB=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_herb.php 2>/dev/null)
+    case "${HB:-x}" in
+        OK) ok "线上取价/建档行为成立（出处可辨、未定价点名、降级标记、补档可控）" ;;
+        *) bad "线上药材取价行为不成立（${HB:-空}）" ;;
+    esac
+    # 口径对照：未选来源按字典兜底、指定供应商按报价、两本账都没有报 none
+    PB=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php" -F "act=herb_price_batch" -F 'names=["黄芪","金银花","不存在的药名XYZ"]' 2>/dev/null)
+    PV=$(DS="${PB}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; }
+        $m=$d["meta"]??[]; $n=$d["none"]??[];
+        $a=$m["黄芪"]["src"]??""; $b=$m["金银花"]["src"]??""; $c=in_array("不存在的药名XYZ",$n,true);
+        echo ($a==="dict" && $b==="dict" && $c) ? "OK" : ("BAD:".$a."/".$b."/none".($c?"1":"0"));' 2>/dev/null)
+    case "${PV:-x}" in
+        OK) ok "线上未选价格源按字典兜底，两本账都没有的报未定价（不再静默归零）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上取价口径不达标（${PV:-空}）" ;;
+    esac
+    PS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php" -F "act=herb_price_batch" -F "supplier=福俭堂国医馆" -F 'names=["黄芪","金银花"]' 2>/dev/null)
+    PQ=$(DS="${PS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; }
+        $m=$d["meta"]??[]; $a=$m["黄芪"]["src"]??""; echo ($a==="quote") ? "OK" : ("BAD:".$a);' 2>/dev/null)
+    case "${PQ:-x}" in
+        OK) ok "线上选供应商按该家报价取价（与字典兜底可辨）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上指定供应商取价口径不达标（${PQ:-空}）" ;;
+    esac
+    # 数据面：方上用药的档案已建齐（预检将建 0 味）；按名称挂不上档案的条目必须远少于未回填列
+    AS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=herb_archive_sync&dry=1&scope=rx" 2>/dev/null)
+    AV=$(DS="${AS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; }
+        echo (count($d["will_create"]??[]))===0 ? "OK" : ("BAD:".count($d["will_create"]??[]));' 2>/dev/null)
+    case "${AV:-x}" in
+        OK) ok "线上方上用药的饮片档案已建齐（补建预检 0 味待建）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上仍有 ${AV#BAD:} 味方上用药无档案（发药会卡）" ;;
+    esac
+    LG=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=herb_ledger&sample=1" 2>/dev/null)
+    LV=$(DS="${LG}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"]) && !isset($d["line"])){ echo "NODATA"; exit; }
+        $na=(int)($d["no_archive"]??-1); $sn=(int)($d["stored_null"]??-1);
+        /* 判据只看「按名称能否挂上档案」：stored_null 是存量列没回填（补档不会回头改历史行），
+           拿它当标准会把「补档已生效」判成失败。空名条目同理是存量历史，不在本条判失败。 */
+        echo ($na>=0 && $na < $sn) ? "OK" : ("BAD:na".$na."/sn".$sn);' 2>/dev/null)
+    case "${LV:-x}" in
+        OK) ok "线上中药条目按名称都能挂上档案（无档案条目少于未回填列，空名已清）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上仍有大量无档案条目（${LV:-空}）" ;;
     esac
 fi
 

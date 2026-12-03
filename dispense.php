@@ -141,13 +141,16 @@ function renderMid(){
       /* 可发量＝未过期批次余量（与扣减同一本账）。原显示「当前库存」取总账 stock，
        * 两本账不一致时会出现「库存 0 / 状态可发」这种自相矛盾的行——线上柴胡就是这样。 */
       var st=!it.matched?'<span style="color:#c0392b">药品字典缺建档</span>':(it.enough?'<span style="color:#00875a">可发</span>':'<span style="color:#c0392b">库存不足</span>');
+      /* 降级匹配要点名：炮制前缀/别名匹配到生品档案时（炒白术→白术），扣的是生品库存，
+       * 不写出来就成了「明明开的是炒白术、扣的却是白术」。 */
+      if(it.matched&&it.archive&&it.archive!==it.name) st+='<span style="font-size:10px;color:#888"> 按「'+esc(it.archive)+'」建档</span>';
       if(!it.matched||!it.enough) allOk=false;
       var avTxt=(it.avail==null?'—':num(it.avail))+(it.expired>0?'<span style="font-size:10px;color:#888"> 过期 '+num(it.expired)+'</span>':'');
       h+='<tr><td>'+esc(it.name)+'</td><td>'+esc(it.spec||'—')+'</td><td class="r">'+num(it.qty)+' '+esc(it.unit)+'</td>'+
          '<td class="r">'+avTxt+'</td><td>'+st+'</td></tr>';
     });
     h+='</tbody></table>';
-    if(!allOk) h+='<div class="warnline">存在不可发项：药品未建档或库存不足，请先处理后再发药。</div>';
+    if(!allOk) h+='<div class="warnline">存在不可发项：药品未建档或库存不足，请先处理后再发药。未建档的饮片可在「药品库存 → 药材报价」里一键补建档案。</div>';
     if(!issued&&!returned){
       h+='<div style="margin-top:12px"><button class="btn green" '+(allOk?'':'disabled')+' onclick="doIssue()">确认发药</button></div>';
     }

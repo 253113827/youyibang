@@ -1422,6 +1422,7 @@ function opdForm() {
   if ($('in_tc').value.trim()) ins.tongue_coat = $('in_tc').value.trim();
   fd.append('inspection', JSON.stringify(ins));
   fd.append('rx_items', JSON.stringify(collectRx()));
+  fd.append('herb_src', sessionStorage.getItem('herbSrc') || ''); /* 价格来源随单上报：后端据此取价并回报出处 */
   const tcm = tcmCollect(); if (tcm) fd.append('tcm_checklist', JSON.stringify(tcm));
   const den = dentalCollect(); if (den) fd.append('dental_chart', JSON.stringify(den));
   return fd;
@@ -1436,7 +1437,19 @@ async function saveOpd() {
     if (!confirm('以下药品库存不足，收费后无法发药：\n' + msg + '\n\n仍要保存处方吗？')) return;
   }
   const r = await fetch(A + 'save_opd', { method: 'POST', body: opdForm() }); const j = await r.json();
-  if (j.ok) { alert('已保存，合计 ¥' + (+j.total).toFixed(2)); loadQueue(); } else alert(j.error || '保存失败');
+  if (j.ok) {
+    /* 保存成功 ≠ 计价成功：未定价条目与缺剂数的处方由后端点名回报，这里必须照抄出来，
+       否则患者拿着 0 元的中药方走了，收款处也看不出少了什么。 */
+    const h = j.herb || {};
+    const zero = h.zero || [], noArc = h.no_archive || [], noDoses = h.no_doses || [];
+    let msg = '已保存，合计 ¥' + (+j.total).toFixed(2);
+    if (zero.length) msg += '\n\n⚠ 未定价 ' + zero.length + ' 味（按 0 元计）：' + zero.join('、');
+    if (noArc.length) msg += '\n⚠ 无饮片档案 ' + noArc.length + ' 味（发药会卡）：' + noArc.slice(0, 8).join('、') + (noArc.length > 8 ? '…' : '');
+    if (noDoses.length) msg += '\n⚠ 中药处方缺剂数，按 1 剂计费';
+    if (h.filled) msg += '\n（已按价格来源自动补价 ' + h.filled + ' 味）';
+    alert(msg);
+    loadQueue();
+  } else alert(j.error || '保存失败');
 }
 async function cancelOpd() {
   if (!CUR.visit) return;
@@ -1513,13 +1526,14 @@ function rxSheet(t) {
   const sub = items.reduce((s, it) => s + (+it.price || 0) * (+it.qty || 0) * (t === 'chinese' ? DOSES : 1), 0);
   const dosesHtml = t === 'chinese'
     ? `<label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">剂数<input type="number" min="1" max="100" value="${(window._rxDoses && window._rxDoses.chinese) || 7}" onchange="window._rxDoses=window._rxDoses||{};window._rxDoses.chinese=Math.max(1,parseInt(this.value)||7);renderRx();calcTotals()" style="width:46px;padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;text-align:center"></label>
-      <label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">价格来源<select id="herbSrc" onchange="applyHerbPrices(this.value)" style="padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit"><option value="">0（不计价）</option>${(window._herbSuppliers || []).map(s => `<option value="${s}"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc')) === s ? ' selected' : ''}>${s} 价格</option>`).join('')}</select></label>`
+      <label style="font-size:12px;color:#8a6d1a;display:flex;align-items:center;gap:3px;white-space:nowrap">价格来源<select id="herbSrc" onchange="applyHerbPrices(this.value)" style="padding:2px 4px;border:1px solid #e8d99a;border-radius:4px;font:inherit;min-width:132px"><option value=""${(typeof sessionStorage === 'undefined' || !sessionStorage.getItem('herbSrc') || sessionStorage.getItem('herbSrc') === '0') ? ' selected' : ''}>默认（字典价兜底）</option><option value="none"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc') === 'none') ? ' selected' : ''}>不计价（全归零）</option>${(window._herbSuppliers || []).map(s => `<option value="${s}"${(typeof sessionStorage !== 'undefined' && sessionStorage.getItem('herbSrc')) === s ? ' selected' : ''}>${s} 价格</option>`).join('')}</select></label>`
     : '';
   return `<div class="rxsheet" id="sheet_${t}">
     <div class="hd"><span class="rxtag">${RX_TITLE[t].replace('处方','')}</span><span class="free">已免费</span>
       ${dosesHtml}
       <button class="btn outline sm addrow" onclick="addRxRow('${t}')">＋ 添加药行</button>
-      <span class="rxsub">小计 ¥${sub.toFixed(2)}</span></div>
+      <span class="rxsub">小计 ¥${sub.toFixed(2)}</span>
+      ${t === 'chinese' ? `<span id="herbZero" class="hint" style="margin-left:8px"></span>` : ''}</div>
     ${rxTable(t, items)}
     <div class="rxtotal-row">合计 <b>¥${sub.toFixed(2)}</b></div>
     ${t === 'external' ? '' : `<div class="dd"><input id="dd_${t}" class="dd-input" placeholder="＋ 输入药名" oninput="drugSearch('${t}')" autocomplete="off" style="width:100%;padding:7px 8px;border:0;background:transparent;font:inherit;outline:none;color:#bbb"></div>`}</div>`;
@@ -1582,6 +1596,7 @@ function renderRx() {
     return rxSheet(t);
   }).join('');
   ['western', 'infusion', 'chinese', 'external'].forEach(t => { const el = $('dd_' + t); if (el) window.attachSpeech(el); });
+  herbZeroHint(); /* 未定价条目点名：0 元方子不许静悄悄保存 */
   calcTotals();
 }
 /* 药材价格源：加载供应商下拉 + 按供应商批量匹配价格 */
@@ -1595,21 +1610,41 @@ async function loadHerbSuppliers() {
     renderRx(); /* 重建下拉选项 */
   } catch (e) {}
 }
+/* 药材取价：价格来源为空 = 按字典价兜底（不是「不计价」），选供应商 = 按该家报价。
+   原先空来源直接 items.forEach(it => it.price = 0)，把「没选来源」当成「这味药没价」，
+   整方按 0 元存库、患者拿着 0 元的方子走了也没人报错（线上 91 条里 79 条 0 元）。
+   现在每味都记 price_src（报价/他行/字典/未定价），取不到价的在表头点名，让人看得见。 */
 async function applyHerbPrices(supplier) {
   sessionStorage.setItem('herbSrc', supplier || '');
   const items = window['_rx_chinese'] || [];
-  if (!supplier) { items.forEach(it => it.price = 0); renderRx(); return; } /* 切回默认：价格归零 */
+  if (supplier === 'none') { items.forEach(it => { it.price = 0; it.price_src = 'none'; }); renderRx(); return; }
   const names = [...new Set(items.map(x => (x.name || '').trim()).filter(Boolean))];
   if (!names.length) { renderRx(); return; }
   try {
     const fd = new FormData();
-    fd.append('supplier', supplier); fd.append('names', JSON.stringify(names));
+    fd.append('supplier', supplier || ''); fd.append('names', JSON.stringify(names));
     const r = await fetch(A + 'herb_price_batch', { method: 'POST', body: fd }); const j = await r.json();
     if (!j.ok) return;
-    const prices = j.prices || {};
-    items.forEach(it => { if (it.name && prices[it.name] !== undefined) it.price = prices[it.name]; });
+    const prices = j.prices || {}, meta = j.meta || {};
+    items.forEach(it => {
+      const n = (it.name || '').trim();
+      if (!n) return;
+      if (prices[n] !== undefined) {
+        it.price = prices[n]; it.price_src = (meta[n] || {}).src || '';
+        if ((meta[n] || {}).norm) it.price_name = (meta[n] || {}).matched;
+      } else it.price_src = 'none';
+    });
+    if ((j.none || []).length) flash('未定价：' + j.none.join('、') + '（报价表与字典都没有，请先补价）', 1);
   } catch (e) {}
   renderRx();
+}
+/* 表头未定价点名：保存成功不等于计价成功，0 元条目必须在页面上点名 */
+function herbZeroHint() {
+  const box = document.getElementById('herbZero');
+  if (!box) return;
+  const items = window['_rx_chinese'] || [];
+  const zero = [...new Set(items.filter(it => (it.name || '').trim() && !(+it.price > 0)).map(it => it.name.trim()))];
+  box.innerHTML = zero.length ? '<span style="color:#c0392b">未定价 ' + zero.length + ' 味：' + esc(zero.slice(0, 6).join('、')) + (zero.length > 6 ? '…' : '') + '</span>' : '';
 }
 function addRxRow(t) {
   (window['_rx_' + t] = window['_rx_' + t] || []);

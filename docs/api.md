@@ -3249,3 +3249,50 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 行为验证
 
 `scripts/t_auth.php`：现有源码漏鉴权必须为 0；反向对照喂假源码（无鉴权写分支必须被报出、有 `require_perm` 的分支与公开接口不得误报、纯读分支不报）；登录闸必须读同一份公开清单。输出 `OK`。
+
+## 第七十三章　药材价格与饮片档案
+
+### `herb_price_batch`
+
+`POST api.php`，参数 `supplier`（可空）、`names`（JSON 数组，最多 300 味）。返回：
+
+- `prices`：`{药名: 单价}`，兼容旧调用；
+- `meta`：`{药名: {src, supplier, norm, matched}}`——**价从哪本账来**。`src` 取值：`quote`（指定供应商报价）、`quote_any`（他行最新报价）、`dict`（院内字典价）、`none`（未定价，此时不进 `prices`）；
+- `none`：取不到价的药名清单。
+
+口径：`supplier` 为空按字典价兜底、兜不到退他行最新报价；指定供应商先按该家报价。取不到价报 `none` 而不是 0 元——「未定价」与「0 元」是两件事。
+
+### `herb_price_list`
+
+`GET api.php?act=herb_price_list&kw=&supplier=&page=&per=`。返回报价行（含 `archived` 是否已建饮片档案）与供应商清单。原先报价表只有一个批量取价接口，548 味在页面上看不见。
+
+### `herb_price_save`
+
+`POST api.php`，权限 `drug_master`。参数 `supplier`/`name`/`price`/`unit`，按 `supplier+name` 定位，无则新增。改价留审计，不改已有处方（处方存的是开方当时的快照）。
+
+### `herb_archive_sync`
+
+`POST/GET api.php?act=herb_archive_sync&dry=1&scope=rx`，权限 `drug_master`。返回 `will_create`/`created`/`exist`/`price_diff`/`diff_cnt`。`scope=rx`（默认）只补「方上用药 + 归一化命中名」，`scope=all` 按整张报价表补。`dry` 默认 1（只看不写）。**价差不自动覆盖字典价**——字典价可能是院内定价，静默改写等于偷偷涨价。
+
+### `herb_ledger`
+
+`GET api.php?act=herb_ledger&sample=N`。数据级自检：
+
+- `zero`/`line`/`rx_cnt`：中药条目 0 元数、条目总数、处方数；
+- `no_archive`：按名称（含降级）也挂不上档案的条目数——这是发不出去的原因；
+- `stored_null`：条目里 `drug_id` 列为空的数量——存量历史痕迹，补建不会回头改历史行；
+- `blank`/`no_doses`：空名条目、缺剂数处方；
+- `only_quote`/`only_dict`：有价无药、有药无价。
+
+### 口径
+
+- **判据、取价、扣减指向同一份数据**：中药售价按报价取，发药按档案匹配，两处都走 `lib/herb.php`，不许各处再写一份。
+- **取不到价是「未定价」，不是 0 元**：必须回报 `src=none` 并在页面上点名。
+- **已带价不覆盖**：手工改过的价不能被批量取价冲掉。
+- **降级要标记**：炮制前缀/别名只在原名取不到价时使用，`norm=true` 且记 `matched`。
+
+### 页面
+
+- **库存页「药材报价」**：548 味报价分页、逐行「已建档/未建档」、改价、补建档案（默认方上用药）、自检行（0 元/无档案/未回填列/空名/缺剂数 + 两本账覆盖差）。
+- **接诊页中药表头**：价格来源三态（默认字典价兜底 / 不计价 / 供应商报价），未定价条目红字点名，保存后弹窗列出未定价、无档案、缺剂数。
+- **发药页**：降级匹配标出「按「X」建档」，不可发项给出补档去处（库存页药材报价）。

@@ -98,7 +98,8 @@ table.t td.r, table.t th.r { text-align:right; }
   </div>
   <label class="chk"><input type="checkbox" id="falert" onchange="loadList()"> 只看预警</label>
   <label class="chk"><input type="checkbox" id="funp" onchange="loadList()"> 只看未定价</label>
-  <button class="btn primary sm" style="margin-left:auto" onclick="openDrugModal(0)">＋ 新增药品</button>
+  <button class="btn sm" style="margin-left:auto" onclick="openHerbPrices()">药材报价</button>
+  <button class="btn primary sm" onclick="openDrugModal(0)">＋ 新增药品</button>
 </div>
 
 <div class="workspace">
@@ -114,6 +115,31 @@ table.t td.r, table.t th.r { text-align:right; }
         <button class="btn sm" onclick="stockChk()">勾稽自检</button>
         <div id="chkOut" class="hint" style="margin-top:6px"></div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 药材报价与饮片档案：报价表原先只有一个批量取价接口，548 味药在页面上根本看不见，
+     于是「有价无药 527 味」「91 条中药条目全部无档案」这种结构性问题只能靠连库查才发现。
+     这里把两本账并排放：报价表每行标出「是否已建档」，改价/补档都在这一处做。 -->
+<div class="modal" id="herbModal">
+  <div class="box" style="width:860px;max-width:96vw">
+    <h3>药材报价与饮片档案</h3>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+      <input id="hbKw" placeholder="药名 / 供应商" style="padding:6px 8px;border:1px solid #d9d9d9;border-radius:4px;width:200px" oninput="loadHerbPrices(1)">
+      <select id="hbSup" style="padding:6px 8px;border:1px solid #d9d9d9;border-radius:4px;width:180px" onchange="loadHerbPrices(1)"></select>
+      <button class="btn gray sm" onclick="loadHerbPrices(1)">查询</button>
+      <button class="btn green sm" onclick="herbArchiveSync(false)">补建饮片档案（方上用药）</button>
+      <button class="btn outline sm" onclick="herbArchiveSync(true)">先看要建哪些</button>
+    </div>
+    <div id="hbLedger" class="hint" style="margin-bottom:8px"></div>
+    <div style="max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:4px">
+      <table class="t"><thead><tr><th>药名</th><th>供应商</th><th class="r">报价(元/克)</th><th>单位</th><th>档案</th><th>更新时间</th><th></th></tr></thead>
+        <tbody id="hbRows"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody></table>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+      <span id="hbPager" class="hint"></span>
+      <button class="btn gray" style="margin-left:auto" onclick="closeHerbPrices()">关闭</button>
     </div>
   </div>
 </div>
@@ -338,6 +364,77 @@ function stockChk(){
     if(det.length) h+='<br>'+det.slice(0,8).map(esc).join('<br>');
     h+='<br><span style="color:#888">'+esc(r.scope||'')+'</span>';
     box.innerHTML=h;
+  });
+}
+
+/* ---------- 药材报价与饮片档案 ----------
+   报价表（herb_prices）与饮片字典（drug_dict）是两本账，同一味药差价能到 3 倍。
+   这一屏把两本账并排：报价逐行标「已建档/未建档」，改价与补档都在这里做，
+   不再靠连库改数据。口径说明见 lib/herb.php。 */
+var HB = { page:1, total:0, per:50 };
+function openHerbPrices(){
+  document.getElementById('herbModal').classList.add('on');
+  loadHerbPrices(1); loadHerbLedger();
+}
+function closeHerbPrices(){document.getElementById('herbModal').classList.remove('on');}
+function loadHerbLedger(){
+  var box=document.getElementById('hbLedger');
+  box.innerHTML='<span class="mono">自检中…</span>';
+  api('herb_ledger&sample=3').then(function(r){
+    if(r.error){box.innerHTML='<span style="color:#c0392b">'+esc(r.error)+'</span>';return;}
+    var h=r.ok?'<span style="color:#00b578">计价与建档全覆盖</span>':'<span style="color:#c0392b">有未定价/未建档条目</span>';
+    h+=' 中药处方 '+r.rx_cnt+' · 条目 '+r.line+' · 0 元 '+r.zero+' · 无档案 '+r.no_archive+' · 条目未挂档案列 '+r.stored_null+' · 空名 '+r.blank+' · 缺剂数 '+r.no_doses;
+    h+='<br>报价表 '+r.quote_names+' 味 · 饮片字典 '+r.dict_names+' 味 · 有价无药 '+r.only_quote+' 味 · 有药无价 '+r.only_dict+' 味';
+    var zs=(r.zero_sample||[]).map(function(x){return '就诊'+x.visit_id+' '+x.name;});
+    if(zs.length) h+='<br><span style="color:#888">0 元样本：'+esc(zs.join('、'))+'</span>';
+    box.innerHTML=h;
+  });
+}
+function loadHerbPrices(page){
+  HB.page=page||1;
+  var kw=(document.getElementById('hbKw').value||'').trim();
+  var sup=document.getElementById('hbSup').value||'';
+  api('herb_price_list&kw='+encodeURIComponent(kw)+'&supplier='+encodeURIComponent(sup)+'&page='+HB.page+'&per='+HB.per).then(function(r){
+    var tb=document.getElementById('hbRows');
+    if(r.error){tb.innerHTML='<tr><td colspan="7" class="empty">'+esc(r.error)+'</td></tr>';return;}
+    var sel=document.getElementById('hbSup');
+    if(!sel.options.length){
+      sel.innerHTML='<option value="">全部供应商</option>'+(r.suppliers||[]).map(function(s){return '<option>'+esc(s)+'</option>';}).join('');
+    }
+    HB.total=r.total||0;
+    var rows=r.rows||[];
+    tb.innerHTML=rows.length?rows.map(function(x){
+      var arc=x.archived?'<span class="tag unp">已建档</span>':'<span class="tag low">未建档</span>';
+      var sp=esc(x.supplier).replace(/'/g,"\\'"), nm=esc(x.name).replace(/'/g,"\\'");
+      return '<tr><td>'+esc(x.name)+'</td><td>'+esc(x.supplier)+'</td><td class="r">'+(+x.price).toFixed(4)+'</td><td>'+esc(x.unit)+'</td>'
+        +'<td>'+arc+'</td><td>'+esc(x.updated_at||'')+'</td>'
+        +'<td><button class="btn sm gray" onclick="editHerbPrice(\''+sp+'\',\''+nm+'\','+x.price+')">改价</button></td></tr>';
+    }).join(''):'<tr><td colspan="7" class="empty">没有匹配的报价</td></tr>';
+    var pgs=Math.max(1,Math.ceil(HB.total/HB.per));
+    document.getElementById('hbPager').innerHTML='共 '+HB.total+' 条 · 第 '+HB.page+'/'+pgs+' 页'
+      +(HB.page>1?' <a href="javascript:loadHerbPrices('+(HB.page-1)+')">上一页</a>':'')
+      +(HB.page<pgs?' <a href="javascript:loadHerbPrices('+(HB.page+1)+')">下一页</a>':'');
+  });
+}
+function editHerbPrice(sup,name,cur){
+  var v=prompt('「'+name+'」（'+sup+'）报价（元/克）',(+cur).toFixed(4));
+  if(v===null) return;
+  var p=parseFloat(v);
+  if(isNaN(p)||p<0){toast('价格必须是非负数字',1);return;}
+  apiPost('herb_price_save',{supplier:sup,name:name,price:p,unit:'克'}).then(function(r){
+    if(r.error){toast(r.error,1);return;}
+    toast('已改价 '+p.toFixed(4)+' 元/克');loadHerbPrices(HB.page);loadHerbLedger();
+  });
+}
+function herbArchiveSync(dry){
+  if(!dry && !confirm('把处方里用过、但字典里没有档案的饮片批量建档？（库存从 0 起，建完可在左侧逐味入库）')) return;
+  apiPost('herb_archive_sync',{dry:dry?'1':'0',scope:'rx'}).then(function(r){
+    if(r.error){toast(r.error,1);return;}
+    var n=(r.will_create||[]).length;
+    if(dry){toast('将补建 '+n+' 味饮片档案（已建档 '+r.exist+' 味，价差 '+r.diff_cnt+' 味）');}
+    else {toast('已补建 '+(r.created||[]).length+' 味饮片档案');loadHerbPrices(1);loadHerbLedger();loadList();}
+    document.getElementById('hbLedger').insertAdjacentHTML('beforeend',
+      '<br><span style="color:#888">补建范围：报价表有、字典无 '+n+' 味；已建档 '+r.exist+' 味；靠降级匹配已有档案 '+r.covered+' 味（不再另建空档案）；两本账价差 '+r.diff_cnt+' 味（价差不自动覆盖字典价，避免偷偷涨价）</span>');
   });
 }
 
