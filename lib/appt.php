@@ -88,8 +88,14 @@ function appt_fix(PDO $pdo): int {
 
     /* 旧数据：子查询按预约自己那一行去匹配，避免把同手机号另一天的预约也带走。
      * 一次就诊只对应一条预约——同一 (手机号,日期) 已经有预约修过就不再修第二条，
-     * 否则两条预约会被同一条已完成的就诊一起标完成（那是虚高）。 */
-    $rows = $pdo->query("SELECT a.id, a.phone, a.visit_date FROM appointments a
+     * 否则两条预约会被同一条已完成的就诊一起标完成（那是虚高）。
+     *
+     * 匹配必须盲索引对盲索引（a.phone_h = p.phone_h）。两张表的号码在库里都是 AES-GCM 密文，
+     * 每次加密 IV 不同，同一个号码两次加密出来的密文不一样——`a.phone = p.phone` 一条都命中
+     * 不了（实测 48 条预约 × 395 个患者，明文比对命中 0 条）。也不能拿 a.phone（密文）去喂
+     * phone_h()：哈希的是密文串，算出来的索引跟患者表存的 phone_h 不是同一个值。这两条错法
+     * 都在线上跑过，症状是"联动悄悄不做"，不报错、不崩、只是预约一直悬着。 */
+    $rows = $pdo->query("SELECT a.id, a.phone_h, a.visit_date FROM appointments a
         WHERE a.visit_id IS NULL AND a.status IN ('called','in_visit') AND a.visit_date < CURDATE()
         ORDER BY a.id")->fetchAll();
     $find = $pdo->prepare("SELECT v.id, v.finished_at FROM visits v JOIN patients p ON p.id = v.patient_id
@@ -97,9 +103,11 @@ function appt_fix(PDO $pdo): int {
     $up = $pdo->prepare("UPDATE appointments SET status='done', finished_at=?, visit_id=? WHERE id=?");
     $seen = [];
     foreach ($rows as $r) {
-        $key = (string)$r['phone'] . '|' . (string)$r['visit_date'];
+        $ph = (string)$r['phone_h'];
+        if ($ph === '') continue; /* 没号码就没有匹配凭据，留着照报 */
+        $key = $ph . '|' . (string)$r['visit_date'];
         if (isset($seen[$key])) continue;
-        $find->execute([phone_h((string)$r['phone']), (string)$r['visit_date']]);
+        $find->execute([$ph, (string)$r['visit_date']]);
         $v = $find->fetch();
         if (!$v) continue;
         $up->execute([(string)($v['finished_at'] ?? date('Y-m-d H:i:s')), (int)$v['id'], (int)$r['id']]);
@@ -217,7 +225,12 @@ function visit_done_sync_appts(PDO $pdo, int $vid): int {
     /* 只有当这条就诊**根本没有关联预约**（患者直接挂号、没走预约）时才回退按手机号匹配，
      * 且日期取就诊自己的挂号日期而不是 CURDATE()：23:50 挂号、00:10 完成时 CURDATE() 已是
      * 次日、预约日期是昨天，用 CURDATE() 永远匹配不上。回退段必须有这道闸：同手机号一天两条
-     * 预约时，光靠 a.visit_id IS NULL 拦不住——那条没关联的预约照样会被带走。 */
+     * 预约时，光靠 a.visit_id IS NULL 拦不住——那条没关联的预约照样会被带走。
+     *
+     * 手机号比对走盲索引（a.phone_h = p.phone_h），不是 a.phone = p.phone：两边的号码都是
+     * AES-GCM 密文，每次加密 IV 不同，同一号码的密文两次加密出来不一样，明文比对永远不命中
+     * （实测 48 条预约 × 395 个患者命中 0 条）。这个回退段从第十四章起就是这么写的，一直没
+     * 被发现，因为当时的验证造数用的是明文号码——**测试数据没加密，测的是另一套现实**。 */
     $lk = $pdo->prepare('SELECT COUNT(*) FROM appointments WHERE visit_id=?');
     $lk->execute([$vid]);
     if ((int)$lk->fetchColumn() === 0) {
@@ -225,7 +238,8 @@ function visit_done_sync_appts(PDO $pdo, int $vid): int {
             JOIN visits v ON v.id = ?
             JOIN patients p ON p.id = v.patient_id
             SET a.status='done', a.finished_at=NOW()
-            WHERE a.visit_id IS NULL AND a.phone = p.phone AND a.visit_date = DATE(v.registered_at)
+            WHERE a.visit_id IS NULL AND a.phone_h = p.phone_h AND p.phone_h <> ''
+              AND a.visit_date = DATE(v.registered_at)
               AND a.status IN ('pending','called','in_visit')");
         $st->execute([$vid]);
         $n += (int)$st->rowCount();

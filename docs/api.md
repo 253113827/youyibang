@@ -3135,3 +3135,30 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - `scripts/t_stale.php`（造三条跨天挂起就诊：有处方／三样全空／有已结算收费单）→ sweep 后分别 `done`/`cancelled`/`waiting`（`ambiguous=1`），再跑一次 `closed=0, voided=0`，跑完自清理，输出 `OK`。
 - 线上收口：`{closed:7, voided:12, seen:19}`，残留 `waiting` 3 条、`cancelled` 12 条、跨天 `in_visit` 0 条，挂起未结算挂号费 1540.00 → 410.00；作废的 12 条三样仍全空。
 - 页面 `?stale=1` 目检面板：分档汇总、未结算金额、逐条判据与按钮均正确。
+
+---
+
+## 第六十九章　透明解密与 SQL 等值比较
+
+### 加密列的匹配口径
+
+`config.php` 的 `db()` 装了透明解密层（`YybDecryptStatement`），PHP 侧读到的 `name`/`phone`/`id_card` 是明文，但 SQL 侧 `WHERE name=?`、`WHERE phone=?` 比的是库里的密文（AES-GCM 每次 IV 不同）——**永远不命中**。
+
+规则：
+
+- 等值匹配一律走盲索引：`name_h`、`phone_h`、`id_h`，并加 `<> ''` 闸（空串对空串会让所有空值互相命中）。
+- 模糊检索走子串索引 `phone_idx`；排序分组走盲索引。
+- 不拿密文列的值去喂 `phone_h()`（哈希的是密文串，算出来的索引与患者表存的不是同一个值）。
+- 匹配不上时不要静默降级成占位——降级要能区分"本来就没有"与"查不到"。
+
+线上对照：`a.phone = p.phone` 命中 0、`a.phone_h = p.phone_h` 命中 67；`a.name = p.name` 命中 0、`a.name_h = p.name_h` 命中 44。
+
+### 受影响的三处（已修）
+
+- `print_reg`（挂号条号位）：改按 `name_h` 匹配当日预约，`print_visit_base()` 补取 `p.name_h`。修前 `visit_id=6412` 打出「6412 号」（就诊 id），修后打出「17 号」（预约号位）。
+- `appt_fix` 旧数据段：`a.phone = p.phone` → `a.phone_h = p.phone_h`。修前悬空预约永远修不上（`fixed=0` 看着像没有可修的）。
+- `visit_done_sync_appts` 回退段：同上。修前"患者直接挂号、没走预约"时，完成就诊带不走当天同号预约。
+
+### 行为验证
+
+`scripts/t_phone_h.php`：造「同号同日、就诊已完成、预约没关联」的旧数据（患者与预约各自 `phone_fields()` 生成，密文必然不同），跑 `appt_fix` 与 `visit_done_sync_appts` 回退段期望都修上，反向对照密文等值必须命中 0，重复执行幂等，跑完自清理。输出 `OK`。

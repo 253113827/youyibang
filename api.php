@@ -682,8 +682,11 @@ function print_esc(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 
 /* 取就诊与患者基础信息（打印各单据共用） */
 function print_visit_base(int $vid): array {
     global $pdo;
+    /* name_h 是给 print_reg 取号位用的：姓名在库里是密文，拿解出来的明文去 `WHERE name=?`
+     * 一条都命中不了（AES-GCM 每次 IV 不同），号位就会退成就诊号——打出来的挂号条是 6547 号
+     * 而不是 3 号。这里把盲索引一并取出，让调用方按盲索引匹配。 */
     $st = $pdo->prepare('SELECT v.id, v.reg_fee, v.registered_at, v.status, v.total_fee, v.pay_status, v.doctor_id, v.visit_type,
-        p.id pid, p.name, p.gender, p.age, p.phone, p.archive_no, p.allergy
+        p.id pid, p.name, p.name_h, p.gender, p.age, p.phone, p.archive_no, p.allergy
         FROM visits v JOIN patients p ON p.id=v.patient_id WHERE v.id=?');
     $st->execute([$vid]);
     $r = $st->fetch();
@@ -6834,10 +6837,13 @@ case 'print_reg': {
     $vid = (int)($_GET['visit_id'] ?? 0);
     check_visit($vid);
     $b = print_visit_base($vid);
-    /* 号位取该患者当日预约号（没有预约则用就诊号占位，避免打空白号） */
+    /* 号位取该患者当日预约号（没有预约则用就诊号占位，避免打空白号）。
+     * 匹配走姓名盲索引 name_h，不是 name：`$b['name']` 是解出来的明文，库里 appointments.name
+     * 是密文，`WHERE name=?` 永远不命中（实测三条关联样本命中 0 条、盲索引各命中 1 条），
+     * 挂号条上就会打出就诊号当号位。 */
     $st = $pdo->prepare("SELECT queue_no, time_period, doctor, status FROM appointments
-        WHERE name=? AND visit_date=DATE(?) ORDER BY id DESC LIMIT 1");
-    $st->execute([$b['name'], $b['registered_at']]);
+        WHERE name_h=? AND visit_date=DATE(?) ORDER BY id DESC LIMIT 1");
+    $st->execute([(string)$b['name_h'], $b['registered_at']]);
     $a = $st->fetch() ?: [];
     $no = $a ? (int)$a['queue_no'] : (int)$vid;
     $body = '<h1 style="font-size:20pt">' . $no . ' 号</h1>

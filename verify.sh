@@ -1524,5 +1524,28 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 56. 透明解密与 SQL 等值比较（密文比对永远不命中，且不报错）=="
+# 三处落点都必须改成盲索引对盲索引。用 grep -F（固定串）避免正则对括号/空格的解释差异。
+if grep -qF 'SELECT a.id, a.phone_h, a.visit_date FROM appointments a' lib/appt.php && grep -qF 'WHERE p.phone_h = ? AND DATE(v.registered_at) = ? AND v.status' lib/appt.php; then ok "appt_fix 旧数据段取盲索引并按盲索引匹配"; else bad "appt_fix 旧数据段仍在比密文列"; fi
+if grep -qF 'WHERE a.visit_id IS NULL AND a.phone_h = p.phone_h AND p.phone_h <>' lib/appt.php; then ok "就诊完成回退段按盲索引匹配且有空索引闸"; else bad "回退段仍在比密文列或缺空索引闸"; fi
+if grep -qF 'WHERE name_h=? AND visit_date=DATE(?)' api.php && grep -qF 'p.id pid, p.name, p.name_h, p.gender' api.php; then ok "挂号条号位按姓名盲索引匹配（print_visit_base 补取 name_h）"; else bad "挂号条仍在拿明文姓名比密文列"; fi
+if grep -qF 'a.phone = p.phone' scripts/t_phone_h.php && grep -qF 'a.phone_h = p.phone_h' scripts/t_phone_h.php; then ok "行为脚本含反向对照（密文等值必须命中 0）与正向盲索引断言"; else bad "行为脚本缺反向对照，验不出「换成盲索引才有意义」"; fi
+if grep -qF '第六十九章' docs/architecture.md && grep -qF '盲索引' docs/api.md && grep -qF '密文比对永远不命中' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 线上反向对照：密文等值必须命中 0；盲索引必须命中 >0。命中 >0 说明库里确实是密文且索引可用。
+    HP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $a=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone=p.phone")->fetchColumn(); $b=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone_h=p.phone_h AND p.phone_h<>\"\"")->fetchColumn(); echo $a . "/" . $b;' 2>/dev/null)
+    case "${HP:-x}" in
+        0/*) ok "线上密文等值命中 0（盲索引命中 $(echo "${HP}" | cut -d/ -f2)），前提成立" ;;
+        *) bad "线上密文等值竟然命中（${HP:-空}）——加密可能没生效，对照失效" ;;
+    esac
+    # 行为：造「同号同日、就诊已完成、预约没关联」的旧数据，两段通道都要修上，跑完自清理
+    PH=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_phone_h.php 2>/dev/null)
+    case "${PH:-x}" in
+        OK) ok "线上两条通道按盲索引都能修上（且反向对照命中 0、幂等）" ;;
+        NOSAMPLE) ok "线上无样本，盲索引口径已写进代码" ;;
+        *) bad "线上通道修不上（${PH:-空}）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi
