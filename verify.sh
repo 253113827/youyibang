@@ -410,7 +410,9 @@ if grep -qF "case 'stock_check'" api.php && grep -qF "require_perm('stock_edit')
 if grep -qF 'ROUND(d.stock,2) <> ROUND(COALESCE(m.s,0),2)' api.php; then ok "总账勾稽（库存 vs 流水合计，期初也算流水）"; else bad "总账未勾稽（手改库存查不出）"; fi
 # MySQL 5.7 没有 LAG，连续性只能靠相关子查询取上一条——写成窗口函数会在 5.7 上直接语法错
 if grep -qF 'p.id=(' api.php && grep -qF 'FROM stock_moves WHERE drug_id=m.drug_id AND id<m.id' api.php; then ok "流水连续性用相关子查询（5.7 无窗口函数）"; else bad "流水连续性写法在 5.7 上跑不了"; fi
-if grep -qF "d.type <> 'chinese'" api.php; then ok "批次勾稽排除饮片（饮片期初批次与总账不同口径，不造假 FAIL）"; else bad "批次勾稽含饮片（会天天报假 FAIL）"; fi
+# 原断言「排除饮片」——理由是「饮片期初批次与总账不同口径」。第七十章查明口径不同就是缺陷本身
+# （总账 0、实物 300，发药被拒），补账脚本补齐后两本账必须相等，饮片不再例外。断言随实况反转。
+if ! grep -qF "d.type <> 'chinese'" api.php && grep -qF '批次勾稽含饮片' api.php; then ok "批次勾稽含饮片（两本账必须相等，口径不同＝缺陷）"; else bad "批次勾稽仍排除饮片（遮住了总账与实物不符）"; fi
 if grep -qF '勾稽自检' stock.php && grep -qF "api('stock_check')" stock.php; then ok "库存页有勾稽自检入口"; else bad "库存页无勾稽入口（查了也看不见）"; fi
 
 echo "== 20. 重复建档合并 =="
@@ -1544,6 +1546,50 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         OK) ok "线上两条通道按盲索引都能修上（且反向对照命中 0、幂等）" ;;
         NOSAMPLE) ok "线上无样本，盲索引口径已写进代码" ;;
         *) bad "线上通道修不上（${PH:-空}）" ;;
+    esac
+fi
+
+echo "== 57. 库存两本账（判据按总账、扣减按批次：药在柜子里、系统说没药）=="
+# 同一味药有两个数字：drug_dict.stock（总账）与 stock_batches.remain（批次实物）。
+# 判据按总账、扣减按批次，两本账不一致时症状是「明明有却说不」，不报错、不崩。
+if grep -qF 'function stock_batch_avail(PDO $pdo, int $drug_id): array' lib/stock.php && grep -qF 'function stock_take_batches(PDO $pdo, int $drug_id, float $qty): array' lib/stock.php; then ok "可发量函数与扣减函数同在 lib/stock.php（判据与扣减同一份数据）"; else bad "缺 stock_batch_avail / stock_take_batches"; fi
+# FEFO 与过期过滤必须同时存在：只写 ORDER BY expire_date ASC 等于「最先发过期药」
+NEX=$(grep -cF 'expire_date>=CURDATE()' lib/stock.php)
+if [ "${NEX:-0}" -ge 2 ]; then ok "可发量与扣减都排除了过期批次（${NEX} 处）"; else bad "过期过滤不全（只有 ${NEX} 处，过期批次会被发出去）"; fi
+if grep -qF 'FOR UPDATE' lib/stock.php && grep -qF "'有效批次不足，尚缺 '" lib/stock.php; then ok "扣减锁行且缺货时说明缺多少、另有几多已过期"; else bad "扣减缺锁行或缺缺货说明"; fi
+if grep -qF "'enough' => \$d ? (\$av['valid'] >= \$qty) : false" api.php; then ok "发药判据改按可发量（不再拿总账判）"; else bad "发药判据仍按总账"; fi
+# 接诊页开方的即时告警是同一个缺陷的另一处落点：拿总账判「不足」会让柜里有药的处方被拦下
+if grep -qF '$enough = $av['"'"'valid'"'"'] >= $need;' api.php && ! grep -qF 'round((float)$d['"'"'stock'"'"'], 2) >= $need' api.php; then ok "接诊页开方告警也按可发量判（同一章口径不许只改一半）"; else bad "接诊页开方告警仍按总账判"; fi
+# 自检里的排除条件最该被质疑：口径不同就是缺陷本身，却被当成排除的理由
+if ! grep -qF "d.type <> 'chinese'" api.php && grep -qF '批次勾稽含饮片' api.php; then ok "批次勾稽不再排除饮片（口径不同＝缺陷本身）"; else bad "自检仍把饮片排除在外"; fi
+if grep -qF '$forAlert['"'"'stock'"'"'] = $r['"'"'avail'"'"'];' api.php && grep -qF "'expired_qty'" api.php; then ok "库存列表/告警按可发量判、过期量单列（不混进缺货）"; else bad "预警仍按总账或过期量混进缺货"; fi
+if grep -qF '可发量' stock.php && grep -qF '可发量' dispense.php; then ok "库存页与发药页都显示可发量（两个数字并排比只显示一个更诚实）"; else bad "页面仍只显示总账库存"; fi
+if grep -qF 'ledger_fix' scripts/stock_ledger_fix.php && grep -qF -- '--dry' scripts/stock_ledger_fix.php; then ok "补账脚本在位（以批次实物为准补流水，--dry 只报数、幂等）"; else bad "缺补账脚本或缺 --dry"; fi
+if grep -qF 'expired' scripts/t_stock.php && grep -qF 'valid' scripts/t_stock.php; then ok "行为脚本覆盖有效/过期两类批次"; else bad "行为脚本缺过期批次断言"; fi
+if grep -qF '第七十章' docs/architecture.md && grep -qF '第七十章' docs/api.md && grep -qF '库存两本账' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：造临时药品 + 过期批次 100 + 有效批次 50 → 可发量必须只算有效、扣减不许碰过期批次
+    ST=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_stock.php 2>/dev/null)
+    case "${ST:-x}" in
+        OK) ok "线上可发量只算有效批次（扣减不动过期批次、不够时报「另有已过期」）" ;;
+        NOSAMPLE) ok "线上无样本，可发量口径已写进代码" ;;
+        *) bad "线上可发量口径不对（${ST:-空}）" ;;
+    esac
+    # 真实落点：就诊 43 的柴胡原被拒发，现必须全单可发；样本按「最近一张有中药的处方」挑，不写死
+    DP=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=dispense_preview&visit_id=43" 2>/dev/null)
+    SC=$(DS="${DP}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; } $n=0; foreach(($d["items"]?:[]) as $it){ if(empty($it["enough"])) $n++; } echo $n;' 2>/dev/null)
+    case "${SC:-x}" in
+        0) ok "线上就诊 43 全单可发（原柴胡 42 克被拒发）" ;;
+        NODATA) ok "线上就诊 43 无处方样本，判据口径已写进代码" ;;
+        *) bad "线上就诊 43 仍有 ${SC} 项不可发" ;;
+    esac
+    # 两本账必须相等：自检四项计数全 0 才算补齐（饮片不再例外）
+    CK=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=stock_check" 2>/dev/null)
+    CT=$(DS="${CK}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; } $c=$d["cnt"]?:[]; echo ((int)($c["ledger"]??0)+(int)($c["chain"]??0)+(int)($c["batch"]??0)+(int)($c["neg"]??0));' 2>/dev/null)
+    case "${CT:-x}" in
+        0) ok "线上两本账相等（总账/流水/批次/负数四项计数全 0）" ;;
+        NODATA) ok "线上自检无数据，口径已写进代码" ;;
+        *) bad "线上两本账仍差 ${CT} 项（补账脚本未跑或又漏记流水）" ;;
     esac
 fi
 

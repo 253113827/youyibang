@@ -140,6 +140,7 @@ table.t td.r, table.t th.r { text-align:right; }
 var S = { kw:'', alert:false, drugId:0, list:[], detail:null };
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];});}
 function num(n){n=parseFloat(n)||0;return (Math.round(n*100)/100).toString();}
+function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function api(act,q){return fetch('api.php?act='+act+(q?'&'+q:''),{credentials:'same-origin'}).then(function(r){return r.json();});}
 function apiPost(act,body){var f=new FormData();f.append('act',act);for(var k in body)f.append(k,body[k]);return fetch('api.php',{method:'POST',body:f,credentials:'same-origin'}).then(function(r){return r.json();});}
 function toast(m,e){var d=document.createElement('div');d.textContent=m;d.style.cssText='position:fixed;left:50%;top:60px;transform:translateX(-50%);z-index:99;padding:8px 16px;border-radius:4px;font-size:13px;color:#fff;background:'+(e?'#c0392b':'#00b578');document.body.appendChild(d);setTimeout(function(){d.remove();},2200);}
@@ -157,8 +158,12 @@ function loadList(){
     if(!S.list.length) h='<div class="empty">无匹配药品</div>';
     S.list.forEach(function(d){
       var tg=(d.alerts||[]).map(tagOf).join('')+(d.unpriced?'<span class="tag unp">未定价</span>':'');
+      /* 显示可发量（未过期批次）而不是总账：判据与扣减同一本账，两栏不一致时把总账标出来，
+       * 免得药房看到「0」以为没药（线上柴胡总账 0、实物 300）。 */
+      var av=parseFloat(d.avail)||0, st=parseFloat(d.stock)||0;
+      var sTxt=num(av)+' '+esc(d.unit||'')+(Math.abs(st-av)>0.005?'<span style="font-size:10px;color:#999;font-weight:400"> 总账 '+num(st)+'</span>':'');
       h+='<div class="ditem'+(d.id===S.drugId?' on':'')+'" onclick="selectDrug('+d.id+')">'+
-         '<div class="s" style="color:'+(d.stock<=0?'#c0392b':'#333')+'">'+num(d.stock)+' '+esc(d.unit||'')+'</div>'+
+         '<div class="s" style="color:'+(av<=0?'#c0392b':'#333')+'">'+sTxt+'</div>'+
          '<div class="n">'+esc(d.name)+tg+'</div>'+
          '<div class="m">'+esc(d.spec||'—')+' · '+esc(d.manufacturer||'—')+'</div></div>';
     });
@@ -188,9 +193,21 @@ function selectDrug(id){
 }
 
 function renderMid(d,b,mv){
+  /* 批次可用量在页面上自己算一遍：可发=未过期且有剩余，已过期=过期仍有剩余。
+   * 这两栏必须跟发药判据一致，否则页面看着有药、发药却被拒（或反过来）。 */
+  var t0=today();
+  var avail=0, expq=0;
+  (b||[]).forEach(function(x){
+    var r=parseFloat(x.remain)||0; if(r<=0) return;
+    var e=x.expire_date||'';
+    if(e===''||e>=t0) avail+=r; else expq+=r;
+  });
+  var st=parseFloat(d.stock)||0;
   var h='<div class="card"><h3>库存概览 <span style="font-weight:400;color:#999;font-size:11px">'+esc(d.name)+'</span>'+
         '<button class="btn gray sm" style="float:right;margin-top:-2px" onclick="openDrugModal('+d.id+')">编辑药品</button></h3><div class="body">'+
-        '<div class="kv"><div>当前库存 <b style="font-size:18px;color:'+(d.stock<=0?'#c0392b':'#333')+'">'+num(d.stock)+' '+esc(d.unit||'')+'</b></div>'+
+        '<div class="kv"><div>可发量 <b style="font-size:18px;color:'+(avail<=0?'#c0392b':'#333')+'">'+num(avail)+' '+esc(d.unit||'')+'</b></div>'+
+        '<div>总账库存 <b>'+num(st)+' '+esc(d.unit||'')+'</b></div>'+
+        '<div>已过期 <b style="color:'+(expq>0?'#c0392b':'#999')+'">'+num(expq)+' '+esc(d.unit||'')+'</b></div>'+
         '<div>低库存阈值 <b>'+num(d.min_stock)+'</b></div>'+
         '<div>售价 <b>¥'+num(d.price)+'</b></div>'+
         '<div>批次 <b>'+b.length+'</b></div>'+

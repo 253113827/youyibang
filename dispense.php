@@ -135,13 +135,16 @@ function renderMid(){
   h+='<div class="card"><h3>应发清单</h3><div class="body">';
   if(!p.items.length) h+='<div class="empty">该就诊没有处方药品</div>';
   else{
-    h+='<table class="t"><thead><tr><th>药品</th><th>规格</th><th class="r">应发量</th><th class="r">当前库存</th><th>状态</th></tr></thead><tbody>';
+    h+='<table class="t"><thead><tr><th>药品</th><th>规格</th><th class="r">应发量</th><th class="r">可发量</th><th>状态</th></tr></thead><tbody>';
     var allOk=true;
     p.items.forEach(function(it){
+      /* 可发量＝未过期批次余量（与扣减同一本账）。原显示「当前库存」取总账 stock，
+       * 两本账不一致时会出现「库存 0 / 状态可发」这种自相矛盾的行——线上柴胡就是这样。 */
       var st=!it.matched?'<span style="color:#c0392b">药品字典缺建档</span>':(it.enough?'<span style="color:#00875a">可发</span>':'<span style="color:#c0392b">库存不足</span>');
       if(!it.matched||!it.enough) allOk=false;
+      var avTxt=(it.avail==null?'—':num(it.avail))+(it.expired>0?'<span style="font-size:10px;color:#888"> 过期 '+num(it.expired)+'</span>':'');
       h+='<tr><td>'+esc(it.name)+'</td><td>'+esc(it.spec||'—')+'</td><td class="r">'+num(it.qty)+' '+esc(it.unit)+'</td>'+
-         '<td class="r">'+(it.stock==null?'—':num(it.stock))+'</td><td>'+st+'</td></tr>';
+         '<td class="r">'+avTxt+'</td><td>'+st+'</td></tr>';
     });
     h+='</tbody></table>';
     if(!allOk) h+='<div class="warnline">存在不可发项：药品未建档或库存不足，请先处理后再发药。</div>';

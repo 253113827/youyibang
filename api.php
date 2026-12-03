@@ -38,6 +38,7 @@ require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 +
 require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：号码密文入库，模糊检索走子串索引 */
 require_once __DIR__ . '/lib/rx_crypt.php'; /* 处方明细库内加密：items 密文入库，读侧由取数层解密 */
 require_once __DIR__ . '/lib/name.php'; /* 姓名与身份证库内加密与盲索引：等值/分组/判空走整值索引，模糊检索走子串索引 */
+require_once __DIR__ . '/lib/stock.php'; /* 库存批次可用量与扣减单一实现：可用量按批次判、扣减只扣未过期批次 */
 header('Content-Type: application/json; charset=utf-8');
 /* JSON 响应必须是纯净 JSON：PHP 的 warning/notice 默认会直接打进响应体，
  * 前端 r.json() 会因此抛异常（此前已踩过：一处未定义变量让整个接口变成 HTML 报错页）。
@@ -393,25 +394,10 @@ function stock_op(string $type, int $drug_id, float $delta, array $opt = []): ar
     return ['drug_id' => $drug_id, 'before' => $before, 'after' => $after, 'move_id' => (int)$pdo->lastInsertId()];
 }
 
-/* 按效期先到期先出扣批次；期初批次（效期空）优先出，符合"先入先出"实际。 */
-function stock_take_batches(int $drug_id, float $qty): array {
-    global $pdo;
-    $st = $pdo->prepare('SELECT id, batch_no, remain FROM stock_batches WHERE drug_id=? AND remain>0
-        ORDER BY (expire_date IS NULL) DESC, expire_date ASC, id ASC FOR UPDATE');
-    $st->execute([$drug_id]);
-    $need = round($qty, 2);
-    $taken = [];
-    foreach ($st->fetchAll() as $b) {
-        if ($need <= 0) break;
-        $take = min(round((float)$b['remain'], 2), $need);
-        if ($take <= 0) continue;
-        $pdo->prepare('UPDATE stock_batches SET remain = remain - ? WHERE id=?')->execute([$take, $b['id']]);
-        $taken[] = ['batch_id' => (int)$b['id'], 'batch_no' => $b['batch_no'], 'qty' => $take];
-        $need = round($need - $take, 2);
-    }
-    if ($need > 0) throw new RuntimeException('批次可用量不足，尚缺 ' . $need);
-    return $taken;
-}
+/* 按效期先到期先出扣批次、按批次判可用量：实现移入 lib/stock.php。
+ * 放库里的理由与前几章同——api.php 是路由入口，别的页面与验收脚本没法只 require 它拿函数。
+ * 更要紧的是：可用量判据原先按 drug_dict.stock（总账）写在这里，扣减按批次扣，
+ * 两本账不一致时判据与扣减对着不同的数字说话（线上柴胡总账 0、批次实物 300，发药被拒）。 */
 
 /* 低库存/效期预警判定（统一口径，页面与接口共用） */
 function stock_alert_of(array $d, int $days = 90): array {
@@ -530,6 +516,11 @@ function dispense_build(int $vid): array {
             $st2 = $pdo->prepare('SELECT id, spec, unit, stock FROM drug_dict WHERE name=? LIMIT 1');
             $st2->execute([$name]);
             $d = $st2->fetch();
+            /* 够不够按批次可用量判，不按总账 stock 判：扣减扣的是批次，判据必须与扣减同一本账。
+             * 两本账不一致时按总账判会出现「药在药柜里、系统说库存不足」（线上柴胡总账 0、
+             * 批次实物 300，就诊 43 的柴胡 42 克被拒发）。总账 stock 仍照旧给页面显示，
+             * 另给 avail（可发量）与 expired（已过期量）让人看得出差别在哪。 */
+            $av = $d ? stock_batch_avail($pdo, (int)$d['id']) : ['valid' => 0.0, 'expired' => 0.0, 'total' => 0.0];
             $items[] = [
                 'prescription_id' => (int)$rx['id'],
                 'drug_id' => $d ? (int)$d['id'] : null,
@@ -538,8 +529,10 @@ function dispense_build(int $vid): array {
                 'qty' => $qty,
                 'unit' => $d ? (string)$d['unit'] : (string)($it['qty_unit'] ?? ''),
                 'stock' => $d ? round((float)$d['stock'], 2) : null,
+                'avail' => round($av['valid'], 2),
+                'expired' => round($av['expired'], 2),
                 'matched' => $d ? true : false,
-                'enough' => $d ? (round((float)$d['stock'], 2) >= $qty) : false,
+                'enough' => $d ? ($av['valid'] >= $qty) : false,
             ];
         }
     }
@@ -3733,7 +3726,8 @@ case 'rx_stock_check': {
         $isTcm = ($it['type'] ?? '') === 'chinese';
         $need = $isTcm ? round($qty * max(1, (int)($it['doses'] ?? 1)), 2) : $qty;
         $st = $pdo->prepare("SELECT d.id, d.name, d.unit, d.stock, d.min_stock,
-            (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire
+            (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0
+                AND (b.expire_date IS NULL OR b.expire_date>=CURDATE())) near_expire
             FROM drug_dict d WHERE d.id=?");
         $st->execute([$did]);
         $d = $st->fetch();
@@ -3741,11 +3735,17 @@ case 'rx_stock_check': {
             $out[] = ['drug_id' => $did, 'name' => '', 'found' => false, 'enough' => false, 'alerts' => ['未建档']];
             continue;
         }
+        /* 判据按可发量（未过期批次），与发药扣减同一本账：总账可能因漏记流水而与实物不符，
+         * 拿总账判「不足」会让柜里有药的处方被拦下。告警也按可发量算，过期量单列不混进缺货。 */
+        $av = stock_batch_avail($pdo, $did);
+        $d['stock'] = $av['valid'];
         $alerts = stock_alert_of($d);
-        $enough = round((float)$d['stock'], 2) >= $need;
+        if ($av['expired'] > 0) $alerts[] = '已过期' . $av['expired'];
+        $enough = $av['valid'] >= $need;
         if (!$enough) $alerts[] = '不足';
         $out[] = ['drug_id' => $did, 'name' => $d['name'], 'unit' => $d['unit'],
-            'stock' => round((float)$d['stock'], 2), 'min_stock' => round((float)$d['min_stock'], 2),
+            'stock' => round($av['valid'], 2), 'avail' => round($av['valid'], 2), 'expired' => round($av['expired'], 2),
+            'min_stock' => round((float)$d['min_stock'], 2),
             'need' => $need, 'found' => true, 'enough' => $enough, 'alerts' => $alerts];
     }
     ok(['items' => $out, 'short_cnt' => count(array_filter($out, fn($x) => !$x['enough']))]);
@@ -5328,13 +5328,23 @@ case 'stock_list': {
     }
     $sql = "SELECT d.id, d.name, d.spec, d.manufacturer, d.type, d.unit, d.price, d.stock, d.min_stock,
         (SELECT COUNT(*) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) batch_cnt,
-        (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire
+        (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire,
+        ROUND(COALESCE((SELECT SUM(b.remain) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0
+            AND (b.expire_date IS NULL OR b.expire_date>=CURDATE())),0),2) avail,
+        ROUND(COALESCE((SELECT SUM(b.remain) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0
+            AND b.expire_date IS NOT NULL AND b.expire_date<CURDATE()),0),2) expired_qty
         FROM drug_dict d WHERE $w ORDER BY d.name";
     $st = $pdo->prepare($sql);
     $st->execute($args);
     $rows = $st->fetchAll();
     foreach ($rows as &$r) {
-        $r['alerts'] = stock_alert_of($r);
+        /* 预警按批次可发量判，不按总账 stock 判——扣减扣的是批次，判据必须与扣减同一本账。
+         * 总账与批次不一致时按总账判会把「总账 0、实物 300」报成缺货（线上柴胡/香附/益母草），
+         * 药房照着缺货告警去进货，其实药柜里还有。总账 stock 仍照原样返回，页面两栏并排显示。 */
+        $forAlert = $r;
+        $forAlert['stock'] = $r['avail'];
+        $r['alerts'] = stock_alert_of($forAlert);
+        if ((float)$r['expired_qty'] > 0 && !in_array('已过期', $r['alerts'], true)) $r['alerts'][] = '已过期';
         /* 未定价单列，不塞进 alerts：预警是「库存/效期」口径，未定价是「价格」口径，
          * 混在一起会让「只看预警」把一堆没定价但库存充足的药全捞出来，预警就不像预警了。
          * 这条对应模板取价那条的收尾——医生端只提示「哪几味没定价」，这里给的是能处置的清单。 */
@@ -5364,8 +5374,9 @@ case 'stock_list': {
  *    不等 = 有人绕过 stock_op 直接改了 stock。
  * ② 流水连续性：每条流水的 before_stock 必须等于同药上一条的 after_stock。断档 = 手改库存后
  *    补了一条流水但 before 是编的。这条比 ① 更硬：它连「改完再补一条金额对得上的流水」也抓。
- * ③ 批次勾稽：只对非饮片（type<>'chinese'）查 remain 合计与总账是否一致。饮片按克计价、
- *    期初批次与总账本来就不是同一口径（实测 11 味饮片 remain 大于总账），算进来会天天报假 FAIL。
+ * ③ 批次勾稽：含饮片。原口径把饮片排除在外，理由是「饮片期初批次与总账不同口径」——
+ *    那句话本身就是缺陷的自白：口径不同意味着两本账不一致，而不一致正是发药被拒的根因。
+ *    期初批次补流水后（scripts/stock_ledger_fix.php）两本账必须相等，饮片不再例外。
  * ④ 负库存/负批次：不该出现，出现就是数据坏了。
  * MySQL 5.7 没有窗口函数（LAG 是 8.0 才有），连续性用相关子查询取上一条。
  */
@@ -5388,10 +5399,13 @@ case 'stock_check': {
         WHERE ROUND(m.before_stock,2) <> ROUND(p.after_stock,2) ORDER BY m.id LIMIT 30")->fetchAll();
     $out['chain'] = $ch;
     $out['cnt']['chain'] = count($ch);
-    /* ③ 批次（非饮片） */
+    /* ③ 批次勾稽：含饮片。原先把饮片排除在外，理由写的是「饮片期初批次与总账不同口径」——
+     *    那句话本身就是缺陷的自白：口径不同意味着两本账不一致，而不一致正是发药被拒的根因
+     *    （总账 0、实物 300）。现在期初批次补了流水（scripts/stock_ledger_fix.php），
+     *    两本账必须相等，饮片不再例外。 */
     $bt = $pdo->query("SELECT d.id, d.name, d.type, d.stock, ROUND(COALESCE(b.s,0),2) batch_remain
         FROM drug_dict d LEFT JOIN (SELECT drug_id, SUM(remain) s FROM stock_batches GROUP BY drug_id) b ON b.drug_id=d.id
-        WHERE d.type <> 'chinese' AND ROUND(d.stock,2) <> ROUND(COALESCE(b.s,0),2) ORDER BY d.id LIMIT 30")->fetchAll();
+        WHERE ROUND(d.stock,2) <> ROUND(COALESCE(b.s,0),2) ORDER BY d.id LIMIT 30")->fetchAll();
     $out['batch'] = $bt;
     $out['cnt']['batch'] = count($bt);
     /* ④ 负数 */
@@ -5403,7 +5417,7 @@ case 'stock_check': {
     $out['cnt']['neg'] = count($neg);
     $out['ok'] = ($out['cnt']['ledger'] + $out['cnt']['chain'] + $out['cnt']['batch'] + $out['cnt']['neg']) === 0;
     /* 口径写进返回：页面照抄，不让人自己猜「饮片为什么不算」 */
-    $out['scope'] = '① 总账=流水合计（期初也是流水）② 流水 before/after 首尾相接 ③ 批次勾稽只含非饮片（饮片期初批次与总账不同口径）④ 负数不该出现';
+    $out['scope'] = '① 总账=流水合计（期初也是流水）② 流水 before/after 首尾相接 ③ 批次勾稽含饮片（两本账必须相等）④ 负数不该出现';
     ok($out);
 }
 
@@ -5477,8 +5491,12 @@ case 'stock_out': {
         $st->execute([$drugId]);
         $d = $st->fetch();
         if (!$d) throw new RuntimeException('药品不存在');
-        if (round((float)$d['stock'], 2) < $qty) throw new RuntimeException('库存不足：' . $d['name'] . ' 当前 ' . round((float)$d['stock'], 2) . '，本次需 ' . $qty);
-        $taken = stock_take_batches($drugId, $qty);
+        /* 预检按批次可用量判（与扣减同一本账）：按总账判会让「药在药柜、系统说没药」的
+         * 情况出库也被拦。总账与批次不一致时，能发的标准就是批次里真有的。 */
+        $av = stock_batch_avail($pdo, $drugId);
+        if ($av['valid'] < $qty) throw new RuntimeException('库存不足：' . $d['name'] . ' 可发 ' . $av['valid'] . '，本次需 ' . $qty
+            . ($av['expired'] > 0 ? '（另有 ' . $av['expired'] . ' 已过期，不可发）' : ''));
+        $taken = stock_take_batches($pdo, $drugId, $qty);
         $r = stock_op($type, $drugId, -$qty, ['batch_id' => $taken[0]['batch_id'], 'ref_type' => $type, 'note' => $note]);
         $pdo->commit();
     } catch (RuntimeException $e) {
@@ -5509,7 +5527,7 @@ case 'stock_adjust': {
             ok(['drug_id' => $drugId, 'delta' => 0, 'stock' => $cur, 'note' => '账实一致']);
         }
         if ($delta < 0) {
-            stock_take_batches($drugId, -$delta);
+            stock_take_batches($pdo, $drugId, -$delta);
         } else {
             $pdo->prepare('INSERT INTO stock_batches (drug_id, batch_no, supplier, qty, remain, cost_price, expire_date, operator) VALUES (?,?,?,?,?,?,NULL,?)')
                 ->execute([$drugId, '盘盈', '盘点盈余', $delta, $delta, 0, charge_operator()]);
@@ -5566,13 +5584,22 @@ case 'stock_alerts': {
         (SELECT MIN(b.expire_date) FROM stock_batches b WHERE b.drug_id=d.id AND b.remain>0) near_expire FROM drug_dict d");
     $out = ['low' => [], 'out' => [], 'expired' => [], 'near' => []];
     foreach ($st->fetchAll() as $d) {
-        if ((float)$d['stock'] <= 0) { $out['out'][] = $d; continue; }
-        if ((float)$d['min_stock'] > 0 && (float)$d['stock'] <= (float)$d['min_stock']) $out['low'][] = $d;
+        /* 缺货与低库存按批次可用量判，不按总账 stock：总账与批次不一致时按总账判会把
+         * 「总账 0、实物 300」的药报成缺货（线上柴胡/香附/益母草就是这样），药房看着
+         * 缺货告警去进货，其实药柜里还有。另给 expired_qty，让「有药但不能发」看得见。 */
+        $av = stock_batch_avail($pdo, (int)$d['id']);
+        $d['avail'] = round($av['valid'], 2);
+        $d['expired_qty'] = round($av['expired'], 2);
+        if ($av['valid'] <= 0) { $out['out'][] = $d; }
+        elseif ((float)$d['min_stock'] > 0 && $av['valid'] <= (float)$d['min_stock']) { $out['low'][] = $d; }
+        /* 效期两条判据照旧跑：原先「缺货就 continue」会让一个总账为 0 的药永远不进效期清单，
+         * 于是既报缺货、又看不见它其实还有一批过期药压在柜子里。 */
         $flags = stock_alert_of($d, $days);
-        if (in_array('已过期', $flags, true)) $out['expired'][] = $d;
+        if (in_array('已过期', $flags, true) || $av['expired'] > 0) { $out['expired'][] = $d; }
         foreach ($flags as $x) if (strpos($x, '近效期') === 0) { $out['near'][] = $d; break; }
     }
-    ok(['days' => $days, 'low' => $out['low'], 'out' => $out['out'], 'expired' => $out['expired'], 'near' => $out['near']]);
+    ok(['days' => $days, 'low' => $out['low'], 'out' => $out['out'], 'expired' => $out['expired'], 'near' => $out['near'],
+        'scope' => '缺货/低库存按批次可发量（与扣减同一本账），已过期量单列；总账 stock 仍照原样返回供对账']);
 }
 
 /* ============ 发药与退药：预览 / 发药 / 退药 / 列表 / 详情 ============ */
@@ -5611,7 +5638,8 @@ case 'dispense_issue': {
         if (!$items) throw new RuntimeException('该就诊没有处方药品');
         foreach ($items as $it) {
             if (!$it['matched']) throw new RuntimeException('药品字典缺「' . $it['name'] . '」，请先建档再发药');
-            if (!$it['enough']) throw new RuntimeException('库存不足：「' . $it['name'] . '」当前 ' . $it['stock'] . '，需发 ' . $it['qty']);
+            if (!$it['enough']) throw new RuntimeException('库存不足：「' . $it['name'] . '」可发 ' . $it['avail'] . '，需发 ' . $it['qty']
+                . ((float)$it['expired'] > 0 ? '（另有 ' . $it['expired'] . ' 已过期，不可发）' : ''));
         }
         $st = $pdo->prepare('SELECT patient_id FROM visits WHERE id=?');
         $st->execute([$vid]);
@@ -5621,7 +5649,7 @@ case 'dispense_issue': {
         $oid = (int)$pdo->lastInsertId();
         $ins = $pdo->prepare('INSERT INTO dispense_items (order_id, prescription_id, drug_id, name, spec, qty, unit, batch_json) VALUES (?,?,?,?,?,?,?,?)');
         foreach ($items as $it) {
-            $taken = stock_take_batches($it['drug_id'], $it['qty']);
+            $taken = stock_take_batches($pdo, (int)$it['drug_id'], $it['qty']);
             stock_op('dispense', $it['drug_id'], -$it['qty'], ['ref_type' => 'dispense', 'ref_id' => $oid, 'note' => '发药']);
             $ins->execute([$oid, $it['prescription_id'], $it['drug_id'], $it['name'], $it['spec'], $it['qty'], $it['unit'],
                            json_encode($taken, JSON_UNESCAPED_UNICODE)]);
