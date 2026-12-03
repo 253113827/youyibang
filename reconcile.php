@@ -39,6 +39,11 @@ button { font-family:inherit; }
 .btn { border:1px solid transparent; border-radius:4px; padding:6px 14px; cursor:pointer; font-size:13px; background:#fff; color:#333; }
 .btn.primary { background:var(--primary); color:#fff; }
 .btn.sm { padding:3px 10px; font-size:12px; }
+/* 小按钮原先只有内边距没有底色与边框，在白卡片上看起来就是一行普通文字——
+   点了才知道是按钮。补底色边框，另补 .green（费用合计卡片用了它却没定义，
+   真修按钮因此丢了绿色，与「预检」按钮分不出来）。 */
+.btn.sm { background:#f5f5f5; border-color:#d9d9d9; color:#333; }
+.btn.green { background:var(--green); color:#fff; }
 .btn.gray { background:#f5f5f5; color:#666; border-color:#d9d9d9; }
 .stats { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; }
 .stats div { background:#fff; border:1px solid var(--line); border-radius:6px; padding:12px; }
@@ -71,11 +76,24 @@ table.t tr.clickable:hover { background:#f7faff; }
 
 <div class="subbar">
   <input type="date" id="fdate" onchange="load()">
-  <span style="font-size:12px;color:#888">核对处方、收费单、发药单三者是否一致；只读，不改数据。</span>
+  <span style="font-size:12px;color:#888">核对处方、收费单、发药单三者是否一致；自检只读，合计修复需手动点一次。</span>
 </div>
 
 <div class="wrap">
   <div class="stats" id="stats"></div>
+  <!-- 费用合计自检：合计不是可以单独填的字段，它由构成算出来。三处建就诊原先都不写 total_fee，
+       于是挂号费在合计里消失，出现「合计比挂号费还小」这种物理上不可能的行；而自检原先把
+       「只有挂号费」排除在外，正好把这类行挡在门外。四类分开报，修复通道只补不削。 -->
+  <div class="card" id="feeCard" style="margin-top:12px">
+    <h3>费用合计自检（合计必须由构成算出）</h3>
+    <div class="body">
+      <div id="feeSum" class="hint">加载中…</div>
+      <div style="margin-top:8px">
+        <button class="btn sm" onclick="feeFix(true)">先看要修哪些</button>
+        <button class="btn green sm" onclick="feeFix(false)">按构成重算合计</button>
+      </div>
+    </div>
+  </div>
   <div class="card" style="margin-top:12px">
     <h3>差异清单</h3>
     <div class="body" id="list"><div class="empty">加载中…</div></div>
@@ -95,6 +113,32 @@ function api(act,q){return fetch('api.php?act='+act+(q?'&'+q:''),{credentials:'s
 function diffTag(d){
   var cls=d==='未收费'?'red':(d.indexOf('金额不一致')===0?'amber':(d==='已收费未发药'?'amber':'gray'));
   return '<span class="tag '+cls+'">'+esc(d)+'</span>';
+}
+/* 费用合计自检：四类分开报——构成不符（有商品费）、合计小于挂号费、处方金额重算不符、修复待办。
+   为什么单列「合计小于挂号费」：原口径把「只有挂号费」排除在外，于是「挂号费 200、合计 10」
+   这类行永远查不出来。自检的豁免正好盖住了缺陷本身。 */
+function loadFee(){
+  var box=document.getElementById('feeSum');
+  api('fee_selfcheck').then(function(r){
+    if(r.error){box.innerHTML='<span style="color:#c0392b">'+esc(r.error)+'</span>';return;}
+    var bad=(r.visit_mismatch||0)+(r.reg_gt_total||0)+(r.rx_mismatch||0);
+    var h=(bad?'<span style="color:#c0392b">有 '+bad+' 项不符</span>':'<span style="color:#00b578">合计与构成一致</span>');
+    h+=' 构成不符 '+(r.visit_mismatch||0)+' · 合计小于挂号费 '+(r.reg_gt_total||0)+' · 处方金额重算不符 '+(r.rx_mismatch||0);
+    var det=[];
+    (r.reg_rows||[]).slice(0,6).forEach(function(x){det.push('就诊 #'+x.id+'：挂号费 '+x.reg_fee+' > 合计 '+x.total_fee+'（差 '+x.gap+'）');});
+    (r.visit_rows||[]).slice(0,6).forEach(function(x){det.push('就诊 #'+x.id+'：合计与构成差 '+x.diff);});
+    if(det.length) h+='<br>'+det.map(esc).join('<br>');
+    box.innerHTML=h;
+  });
+}
+function feeFix(dry){
+  if(!dry && !confirm('把「合计小于构成和」的就诊按构成重算合计？（只补不削，写审计）')) return;
+  var fd=new FormData(); fd.append('act','fee_total_fix'); fd.append('dry',dry?'1':'0');
+  fetch('api.php',{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(r){
+    if(r.error){alert(r.error);return;}
+    var msg=dry?('将重算 '+r.cnt+' 条（合计 '+r.before_sum+' → '+r.after_sum+'，增加 '+r.delta+'）'):('已重算 '+r.cnt+' 条，合计增加 '+r.delta+' 元');
+    alert(msg); if(!dry){loadFee();load();}
+  });
 }
 function load(){
   S.date=document.getElementById('fdate').value||today();
@@ -158,7 +202,7 @@ function showDetail(i){
 }
 function closeModal(){document.getElementById('mDetail').classList.remove('on');}
 document.getElementById('mDetail').addEventListener('click',function(e){if(e.target===this)closeModal();});
-(function(){document.getElementById('fdate').value=today();load();})();
+(function(){document.getElementById('fdate').value=today();load();loadFee();})();
 </script>
 </body>
 </html>

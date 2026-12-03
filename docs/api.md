@@ -3296,3 +3296,32 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - **库存页「药材报价」**：548 味报价分页、逐行「已建档/未建档」、改价、补建档案（默认方上用药）、自检行（0 元/无档案/未回填列/空名/缺剂数 + 两本账覆盖差）。
 - **接诊页中药表头**：价格来源三态（默认字典价兜底 / 不计价 / 供应商报价），未定价条目红字点名，保存后弹窗列出未定价、无档案、缺剂数。
 - **发药页**：降级匹配标出「按「X」建档」，不可发项给出补档去处（库存页药材报价）。
+
+## 第七十四章　费用合计口径
+
+### `fee_total_fix`
+
+`GET/POST api.php?act=fee_total_fix&dry=1&limit=0`，权限 `report_view`。把「合计小于构成和」的就诊按构成重算合计。返回：
+
+- `dry`：是否预检（默认 1，只看不写）；
+- `cnt`：本次涉及条数；
+- `rows`：`{id, status, stored（存值）, calc（算出值）}`；
+- `before_sum`/`after_sum`/`delta`：真跑时的前后合计与增量。
+
+口径：**只补不削**——`total_fee > 构成和` 的行不动（构成被清空时削合计等于把已收款改小）。只处理 `status IN ('done','in_visit')`：waiting 挂号未结算、cancelled 挂号退费，合计 0 都是正确值。真跑写审计（条数与增加金额）。
+
+### `fee_selfcheck`（扩项）
+
+新增 `reg_gt_total` 与 `reg_rows`：`status IN ('done','in_visit') AND reg_fee > total_fee + 0.01`。这是原先「只有挂号费的行豁免」那条口径盖住的一类——三处建就诊不写合计，造出的正是「只有挂号费」形态，被豁免整整齐齐挡在门外。`ok` 改为 `visit_mismatch===0 && rx_mismatch===0 && reg_gt_total===0`。
+
+### `set_reg_fee`（改口径）
+
+改走 `fee_visit_apply()`，改挂号费同时按构成重算合计，返回 `before`/`total_fee`，写审计「挂号费改为 X，合计 A→B」。原先只 `UPDATE reg_fee` 一列，改价后合计停在旧值。
+
+### 建就诊口径
+
+建档即接诊（`patient_create`）、复诊挂号（`visit_start`）、预约到诊开单（`appt_arrive`）三处 INSERT 后一律调 `fee_visit_apply($pdo,$vid,$regFee)`——建就诊即写合计。原先三处都不写 `total_fee`，挂号费在合计里消失。
+
+### 页面
+
+- **对账页「费用合计自检」卡片**：两类不一致计数（构成不符 / 合计小于挂号费）、逐条明细（存值、算出值、差额）、`dry` 预检与真修两个按钮。

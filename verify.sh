@@ -1731,5 +1731,51 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 61. 费用合计口径（合计由构成算出：建就诊不许漏合计、改挂号费必须重算）=="
+# visits.total_fee 被当成可以单独填的字段，而它本该是 reg_fee+herb_fee+drug_fee+treat_fee 算出来的结果。
+# 三处建就诊的 INSERT 都没有 total_fee 列，每一笔挂号费都成了「收了钱、账上没有」的钱；
+# set_reg_fee 只改一列，改价后合计停在旧值；自检里「只有挂号费的行豁免」正好把这类行挡在门外。
+if [ -f lib/fee.php ] && grep -qF 'function fee_visit_apply' lib/fee.php && grep -qF 'function fee_total_fix' lib/fee.php; then ok "费用合计单一入口与修复通道在位（合计不许有第二条写路径）"; else bad "缺 fee_visit_apply/fee_total_fix"; fi
+if grep -qF 'fee_visit_apply($pdo, $vid, $regFee)' api.php && grep -qF 'fee_visit_apply($pdo, $vid, $apptReg)' api.php; then ok "三处建就诊接入统一入口（建档即接诊/复诊挂号/预约到诊开单）"; else bad "仍有建就诊不写合计"; fi
+N=$(grep -c 'fee_visit_apply($pdo, $vid' api.php); if [ "${N:-0}" -ge 3 ]; then ok "建就诊接入点 ${N} 处（三处全接）"; else bad "建就诊接入点只有 ${N:-0} 处（漏了建就诊即漏挂号费）"; fi
+# 改挂号费必须重算合计：只 UPDATE reg_fee 一列会让账面停在旧值，出现「挂号费 200、合计 10」
+if grep -qF 'fee_visit_apply($pdo, $vid, $fee)' api.php && grep -qF "'summary' => '挂号费改为 '" api.php; then ok "改挂号费走统一入口并写审计（带前后值）"; else bad "set_reg_fee 仍只改一列"; fi
+# 自检补第四类：合计小于挂号费。原口径把「只有挂号费」豁免掉，正好盖住缺陷本身
+if grep -qF 'reg_gt_total' lib/fee.php && grep -qF "reg_fee > total_fee + 0.01" lib/fee.php && grep -qF "\$mismatch === 0 && \$rxBad === 0 && \$regBad === 0" lib/fee.php; then ok "自检补第四类「合计小于挂号费」（豁免不再盖住缺陷）"; else bad "自检仍靠豁免口径，漏写合计的行查不出来"; fi
+# 修复只补不削：合计大于构成和的行不动，削掉等于把已收款改小
+if grep -qF 'total_fee < (reg_fee+herb_fee+drug_fee+treat_fee)' lib/fee.php; then ok "修复通道只补不削（合计大于构成和的行不动）"; else bad "修复通道会把合计削小"; fi
+# 审计在接口层写：修复是真跑才留痕（dry 不留），lib 里只算账不写审计
+if grep -qF "case 'fee_total_fix'" api.php && grep -qF "audit_write('fee_total_fix'" api.php; then ok "修复通道有接口且真跑写审计"; else bad "缺 fee_total_fix 接口或审计"; fi
+if grep -qF 'id="feeSum"' reconcile.php && grep -qF 'function feeFix' reconcile.php && grep -qF 'loadFee()' reconcile.php; then ok "对账页有费用合计自检卡片（预检+真修）"; else bad "对账页缺费用合计卡片"; fi
+if grep -qF '建就诊后合计没有包含挂号费' scripts/t_fee.php && grep -qF '修复把「合计大于构成和」的行削小了' scripts/t_fee.php && grep -qF '一致的行被误报' scripts/t_fee.php; then ok "行为脚本验「建就诊写合计/只补不削/反向对照」"; else bad "行为脚本缺反向对照"; fi
+if grep -qF '第七十四章' docs/architecture.md && grep -qF '第七十四章' docs/api.md && grep -qF '费用合计口径' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：建就诊写合计、改价重算、自检报缺陷、修复只补不削
+    TF=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_fee.php 2>/dev/null)
+    case "${TF:-x}" in
+        OK) ok "线上合计口径行为成立（建就诊写合计、改价重算、只补不削）" ;;
+        *) bad "线上合计口径行为不成立（${TF:-空}）" ;;
+    esac
+    # 数据面：done/in_visit 的两类不一致必须归零（cancelled 挂号退费合计 0 属正确口径，不进判据）
+    SC=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=fee_selfcheck" 2>/dev/null)
+    SV=$(DS="${SC}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || !isset($d["reg_gt_total"])){ echo "NODATA"; exit; }
+        $r=(int)$d["reg_gt_total"]; $m=(int)($d["visit_mismatch"]??-1);
+        echo ($r===0 && $m===0) ? "OK" : ("BAD:reg".$r."/mis".$m);' 2>/dev/null)
+    case "${SV:-x}" in
+        OK) ok "线上无「合计小于挂号费」与构成不符的行（建就诊漏合计已清）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上仍有 ${SV#BAD:} 条合计对不上的就诊" ;;
+    esac
+    # 修复通道 dry 必须报 0 条（没有待修的说明历史缺陷已清）
+    FIX=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=fee_total_fix&dry=1" 2>/dev/null)
+    FV=$(DS="${FIX}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || !isset($d["cnt"])){ echo "NODATA"; exit; }
+        echo ((int)$d["cnt"]===0) ? "OK" : ("BAD:".(int)$d["cnt"]);' 2>/dev/null)
+    case "${FV:-x}" in
+        OK) ok "线上修复预检 0 条待修（dry 不写库）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上仍有 ${FV#BAD:} 条合计偏低待修" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

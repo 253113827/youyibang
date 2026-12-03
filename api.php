@@ -1882,6 +1882,9 @@ case 'create_patient': {
     $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?)')
         ->execute([$pid, $uid, 'waiting', $regFee, $cid, labels_doctor_now($pdo, (int)$uid)]);
     $vid = (int)$pdo->lastInsertId();
+    /* 建就诊即写合计（挂号费进 total_fee）：三处 INSERT 原先都不写合计，挂号费在报表里消失，
+     * 于是出现「合计比挂号费还小」的行。口径与接诊保存同一式子（lib/fee.php fee_visit_apply）。 */
+    fee_visit_apply($pdo, $vid, $regFee);
     $pdo->commit();
     /* 旁路事件：第三方（短信/CRM）靠这条建档通知做欢迎与随访 */
     webhook_emit_safe($pdo, 'patient.created', ['patient_id' => $pid, 'visit_id' => $vid, 'name' => $name, 'clinic_id' => $cid]);
@@ -1907,6 +1910,7 @@ case 'visit_start': {
         $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, visit_type, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?,?)')
             ->execute([$pid, $uid, 'waiting', $regFee, $vt, chain_current_id($pdo), labels_doctor_now($pdo, (int)$uid)]);
         $vid = (int)$pdo->lastInsertId();
+        fee_visit_apply($pdo, $vid, $regFee); /* 建就诊即写合计，挂号费不许在合计里消失 */
         $created = true;
     }
     /* 到诊即闭环：新建就诊说明这位患者来了，把他所有未关闭的随访任务自动标为已到诊。
@@ -2354,9 +2358,11 @@ case 'appt_walkin': {
         id_index_sync($pdo, $pid, (string)($ap['id_card'] ?? ''));
         $pdo->prepare('UPDATE patients SET archive_no=? WHERE id=?')->execute(['OPD' . str_pad((string)$pid, 6, '0', STR_PAD_LEFT), $pid]);
     }
+    $apptReg = max(0, (float)($ap['reg_fee'] ?? 10));
     $pdo->prepare('INSERT INTO visits (patient_id, doctor_id, status, reg_fee, clinic_id, doctor_name_snap) VALUES (?,?,?,?,?,?)')
-        ->execute([$pid, $uid, 'waiting', max(0, (float)($ap['reg_fee'] ?? 10)), chain_current_id($pdo), labels_doctor_now($pdo, (int)$uid)]); /* 沿用预约上的挂号费 */
+        ->execute([$pid, $uid, 'waiting', $apptReg, chain_current_id($pdo), labels_doctor_now($pdo, (int)$uid)]); /* 沿用预约上的挂号费 */
     $vid = (int)$pdo->lastInsertId();
+    fee_visit_apply($pdo, $vid, $apptReg); /* 建就诊即写合计 */
     /* 写回 visit_id：面板「完成」据此走 finish_visit，避免只改预约留下悬空 waiting 就诊 */
     $pdo->prepare("UPDATE appointments SET status='in_visit', visit_id=? WHERE id=?")->execute([$vid, $id]);
     $pdo->commit();
@@ -3477,6 +3483,16 @@ case 'sec_login_export': {
 case 'fee_selfcheck': {
     require_perm('report_view');
     $r = fee_selfcheck($pdo, 20);
+    ok($r);
+}
+/* 费用合计修复：把「合计小于构成和」的就诊按构成重算（只补不削）。
+ * 只补不削的理由：合计大于构成和多半是构成列被后续动作清空了，削合计等于把已收款改小。
+ * dry 默认 1（只看不写），改完写一条汇总审计。 */
+case 'fee_total_fix': {
+    require_perm('report_view');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    $r = fee_total_fix($pdo, $dry);
+    if (!$dry && $r['cnt'] > 0) audit_write('fee_total_fix', 'visit', '0', ['summary' => '按构成重算合计 ' . $r['cnt'] . ' 条，增加 ' . $r['delta'] . ' 元']);
     ok($r);
 }
 /* 建档号自检：空号/重号/与规则不符（说明有人绕过 archive_assign 手写过编号） */
@@ -6947,8 +6963,11 @@ case 'set_reg_fee': {
     $vid = (int)($_POST['visit_id'] ?? 0);
     check_visit($vid);
     $fee = max(0, (float)($_POST['reg_fee'] ?? 0));
-    $pdo->prepare('UPDATE visits SET reg_fee=? WHERE id=?')->execute([$fee, $vid]);
-    ok(['visit_id' => $vid, 'reg_fee' => $fee]);
+    /* 走统一入口：改挂号费必须同时重算合计。原先只 UPDATE reg_fee 一列，改价后合计停在旧值，
+     * 账面出现「挂号费 200、合计 10」这种自相矛盾的行（线上 24 条就是这么来的）。 */
+    $res = fee_visit_apply($pdo, $vid, $fee);
+    audit_write('set_reg_fee', 'visit', (string)$vid, ['summary' => '挂号费改为 ' . $fee . '，合计 ' . $res['before'] . '→' . $res['total_fee']]);
+    ok(['visit_id' => $vid, 'reg_fee' => $fee, 'total_fee' => $res['total_fee'], 'before' => $res['before']]);
 }
 
 /* 打印输出：病历 + 处方单（A4） */

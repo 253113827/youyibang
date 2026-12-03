@@ -104,6 +104,30 @@ function fee_visit_total(float $regFee, float $goodsTotal): float {
     return round(max(0.0, $regFee) + max(0.0, $goodsTotal), 2);
 }
 
+/* 单一入口：把挂号费/费用构成写回就诊，并按构成算出合计一起写。
+ *
+ * 为什么要这个入口：三处建就诊（建档即接诊、复诊挂号、预约到诊开单）的 INSERT 都没写 total_fee，
+ * 于是挂号费在合计里消失了——线上 24 条就诊 total_fee 小于 reg_fee，物理上不可能
+ * （合计比其中一项还小）；收费单已经收了 10 元挂号费，就诊合计却是 0，对账时两个数对不上。
+ * 合计不是一个可以单独填的字段，它是构成算出来的：任何改 reg_fee 或改构成的动作都必须走这里，
+ * 只改一列不改合计，账面就会出现两个收入数字。 */
+function fee_visit_apply(PDO $pdo, int $vid, ?float $regFee = null, ?array $parts = null): array {
+    $st = $pdo->prepare('SELECT reg_fee, herb_fee, drug_fee, treat_fee, total_fee FROM visits WHERE id=?');
+    $st->execute([$vid]);
+    $v = $st->fetch();
+    if (!$v) return ['ok' => false, 'error' => '就诊不存在', 'visit_id' => $vid];
+    $reg = $regFee === null ? round((float)$v['reg_fee'], 2) : round(max(0.0, $regFee), 2);
+    $herb = $parts === null ? round((float)$v['herb_fee'], 2) : round(max(0.0, (float)($parts['herb'] ?? 0)), 2);
+    $drug = $parts === null ? round((float)$v['drug_fee'], 2) : round(max(0.0, (float)($parts['drug'] ?? 0)), 2);
+    $treat = $parts === null ? round((float)$v['treat_fee'], 2) : round(max(0.0, (float)($parts['treat'] ?? 0)), 2);
+    $total = fee_visit_total($reg, $herb + $drug + $treat);
+    $pdo->prepare('UPDATE visits SET reg_fee=?, herb_fee=?, drug_fee=?, treat_fee=?, total_fee=? WHERE id=?')
+        ->execute([$reg, $herb, $drug, $treat, $total, $vid]);
+    return ['ok' => true, 'visit_id' => $vid, 'reg_fee' => $reg, 'herb_fee' => $herb,
+            'drug_fee' => $drug, 'treat_fee' => $treat, 'total_fee' => $total,
+            'before' => round((float)$v['total_fee'], 2)];
+}
+
 /* 净额 = 收款 − 退费。$floorZero=true 时不允许为负（用于提成基数冲减，退多了按 0 算而不是倒扣）。 */
 function fee_net(float $gross, float $refund, bool $floorZero = false): float {
     $n = round($gross - $refund, 2);
@@ -113,8 +137,11 @@ function fee_net(float $gross, float $refund, bool $floorZero = false): float {
 /* 数据级自检：找出「有实际费用（中药/西药/治疗）但 total_fee 与费用构成对不上」的就诊。
  * 为什么需要这个自检：公式抽成一份只保证新写入一致，历史数据与半路失败的写入仍可能对不上；
  * 报表按 total_fee 求和、提成按费用构成求和，一旦两者不等，同一张库就会算出两个收入数字。
- * 口径说明：只查「有费用」的行。只有挂号费且未接诊的就诊 total_fee=0 属正常（挂号费未结算），
- * 不算不一致——把它算进去反而会把「挂号费比总收入还高」的怪数字带回来。 */
+ * 口径说明：第一类只查「有费用」的行。只有挂号费且未接诊的就诊 total_fee=0 属正常（挂号费未结算），
+ * 不算构成不符——把它算进去反而会把「挂号费比总收入还高」的怪数字带回来。
+ * 但那条豁免正好盖住了缺陷本身：三处建就诊不写 total_fee，于是「挂号费 200、合计 10」这类
+ * 物理上不可能的行被豁免挡在外面，永远查不出来。所以第四类单独查「合计小于挂号费」，
+ * 只算 done/in_visit（取消的挂号费要退，合计 0 是对的）。 */
 function fee_selfcheck(PDO $pdo, int $limit = 20): array {
     $sql = "SELECT COUNT(*) c FROM visits
         WHERE (herb_fee+drug_fee+treat_fee)>0 AND ABS(total_fee-(reg_fee+herb_fee+drug_fee+treat_fee))>0.01";
@@ -124,6 +151,14 @@ function fee_selfcheck(PDO $pdo, int $limit = 20): array {
         WHERE (herb_fee+drug_fee+treat_fee)>0 AND ABS(total_fee-(reg_fee+herb_fee+drug_fee+treat_fee))>0.01
         ORDER BY ABS(total_fee-(reg_fee+herb_fee+drug_fee+treat_fee)) DESC LIMIT " . max(1, $limit));
     $st->execute();
+    /* 第四类：合计小于挂号费（单项比合计还大，物理上不可能）。建就诊没写合计的行都在这一类里。 */
+    $regBad = (int)$pdo->query("SELECT COUNT(*) FROM visits
+        WHERE status IN ('done','in_visit') AND reg_fee > total_fee + 0.01")->fetchColumn();
+    $stReg = $pdo->prepare("SELECT id, registered_at, status, reg_fee, herb_fee, drug_fee, treat_fee, total_fee,
+        ROUND(reg_fee-total_fee,2) gap FROM visits
+        WHERE status IN ('done','in_visit') AND reg_fee > total_fee + 0.01
+        ORDER BY (reg_fee-total_fee) DESC LIMIT " . max(1, $limit));
+    $stReg->execute();
     /* 另一条口径：处方表 total 与「单价×数量×剂数」重算是否一致（处方表自己记的金额不能自成一套） */
     $rxBad = 0; $rxRows = [];
     /* 必须 fetchAll()：foreach 直接遍历 PDOStatement 走的是内部 fetch，
@@ -139,8 +174,33 @@ function fee_selfcheck(PDO $pdo, int $limit = 20): array {
         }
     }
     return ['visit_mismatch' => $mismatch, 'visit_rows' => $st->fetchAll(),
+        'reg_gt_total' => $regBad, 'reg_rows' => $stReg->fetchAll(),
         'rx_mismatch' => $rxBad, 'rx_rows' => $rxRows,
-        'ok' => $mismatch === 0 && $rxBad === 0];
+        'ok' => $mismatch === 0 && $rxBad === 0 && $regBad === 0];
+}
+
+/* 修复通道：把「合计小于构成和」的就诊按构成重算合计。
+ * 只补不削——合计大于构成和的行不动：那种情况多半是构成列被后续动作清空了（如处方被删），
+ * 削掉合计等于把已收款改小，账面上更难看。修复写审计，改了多少条、每条前后值都留痕。 */
+function fee_total_fix(PDO $pdo, bool $dry = true, int $limit = 0): array {
+    $rows = $pdo->query("SELECT id, status, reg_fee, herb_fee, drug_fee, treat_fee, total_fee FROM visits
+        WHERE status IN ('done','in_visit') AND ABS(total_fee-(reg_fee+herb_fee+drug_fee+treat_fee))>0.01
+          AND total_fee < (reg_fee+herb_fee+drug_fee+treat_fee)
+        ORDER BY id")->fetchAll();
+    $fixed = []; $before = 0.0; $after = 0.0;
+    foreach ($rows as $r) {
+        if ($limit > 0 && count($fixed) >= $limit) break;
+        $calc = fee_visit_total((float)$r['reg_fee'], (float)$r['herb_fee'] + (float)$r['drug_fee'] + (float)$r['treat_fee']);
+        if ($dry) { $fixed[] = ['id' => (int)$r['id'], 'status' => $r['status'], 'stored' => round((float)$r['total_fee'], 2), 'calc' => $calc]; continue; }
+        $res = fee_visit_apply($pdo, (int)$r['id']);
+        if (!empty($res['ok'])) {
+            $before += (float)$res['before']; $after += (float)$res['total_fee'];
+            $fixed[] = ['id' => (int)$r['id'], 'status' => $r['status'], 'stored' => round((float)$res['before'], 2), 'calc' => $calc];
+        }
+    }
+    return ['dry' => $dry, 'cnt' => count($fixed), 'rows' => $fixed,
+            'before_sum' => round($before, 2), 'after_sum' => round($after, 2),
+            'delta' => round($after - $before, 2)];
 }
 
 /* 收费单快照自检：收费单是「钱到底收了多少」的唯一凭据，它自己的应收与明细必须自洽。
