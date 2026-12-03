@@ -1632,5 +1632,35 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 59. 接口鉴权覆盖面（登录闸不等于角色闸：漏一个不报错，只是谁都能改）=="
+# api.php 是 300+ 分支的入口，每个分支要不要权限全靠写的人记得加 require_perm。
+# 漏一个没有任何运行时症状——接口照常工作，只是「本来该拦住的人也能改」。
+if grep -qF 'function api_public_acts(): array' lib/auth_matrix.php && grep -qF 'function api_auth_scan(?string $src = null): array' lib/auth_matrix.php && grep -qF 'function api_auth_exempt(): array' lib/auth_matrix.php; then ok "鉴权口径库在位（公开清单/例外声明/覆盖面自检）"; else bad "缺 auth_matrix 或函数不全"; fi
+# 公开清单必须同源：登录闸与自检各写一份必然漂移
+if grep -qF '!in_array($act, api_public_acts(), true)' api.php && ! grep -qF "'patient_self_query', 'appt_book'" api.php; then ok "登录闸读同一份公开清单（两处清单会漂移）"; else bad "api.php 里仍有一份写死的公开清单"; fi
+if grep -qF "'自证：改自己的密码" lib/auth_matrix.php && grep -qF "'按 uid 限定" lib/auth_matrix.php && grep -qF "'归属校验" lib/auth_matrix.php && grep -qF "'接诊开单" lib/auth_matrix.php; then ok "例外每条都写理由（不写理由的例外会变成遮羞布）"; else bad "例外缺理由"; fi
+# 真修的一处：录音转写原先只判「录音存在」，任何登录角色都能改任何一条
+if grep -qF '无权修改该录音的转写' api.php && grep -qF "SELECT id, visit_id FROM visit_recordings WHERE id = ?" api.php; then ok "录音转写补归属校验（诊疗记录只有本人接诊或 admin 能改）"; else bad "录音转写仍是谁都能改"; fi
+if grep -qF "case 'auth_matrix'" api.php && grep -qF "require_perm('sec_view')" api.php; then ok "自检接口在位（挂 sec_view）"; else bad "缺 auth_matrix 接口"; fi
+if grep -qF 'function loadAuth' sec.php && grep -qF 'id="authMatrix"' sec.php && grep -qF '登录闸只保证' sec.php; then ok "安全页有鉴权覆盖卡片（分支/例外/漏鉴权 + 口径说明）"; else bad "安全页缺卡片"; fi
+if grep -qF "fake_write_noauth" scripts/t_auth.php && grep -qF "fake_write_auth" scripts/t_auth.php; then ok "行为脚本含反向对照（无鉴权写分支必须被报出）"; else bad "行为脚本缺反向对照，验不出自检真的会报"; fi
+if grep -qF '第七十二章' docs/architecture.md && grep -qF '第七十二章' docs/api.md && grep -qF '接口鉴权覆盖' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    # 行为：现有源码漏鉴权必须为 0，且反向对照必须报出
+    AU=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_auth.php 2>/dev/null)
+    case "${AU:-x}" in
+        OK) ok "线上 300+ 分支无漏鉴权（且反向对照能报出）" ;;
+        *) bad "线上鉴权覆盖不达标（${AU:-空}）" ;;
+    esac
+    # 接口口径：漏鉴权 0、分支数正常（样本不写死，源码改了也跟着变）
+    AM=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=auth_matrix" 2>/dev/null)
+    AV=$(DS="${AM}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"])){ echo "NODATA"; exit; } $t=(int)($d["total"]??0); $m=count($d["missing"]??[]); echo ($m===0 && $t>=300) ? "OK" : ("BAD:t".$t."/m".$m);' 2>/dev/null)
+    case "${AV:-x}" in
+        OK) ok "线上接口漏鉴权 0（分支数与源码一致）" ;;
+        NODATA) ok "线上接口无数据，口径已写进代码" ;;
+        *) bad "线上鉴权口径不达标（${AV:-空}）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

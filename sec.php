@@ -96,6 +96,11 @@ table.t tr:hover td { background:#fafcff; }
   </div>
 
   <div class="card">
+    <h3>接口鉴权覆盖 <span class="n" id="authSum">加载中…</span></h3>
+    <div class="body" style="padding:0" id="authMatrix"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div class="card">
     <h3>登录审计 <span class="n" id="lgCnt">—</span></h3>
     <div class="body" style="padding:0" id="logins"><div class="empty">加载中…</div></div>
   </div>
@@ -153,8 +158,31 @@ function loadAll(){
     $('roleChip').textContent = '当前：' + (ROLE_CN[j.me && j.me.role] || '');
   });
   fetch(A+'sec_selfcheck').then(function(r){return r.json();}).then(function(j){ renderSelfcheck(j); });
+  loadAuth();
   loadPatrol();
   loadLogins();
+}
+
+
+function loadAuth(){
+  fetch(A+'auth_matrix').then(function(r){return r.json();}).then(function(j){
+    if (j.error) { $('authMatrix').innerHTML = '<div class="empty">'+esc(j.error)+'</div>'; $('authSum').textContent='—'; return; }
+    var ex = j.exempt || {}, ms = j.missing || {};
+    var exN = Object.keys(ex).length, msN = Object.keys(ms).length;
+    $('authSum').innerHTML = msN
+      ? '<span style="color:#c0392b">漏鉴权 '+msN+' 个</span>'
+      : ('分支 '+money0(j.total)+' 个 · 例外 '+exN+' 个 · 漏鉴权 0');
+    var h = '<table class="t"><thead><tr><th>分支</th><th>鉴权方式</th><th>说明</th></tr></thead><tbody>';
+    Object.keys(ex).forEach(function(k){
+      h += '<tr><td>'+esc(k)+'</td><td>'+(ms[k]?'<b style="color:#c0392b">'+esc(ms[k])+'</b>':'例外')+'</td><td style="color:#666;font-size:12px">'+esc(ex[k])+'</td></tr>';
+    });
+    Object.keys(ms).forEach(function(k){
+      h += '<tr><td>'+esc(k)+'</td><td><b style="color:#c0392b">'+esc(ms[k])+'</b></td><td style="color:#c0392b;font-size:12px">有写操作却没有任何角色闸，任何登录角色都能改</td></tr>';
+    });
+    h += '</tbody></table>';
+    h += '<div style="padding:8px 12px;font-size:12px;color:#666">登录闸只保证「已登录」，角色闸才决定「谁能写」。例外必须写理由：公开（三要素/签名/令牌自证）、自证（验证当前密码）、按 uid 限定（只读写自己那行）、协作类（多角色都要做）。</div>';
+    $('authMatrix').innerHTML = h;
+  });
 }
 
 function renderKpis(j){

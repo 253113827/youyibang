@@ -34,6 +34,7 @@ require_once __DIR__ . '/lib/sec.php';
 require_once __DIR__ . '/lib/appt.php'; /* 预约与就诊联动一致性：自检悬空预约、保守修复已完成但状态没跟上的 */
 require_once __DIR__ . '/lib/merge.php'; /* 患者重复建档：扫描候选与合并（口径单一实现） */
 require_once __DIR__ . '/lib/refs.php';  /* 引用完整性：孤儿行扫描（挂空引用不是 NULL）、无归属记录清理 */
+require_once __DIR__ . '/lib/auth_matrix.php'; /* 接口鉴权口径：公开清单单一实现 + 覆盖面自检 */
 require_once __DIR__ . '/lib/clinical.php'; /* 病历自由文本库内加密：主诉/现病史/过敏史/体格检查/诊断/医嘱 */
 require_once __DIR__ . '/lib/patrol.php'; /* 安全巡检台账：机器采集 + 人工签收 */
 require_once __DIR__ . '/lib/phone.php'; /* 手机号库内加密与盲索引：号码密文入库，模糊检索走子串索引 */
@@ -50,8 +51,10 @@ set_error_handler(function ($no, $str, $file, $line) {
 });
 
 $act = $_GET['act'] ?? $_POST['act'] ?? '';
-/* 患者自助查询为公开接口（三要素验证），其余一律要求登录 */
-if (!in_array($act, ['patient_self_query', 'appt_book', 'appt_mine', 'appt_now', 'appt_doctors', 'appt_slots_view', 'appt_queue_board', 'wx_login', 'wx_my'], true)) need_login();
+/* 患者自助查询等公开接口（三要素验证/签名/令牌自证），其余一律要求登录。
+ * 清单读 lib/auth_matrix.php 的 api_public_acts()——登录闸与鉴权自检必须同一份清单，
+ * 两处各写一份必然漂移（一处加了、另一处没加，自检就会把公开接口报成漏鉴权）。 */
+if (!in_array($act, api_public_acts(), true)) need_login();
 $pdo = db();
 
 /* 去除历史数据中混入正文的 AI 标注行（免责声明统一在单据底部） */
@@ -2774,6 +2777,16 @@ case 'patient_merge': {
     ok($r);
 }
 
+/* 接口鉴权覆盖面：把「漏角色闸」变成一条可查的数字。
+ * 登录闸不等于角色闸——除公开接口外所有登录角色都能进，角色闸才决定谁能写。
+ * 漏一个不报错，只是「本来该拦住的人也能改」，没有任何运行时症状。 */
+case 'auth_matrix': {
+    require_perm('sec_view');
+    $r = api_auth_scan();
+    ok(['total' => $r['total'], 'exempt' => $r['exempt'], 'missing' => $r['missing'], 'ok' => $r['ok'],
+        'public' => api_public_acts()]);
+}
+
 /* 引用完整性：孤儿行扫描 + 改挂清单漏项 + 无归属记录清理。
  * 挂空引用（指向已删父行）不报错、不崩，症状是判据看不见（IS NULL 判据漏掉它）、
  * 内容看不见（按父行查不到）、统计偏少（JOIN 直接漏行）。 */
@@ -3970,9 +3983,18 @@ case 'save_recording_transcript': {
     $rid = (int)($_POST['rec_id'] ?? 0);
     $txt = $_POST['transcript'] ?? '';
     if ($rid <= 0) fail('缺少录音 ID');
-    $st = $pdo->prepare('SELECT id FROM visit_recordings WHERE id = ?');
+    /* 归属校验：录音转写属诊疗记录，只有接诊医生本人（或 admin）能改。
+     * 原先只判「录音存在」——任何登录角色都能改任何一条录音的转写，改错了不留痕也看不出。 */
+    $st = $pdo->prepare('SELECT id, visit_id FROM visit_recordings WHERE id = ?');
     $st->execute([$rid]);
-    if (!$st->fetch()) fail('录音不存在', 404);
+    $rec = $st->fetch();
+    if (!$rec) fail('录音不存在', 404);
+    $me = current_user();
+    $vst = $pdo->prepare('SELECT doctor_id FROM visits WHERE id=?');
+    $vst->execute([(int)$rec['visit_id']]);
+    $doc = (int)$vst->fetchColumn();
+    if ($me['role'] !== 'admin' && $doc !== (int)$me['uid'])
+        fail('无权修改该录音的转写（该就诊不是你接诊的）', 403);
     /* 分段转写（逐句还原+回放）：JSON [{offset:秒,text}] */
     $segs = $_POST['segments'] ?? '';
     if ($segs !== '') {
