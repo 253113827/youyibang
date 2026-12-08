@@ -3414,3 +3414,30 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 自检脚本
 
 `scripts/t_member_recon.php`：造六种情形（少记补到相等、多记不动、快照不符可揭出、幂等收敛、造数自清理），输出 `OK`/`FAIL`。线上可直接跑。
+
+## 第七十八章　会员累计充值/累计消费与等级
+
+### `api.php?act=member_selfcheck`（第七十七章接口的扩展）
+
+第七十七章的四类差异之外新增：
+
+- `rec_lt_ledger` / `rec_gt_ledger`：累计充值低于/高于账本充值合计（`member_logs.kind='recharge'` 之和）；
+- `cons_lt_ledger` / `cons_gt_ledger`：累计消费低于/高于账本消费净额（`kind IN ('consume','pkg_refund')` 的 `-amount` 之和，按写入端的 `max(0,…)` 截断到不小于 0）；
+- `rec_delta` / `cons_delta`：少记一侧的差额合计；
+- `acc_rows`：逐条明细（`rec_stored`/`rec_calc`/`rec_diff`、`cons_stored`/`cons_calc`/`cons_diff`、`level`/`lvl_calc`）；
+- `lvl_diff`：等级与「按累计充值算出的等级」不符的卡数。**单列提示，不计入 `mismatch`、也不影响 `ok`**——等级允许人工调整（`member_level_set` 可升可降），代码判不了是漏升还是人工降级。
+
+`mismatch` 含累计字段四类；`ok` 仍为 `mismatch===0 && snap_diff===0`。
+
+### `api.php?act=member_recon_fix`
+
+响应 `fixed`/`delta` 新增 `rec`/`cons` 两项。规则：
+
+- 只补不削：累计充值/累计消费比账本多的进 `skipped`，`why=累计充值/累计消费比账本多，只报不动`；
+- 等级只在**本次累计充值被校正**时按只升不降跟着升（`member_level_for(账本累计)` 与当前等级取大者）；累计没被改时等级不动；
+- 补记写 0 元变动 `adjust` 流水（备注写明累计充值/累计消费校正前后值与等级）；
+- 真跑且有任何一项补记时写审计 `member_recon_fix`，摘要含累计充值/累计消费的张数与金额。
+
+### 自检脚本
+
+`scripts/t_member_recon.php` 扩到十种情形（余额/积分/次数/快照 + 累计充值少记与多记、累计消费少记与多记、等级提示），输出 `OK`/`FAIL`。

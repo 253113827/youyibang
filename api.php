@@ -6248,9 +6248,10 @@ case 'member_recon_fix': {
     $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
     $u = current_user();
     $r = member_recon_fix($pdo, $dry, (int)($_GET['limit'] ?? 0), (int)$u['uid'], (string)$u['username']);
-    if (!$dry && ($r['fixed']['bal'] + $r['fixed']['pts'] + $r['fixed']['pkg']) > 0) {
+    if (!$dry && ($r['fixed']['bal'] + $r['fixed']['pts'] + $r['fixed']['pkg'] + $r['fixed']['rec'] + $r['fixed']['cons']) > 0) {
         audit_write('member_recon_fix', 'member', '0', ['summary' => '会员对账补记：余额 ' . $r['fixed']['bal'] . ' 张卡 +' . $r['delta']['bal']
-            . ' 元、积分 ' . $r['fixed']['pts'] . ' 张卡 +' . $r['delta']['pts'] . ' 分、卡项次数 ' . $r['fixed']['pkg'] . ' 单 +' . $r['delta']['pkg'] . ' 次']);
+            . ' 元、积分 ' . $r['fixed']['pts'] . ' 张卡 +' . $r['delta']['pts'] . ' 分、卡项次数 ' . $r['fixed']['pkg'] . ' 单 +' . $r['delta']['pkg'] . ' 次'
+            . '、累计充值 ' . $r['fixed']['rec'] . ' 张卡 +' . $r['delta']['rec'] . ' 元、累计消费 ' . $r['fixed']['cons'] . ' 张卡 +' . $r['delta']['cons'] . ' 元']);
     }
     ok($r);
 }

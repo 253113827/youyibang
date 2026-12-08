@@ -899,18 +899,25 @@ function member_selfcheck(PDO $pdo, int $sample = 20): array
         'bal_lt_ledger' => 0, 'bal_gt_ledger' => 0,
         'pts_lt_ledger' => 0, 'pts_gt_ledger' => 0,
         'pkg_lt_uses' => 0, 'pkg_gt_uses' => 0,
+        'rec_lt_ledger' => 0, 'rec_gt_ledger' => 0,
+        'cons_lt_ledger' => 0, 'cons_gt_ledger' => 0,
+        'lvl_diff' => 0,
         'snap_diff' => 0,
         'bal_delta' => 0.0, 'pts_delta' => 0, 'pkg_delta' => 0,
-        'rows' => [], 'pkg_rows' => [], 'snap_rows' => [],
+        'rec_delta' => 0.0, 'cons_delta' => 0.0,
+        'rows' => [], 'pkg_rows' => [], 'acc_rows' => [], 'snap_rows' => [],
     ];
     $out['cards'] = (int)$pdo->query('SELECT COUNT(*) FROM member_cards')->fetchColumn();
     $out['pkg_orders'] = (int)$pdo->query('SELECT COUNT(*) FROM member_package_orders')->fetchColumn();
 
     /* 余额/积分：卡上的值 vs 流水累计。流水是账本，卡上的数是账本的余额结果。
      * 空流水（一张卡一条都没有）按 0 算——开卡会写一条 amount=0 的 open 流水，所以真卡不会空。 */
-    $q = $pdo->query("SELECT c.id, c.patient_id, c.card_no, c.balance, c.points,
+    $q = $pdo->query("SELECT c.id, c.patient_id, c.card_no, c.balance, c.points, c.level,
+            c.total_recharge, c.total_consume,
             IFNULL((SELECT SUM(l.amount) FROM member_logs l WHERE l.card_id=c.id), 0) AS led_bal,
-            IFNULL((SELECT SUM(l.points_delta) FROM member_logs l WHERE l.card_id=c.id), 0) AS led_pts
+            IFNULL((SELECT SUM(l.points_delta) FROM member_logs l WHERE l.card_id=c.id), 0) AS led_pts,
+            IFNULL((SELECT SUM(l.amount) FROM member_logs l WHERE l.card_id=c.id AND l.kind='recharge'), 0) AS led_rec,
+            IFNULL((SELECT SUM(-l.amount) FROM member_logs l WHERE l.card_id=c.id AND l.kind IN ('consume','pkg_refund')), 0) AS led_cons_raw
         FROM member_cards c");
     foreach ($q->fetchAll() as $r) {
         $db = round((float)$r['balance'], 2);
@@ -929,6 +936,45 @@ function member_selfcheck(PDO $pdo, int $sample = 20): array
             if ($lp > $dp) { $out['pts_lt_ledger']++; $out['pts_delta'] += ($lp - $dp); }
             else { $out['pts_gt_ledger']++; }
             if (count($out['rows']) < $sample && !in_array($row, $out['rows'], true)) $out['rows'][] = $row;
+        }
+
+        /* 累计充值 / 累计消费：与余额同一个形状——它们是累加型冗余列（充值加、消费加、退卡减），
+         * 与流水之间没有任何强制关系，靠「读现值再写回」维护，任何一处绕过 member_write_log
+         * 的动作（历史导入、手工改库、脚本补数）都会让它与账本分叉，而且不报错、不崩，
+         * 只是「累计消费」这个数在页面上说谎——它还是会员等级的判定依据。
+         * 累计消费按 member_pkg_refund 的 max(0,…) 同口径截断：退卡退得比消费多时卡上记 0，
+         * 账本算出来是负数，不截断就会报一条永远修不掉的假差异。 */
+        $recDb = round((float)$r['total_recharge'], 2);
+        $recLed = round((float)$r['led_rec'], 2);
+        $consDb = round((float)$r['total_consume'], 2);
+        $consLed = round(max(0.0, (float)$r['led_cons_raw']), 2);
+        $lvlCur = (string)$r['level'];
+        $lvlCalc = member_level_for($recLed);
+        $accDiff = false;
+        if (abs($recLed - $recDb) > 0.01) {
+            $accDiff = true;
+            if ($recLed > $recDb) { $out['rec_lt_ledger']++; $out['rec_delta'] = round($out['rec_delta'] + ($recLed - $recDb), 2); }
+            else { $out['rec_gt_ledger']++; }
+        }
+        if (abs($consLed - $consDb) > 0.01) {
+            $accDiff = true;
+            if ($consLed > $consDb) { $out['cons_lt_ledger']++; $out['cons_delta'] = round($out['cons_delta'] + ($consLed - $consDb), 2); }
+            else { $out['cons_gt_ledger']++; }
+        }
+        /* 等级：按累计充值自动判定的结果与卡上等级不一致就报出来，但**不计入 mismatch**。
+         * 等级允许人工调整（member_level_set 可升可降），代码判不了这次差异是「漏升」还是
+         * 「人工降级」，所以它是一类提示而不是缺陷——只有累计充值本次被校正时，修复才会
+         * 按「只升不降」把等级跟着升（那时累计变了，等级必须跟着变，是同一件事的两面）。 */
+        if (member_level_rank($lvlCalc) !== member_level_rank($lvlCur)) {
+            $out['lvl_diff']++;
+        }
+        if ($accDiff) {
+            if (count($out['acc_rows']) < $sample) {
+                $out['acc_rows'][] = ['card_id' => (int)$r['id'], 'patient_id' => (int)$r['patient_id'], 'card_no' => (string)$r['card_no'],
+                    'level' => $lvlCur, 'lvl_calc' => $lvlCalc,
+                    'rec_stored' => $recDb, 'rec_calc' => $recLed, 'rec_diff' => round($recLed - $recDb, 2),
+                    'cons_stored' => $consDb, 'cons_calc' => $consLed, 'cons_diff' => round($consLed - $consDb, 2)];
+            }
         }
     }
 
@@ -967,7 +1013,8 @@ function member_selfcheck(PDO $pdo, int $sample = 20): array
     }
 
     $out['mismatch'] = $out['bal_lt_ledger'] + $out['bal_gt_ledger'] + $out['pts_lt_ledger'] + $out['pts_gt_ledger']
-        + $out['pkg_lt_uses'] + $out['pkg_gt_uses'];
+        + $out['pkg_lt_uses'] + $out['pkg_gt_uses']
+        + $out['rec_lt_ledger'] + $out['rec_gt_ledger'] + $out['cons_lt_ledger'] + $out['cons_gt_ledger'];
     $out['ok'] = $out['mismatch'] === 0 && $out['snap_diff'] === 0;
     return $out;
 }
@@ -980,8 +1027,8 @@ function member_selfcheck(PDO $pdo, int $sample = 20): array
 function member_recon_fix(PDO $pdo, bool $dry = true, int $limit = 0, int $uid = 0, string $uname = 'system'): array
 {
     $r = member_selfcheck($pdo, 200);
-    $done = ['bal' => 0, 'pts' => 0, 'pkg' => 0];
-    $delta = ['bal' => 0.0, 'pts' => 0, 'pkg' => 0];
+    $done = ['bal' => 0, 'pts' => 0, 'pkg' => 0, 'rec' => 0, 'cons' => 0];
+    $delta = ['bal' => 0.0, 'pts' => 0, 'pkg' => 0, 'rec' => 0.0, 'cons' => 0.0];
     $skip = [];
     $n = 0;
     foreach ($r['rows'] as $row) {
@@ -1027,6 +1074,47 @@ function member_recon_fix(PDO $pdo, bool $dry = true, int $limit = 0, int $uid =
             ->execute([$new, $st, (int)$row['order_id']]);
         $done['pkg']++; $delta['pkg'] += (int)$row['diff'];
     }
+    /* 累计充值 / 累计消费：与余额同一条原则——把卡上的数补到账本算出的数，多记的只报不动。
+     * 等级是累计充值的函数，所以「本次补了累计充值」时按只升不降把等级跟着升；若累计没被改，
+     * 等级差异一律不动（那是人工调整的结果，member_level_set 允许升降）。 */
+    foreach ($r['acc_rows'] as $row) {
+        if ($limit > 0 && $n >= $limit) break;
+        $dr = (float)$row['rec_diff'];
+        $dc = (float)$row['cons_diff'];
+        if ($dr <= 0.01 && $dc <= 0.01) { $skip[] = ['card_id' => $row['card_id'], 'why' => '累计充值/累计消费比账本多，只报不动']; continue; }
+        $n++;
+        if ($dry) {
+            if ($dr > 0.01) { $done['rec']++; $delta['rec'] = round($delta['rec'] + $dr, 2); }
+            if ($dc > 0.01) { $done['cons']++; $delta['cons'] = round($delta['cons'] + $dc, 2); }
+            continue;
+        }
+        $pdo->beginTransaction();
+        try {
+            $c = member_lock($pdo, (int)$row['patient_id']);
+            $newRec = $dr > 0.01 ? round((float)$row['rec_calc'], 2) : round((float)$c['total_recharge'], 2);
+            $newCons = $dc > 0.01 ? round((float)$row['cons_calc'], 2) : round((float)$c['total_consume'], 2);
+            /* 只升不降：累计充值被校正后等级跟着走，但人工调高的等级不能被算回去 */
+            $lv = (string)$c['level'];
+            if ($dr > 0.01) {
+                $calc = member_level_for($newRec);
+                if (member_level_rank($calc) > member_level_rank($lv)) $lv = $calc;
+            }
+            $pdo->prepare('UPDATE member_cards SET total_recharge=?, total_consume=?, level=? WHERE id=?')
+                ->execute([$newRec, $newCons, $lv, (int)$c['id']]);
+            $c['total_recharge'] = $newRec; $c['total_consume'] = $newCons; $c['level'] = $lv;
+            member_write_log($pdo, $c, 'adjust', 0, 0, '',
+                '对账补记：累计充值 ' . $row['rec_calc'] . ' 元 / 累计消费 ' . $row['cons_calc'] . ' 元，卡上原为 '
+                . $row['rec_stored'] . ' 元 / ' . $row['cons_stored'] . ' 元（等级 ' . $lv . '）',
+                $uid, $uname);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+        if ($dr > 0.01) { $done['rec']++; $delta['rec'] = round($delta['rec'] + $dr, 2); }
+        if ($dc > 0.01) { $done['cons']++; $delta['cons'] = round($delta['cons'] + $dc, 2); }
+    }
     return ['dry' => $dry, 'fixed' => $done, 'delta' => $delta, 'skipped' => count($skip),
-            'skip_rows' => array_slice($skip, 0, 20), 'before' => ['mismatch' => $r['mismatch'], 'snap_diff' => $r['snap_diff']]];
+            'skip_rows' => array_slice($skip, 0, 20), 'before' => ['mismatch' => $r['mismatch'], 'snap_diff' => $r['snap_diff'],
+            'lvl_diff' => $r['lvl_diff']]];
 }

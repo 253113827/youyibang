@@ -1912,5 +1912,40 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 66. 会员累计充值/累计消费与等级（累加型冗余列，修一半等于没修）=="
+# 缺陷形状：这两列是「读现值再写回」的累加型冗余（充值加、消费加、退卡减），与流水之间没有强制关系。
+# 第 77 章的通道只补余额/积分/次数，补完这两列照样与流水分叉——而等级是按累计充值判定的，
+# 累计充值说谎，等级、折扣、权益一起说谎。
+if grep -qF "'rec_lt_ledger'" lib/member.php && grep -qF "'cons_lt_ledger'" lib/member.php && grep -qF "'acc_rows'" lib/member.php; then ok "累计充值/累计消费纳入对账（四类差异 + 逐条明细）"; else bad "累计字段没纳入对账（修完余额/次数仍分叉）"; fi
+if grep -qF "led_cons_raw" lib/member.php && grep -qF "max(0.0," lib/member.php; then ok "累计消费按退卡的 max(0,…) 同口径截断（不报修不掉的假差异）"; else bad "累计消费没按退卡口径截断（会报永远修不掉的差异）"; fi
+# 等级差异必须单列、不计入 mismatch：人工调整等级允许升降，代码判不了是漏升还是人工降级
+if grep -qF "'lvl_diff'" lib/member.php && ! grep -A4 -F "\$out['mismatch'] =" lib/member.php | grep -qF "lvl_diff"; then ok "等级差异单列提示（不计入不符，人工调整合法）"; else bad "等级差异计入了不符（人工降级会被当成缺陷）"; fi
+if grep -qF '累计充值/累计消费比账本多，只报不动' lib/member.php; then ok "累计字段修复只补不削（多记只报不动）"; else bad "累计字段修复会动多记的一侧"; fi
+# 等级只在「本次累计充值被校正」时跟着升——累计变了等级必须变，累计没变时等级不动
+if grep -qF 'member_level_rank($calc) > member_level_rank($lv)' lib/member.php && grep -qF 'if ($dr > 0.01) {' lib/member.php; then ok "累计被校正时等级按只升不降跟着走（累计没动则不动）"; else bad "累计校正后等级没跟着走（或会把人工升的等级算回去）"; fi
+if grep -qF "累计充值 ' . \$r['fixed']['rec']" api.php && grep -qF "累计消费 ' . \$r['fixed']['cons']" api.php; then ok "补记审计写明累计充值/累计消费（补了什么留痕）"; else bad "补记审计没写累计字段（补了看不出）"; fi
+if grep -qF '累计充值少记' reconcile.php && grep -qF '等级与累计充值不符' reconcile.php; then ok "对账页显示累计字段差异与等级提示"; else bad "对账页看不到累计字段差异"; fi
+if grep -qF '累计充值少记' scripts/t_member_recon.php && grep -qF '累计消费多记' scripts/t_member_recon.php && grep -qF '等级与累计充值不符' scripts/t_member_recon.php; then ok "行为脚本验累计字段少记/多记/等级四种情形"; else bad "行为脚本缺累计字段情形"; fi
+if grep -qF '第七十八章' docs/architecture.md && grep -qF '第七十八章' docs/api.md && grep -qF '累计充值' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    MA=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_member_recon.php 2>/dev/null)
+    case "${MA:-x}" in
+        OK) ok "线上累计字段行为成立（少记补到相等、多记不动、等级跟着累计走、幂等收敛）" ;;
+        *) bad "线上累计字段行为不成立（${MA:-空}）" ;;
+    esac
+    # 接口口径齐全即可，不钉数字：线上没造数时累计字段全 0 是合法的
+    MS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=member_selfcheck" 2>/dev/null)
+    MV=$(DS="${MS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d)){ echo "NODATA"; exit; }
+        $k=["rec_lt_ledger","rec_gt_ledger","cons_lt_ledger","cons_gt_ledger","lvl_diff","acc_rows"];
+        foreach($k as $x){ if(!array_key_exists($x,$d)){ echo "SHAPE:".$x; exit; } }
+        echo "OK";' 2>/dev/null)
+    case "${MV:-x}" in
+        OK) ok "线上接口口径齐全（累计充值/累计消费四类 + 等级提示）" ;;
+        SHAPE:*) bad "线上接口缺字段 ${MV#SHAPE:}（口径不全）" ;;
+        *) bad "线上接口无数据（act 没接上）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

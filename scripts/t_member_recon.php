@@ -11,7 +11,15 @@
  *   ③积分少记 → 报 pts_lt_ledger，补记后积分=流水累计；
  *   ④卡项次数少记（明细条数多）→ 报 pkg_lt_uses，补记后次数=明细条数、用满即 used；
  *   ⑤卡项次数多记（明细丢了）→ 报 pkg_gt_uses，修复时不动它；
- *   ⑥快照不符（绕过流水直接改余额）→ 报 snap_diff，修复不动余额（那是人改的，不是账算错了）。
+ *   ⑥快照不符（绕过流水直接改余额）→ 报 snap_diff，修复不动余额（那是人改的，不是账算错了）；
+ *   ⑦累计充值少记（绕过流水改 total_recharge）→ 报 rec_lt_ledger，补记后=账本充值合计、等级跟着升；
+ *   ⑧累计充值多记 → 报 rec_gt_ledger，修复不动；
+ *   ⑨累计消费少记 → 报 cons_lt_ledger，补记后=账本消费净额；
+ *   ⑩累计消费多记 → 报 cons_gt_ledger，修复不动。
+ *
+ * 为什么累计字段也要对账：它们是累加型冗余列（充值加、消费加、退卡减），靠「读现值再写回」
+ * 维护，与流水之间没有任何强制关系；而等级是按累计充值判定的——累计充值这个数说谎，等级、
+ * 折扣、权益一起说谎。第 77 章建的通道只补余额/积分/次数，补完累计字段照样不符，等于修了一半。
  *
  * 幂等：修复跑完再跑一次必须 0 项可修（否则修了还在报，等于没修）。
  * 自清理：所有造数行在 finally 里删干净，不污染生产库。
@@ -122,6 +130,61 @@ try {
     } else {
         chk(false, '库里没有卡项（member_packages 为空），次数对账没验到');
     }
+
+    /* ⑦⑧⑨⑩累计充值/累计消费：先走真实入口再充 1000（累计充值到 1100，够到银卡门槛 1000），
+     * 然后绕过流水改累计字段——模拟历史导入/手工改库这类不经过 member_write_log 的动作。 */
+    member_recharge($pdo, $pid, 1000, 'cash', '对账测试充值2', 0, 'test');
+    $recLed = (float)$pdo->query('SELECT IFNULL(SUM(amount),0) FROM member_logs WHERE card_id=' . $cid . " AND kind='recharge'")->fetchColumn();
+    chk(abs($recLed - 1100) < 0.01, '造数前提不成立：账本充值合计应为 1100，实际 ' . $recLed);
+
+    /* ⑦累计充值少记 + 等级被压回普通 */
+    $pdo->exec('UPDATE member_cards SET total_recharge=60, level=\'normal\' WHERE id=' . $cid);
+    $r6 = member_selfcheck($pdo);
+    chk($r6['rec_lt_ledger'] === 1 && abs($r6['rec_delta'] - 1040) < 0.01, '累计充值少记没报对（应为 1 张卡、差 1040）');
+    chk($r6['lvl_diff'] >= 1, '等级与累计充值不符没被提示出来');
+    $d6 = member_recon_fix($pdo, true);
+    chk($d6['fixed']['rec'] === 1, '预检没算上累计充值补记');
+    member_recon_fix($pdo, false, 0, 0, 'test');
+    $acc = $pdo->query('SELECT total_recharge,level FROM member_cards WHERE id=' . $cid)->fetch();
+    chk(abs((float)$acc['total_recharge'] - 1100) < 0.01, '补记后累计充值应等于账本 1100，实际 ' . $acc['total_recharge']);
+    chk($acc['level'] === member_level_for(1100), '累计充值校正后等级没跟着走（' . $acc['level'] . '，按累计应为 ' . member_level_for(1100) . '）');
+    chk((int)$pdo->query('SELECT COUNT(*) FROM member_logs WHERE card_id=' . $cid . " AND kind='adjust' AND note<>''")->fetchColumn() >= 2, '累计字段补记没写流水（下次对账照样不符）');
+
+    /* ⑧累计充值多记：改成 5000（账本仍是 1100），修复必须不动 */
+    $pdo->exec('UPDATE member_cards SET total_recharge=5000 WHERE id=' . $cid);
+    $r7 = member_selfcheck($pdo);
+    chk($r7['rec_gt_ledger'] === 1, '累计充值多记没被报出来');
+    $d7 = member_recon_fix($pdo, true);
+    chk($d7['fixed']['rec'] === 0, '累计充值多记被当成可修项了（只补不削）');
+    member_recon_fix($pdo, false, 0, 0, 'test');
+    $after = (float)$pdo->query('SELECT total_recharge FROM member_cards WHERE id=' . $cid)->fetchColumn();
+    chk(abs($after - 5000) < 0.01, '累计充值多记被削了（应保持 5000，实际 ' . $after . '）');
+    $pdo->exec('UPDATE member_cards SET total_recharge=1100 WHERE id=' . $cid);
+
+    /* ⑨累计消费少记：走真实消费入口 50 元，再把累计消费改成 10 */
+    member_consume($pdo, $pid, 50, '对账测试消费', 0, 'test');
+    $consLed = (float)$pdo->query('SELECT IFNULL(SUM(-amount),0) FROM member_logs WHERE card_id=' . $cid . " AND kind IN ('consume','pkg_refund')")->fetchColumn();
+    chk(abs($consLed - 50) < 0.01, '造数前提不成立：账本消费净额应为 50，实际 ' . $consLed);
+    $pdo->exec('UPDATE member_cards SET total_consume=10 WHERE id=' . $cid);
+    $r8 = member_selfcheck($pdo);
+    chk($r8['cons_lt_ledger'] === 1 && abs($r8['cons_delta'] - 40) < 0.01, '累计消费少记没报对（应为 1 张卡、差 40）');
+    $d8 = member_recon_fix($pdo, true);
+    chk($d8['fixed']['cons'] === 1, '预检没算上累计消费补记');
+    member_recon_fix($pdo, false, 0, 0, 'test');
+    $cons = (float)$pdo->query('SELECT total_consume FROM member_cards WHERE id=' . $cid)->fetchColumn();
+    chk(abs($cons - 50) < 0.01, '补记后累计消费应等于账本 50，实际 ' . $cons);
+
+    /* ⑩累计消费多记：改成 200，修复必须不动 */
+    $pdo->exec('UPDATE member_cards SET total_consume=200 WHERE id=' . $cid);
+    $r9 = member_selfcheck($pdo);
+    chk($r9['cons_gt_ledger'] === 1, '累计消费多记没被报出来');
+    member_recon_fix($pdo, false, 0, 0, 'test');
+    $cons = (float)$pdo->query('SELECT total_consume FROM member_cards WHERE id=' . $cid)->fetchColumn();
+    chk(abs($cons - 200) < 0.01, '累计消费多记被削了（应保持 200，实际 ' . $cons . '）');
+
+    /* 幂等：累计字段已无可补项（多记的不算可补） */
+    $again2 = member_recon_fix($pdo, true);
+    chk($again2['fixed']['rec'] === 0 && $again2['fixed']['cons'] === 0, '累计字段修完再预检仍有可修项（修复没收敛）');
 } finally {
     /* 自清理：先删明细再删订单再删卡与流水，最后删患者 */
     try {

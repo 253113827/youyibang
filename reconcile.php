@@ -164,10 +164,16 @@ function loadMem(){
     h+='<br>余额少记 '+(r.bal_lt_ledger||0)+'（差 '+r.bal_delta+' 元）· 余额多记 '+(r.bal_gt_ledger||0);
     h+=' · 积分少记 '+(r.pts_lt_ledger||0)+'（差 '+r.pts_delta+' 分）· 积分多记 '+(r.pts_gt_ledger||0);
     h+=' · 次数少记 '+(r.pkg_lt_uses||0)+'（差 '+r.pkg_delta+' 次）· 次数多记 '+(r.pkg_gt_uses||0);
+    h+='<br>累计充值少记 '+(r.rec_lt_ledger||0)+'（差 '+r.rec_delta+' 元）· 累计充值多记 '+(r.rec_gt_ledger||0);
+    h+=' · 累计消费少记 '+(r.cons_lt_ledger||0)+'（差 '+r.cons_delta+' 元）· 累计消费多记 '+(r.cons_gt_ledger||0);
+    /* 等级差异单列「提示」：等级允许人工调整（可升可降），代码判不了是漏升还是人工降级，
+       所以它不进「不符」计数，只提示人看一眼。 */
+    h+=' · 等级与累计充值不符 '+(r.lvl_diff||0)+'（提示，人工调整也算在内）';
     h+=' · 快照不符 '+(r.snap_diff||0);
     var det=[];
     (r.rows||[]).slice(0,6).forEach(function(x){det.push('卡 '+x.card_no+'：流水累计 '+x.calc+' 元 / '+x.pts_calc+' 分，卡上 '+x.stored+' 元 / '+x.pts_stored+' 分');});
     (r.pkg_rows||[]).slice(0,6).forEach(function(x){det.push('卡项 #'+x.order_id+'：核销明细 '+x.uses+' 条，次数记 '+x.times_used+'/'+x.times_total);});
+    (r.acc_rows||[]).slice(0,6).forEach(function(x){det.push('卡 '+x.card_no+'：账本累计充值 '+x.rec_calc+' / 累计消费 '+x.cons_calc+'，卡上 '+x.rec_stored+' / '+x.cons_stored+'，等级 '+x.level+'（按累计应为 '+x.lvl_calc+'）');});
     (r.snap_rows||[]).slice(0,6).forEach(function(x){det.push('卡 '+x.card_no+'：最后一条流水记余额 '+x.snap+'，卡上是 '+x.balance+'（有写路径绕过流水）');});
     if(det.length) h+='<br>'+det.map(esc).join('<br>');
     box.innerHTML=h;
@@ -180,8 +186,8 @@ function memFix(dry){
     if(r.error){alert(r.error);return;}
     var f=r.fixed||{}, d=r.delta||{};
     var msg=dry
-      ? ('将补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次；另有 '+r.skipped+' 项只报不动')
-      : ('已补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次；另有 '+r.skipped+' 项只报不动');
+      ? ('将补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次、累计充值 '+f.rec+' 张卡 +'+d.rec+' 元、累计消费 '+f.cons+' 张卡 +'+d.cons+' 元；另有 '+r.skipped+' 项只报不动')
+      : ('已补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次、累计充值 '+f.rec+' 张卡 +'+d.rec+' 元、累计消费 '+f.cons+' 张卡 +'+d.cons+' 元；另有 '+r.skipped+' 项只报不动');
     alert(msg); if(!dry){loadMem();}
   });
 }
