@@ -1864,5 +1864,53 @@ if grep -qF "require_once __DIR__ . '/name.php'" lib/importer.php; then ok "导�
 if grep -qF "require_once __DIR__ . '/config.php'" scripts/*.php; then bad "有脚本引了不存在的 scripts/config.php（应为 ../config.php）"; else ok "脚本引 config 的路径都正确"; fi
 if grep -qF '第七十六章' docs/architecture.md && grep -qF 't_deps' docs/api.md && grep -qF '入口漏登记' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
 
+echo "== 65. 会员两本账（卡上的数 对 流水与核销明细）=="
+# 缺陷形状：卡上的余额/积分/次数是「账本的余额结果」，但库里是两个独立字段。任何一处绕过流水
+# 直接改卡，两本账就分叉，而且没人会察觉——直到会员说「我明明充了钱」。这类分叉不能靠人眼盯，
+# 要有通道随时算出差额并报出来。
+if grep -qF 'function member_selfcheck' lib/member.php && grep -qF "'bal_lt_ledger'" lib/member.php && grep -qF "'pts_lt_ledger'" lib/member.php && grep -qF "'pkg_lt_uses'" lib/member.php && grep -qF "'snap_diff'" lib/member.php; then ok "对账预检在位（余额/积分/次数 六类差异 + 快照不符）"; else bad "缺对账预检或缺差异分类（分不出「卡上少记」与「卡上多记」）"; fi
+# 差额必须按「账本算出 - 卡上存的」算方向，方向算反了就会把补记做成加倍
+if grep -qF "'diff' => round(\$lb - \$db, 2)" lib/member.php && grep -qF "'pts_diff' => \$lp - \$dp" lib/member.php; then ok "差额方向按账本减卡上算（不靠绝对值糊过去）"; else bad "差额方向不明（补记可能加倍）"; fi
+# 快照核对：抓绕过流水直接改余额的动作。只比余额不够——余额对得上也可能是「改了余额又改了流水」
+if grep -qF 'balance_after' lib/member.php && grep -qF 'snap_rows' lib/member.php; then ok "快照不符单列一类（绕过流水改余额会被揭出）"; else bad "没有快照核对（绕过流水改余额查不出来）"; fi
+# 修复的边界：只补不削。多记的一律只报不动——账本说 100、卡上 200，不能替人决定谁对
+if grep -qF '卡上的数比明细多，只报不动' lib/member.php && grep -qF '次数比明细多，明细丢了，只报不动' lib/member.php; then ok "修复只补不削（多记只报不动，不擅自扣减）"; else bad "修复会动多记的一侧（等于替人决定谁对）"; fi
+# 补的方向是把卡上的数补到账本算出的数，不是给账本再加一笔。做反的后果：余额 60、流水 100，
+# 加 40 又记 +40 流水 → 流水 140、余额 100，差更远（第一版就是这么错的）。
+if grep -qF '$newBal = $b > 0.01 ? round((float)$row['"'"'calc'"'"'], 2)' lib/member.php; then ok "补记把卡上的数校正到账本算出值（不是给账本再加一笔）"; else bad "补记方向做反了（差额又记成一笔流水）"; fi
+# 补记也必须走流水：修完流水累计还是短一截的话，下次预检照样不符——修复不许绕过账本
+if grep -qF "member_write_log(\$pdo, \$c, 'adjust', 0, 0, ''" lib/member.php; then ok "补记写 0 元 adjust 流水并留快照（修复不绕过账本）"; else bad "补记没写流水（修完下次照样不符）"; fi
+if grep -qF 'function member_recon_fix' lib/member.php && grep -qF 'beginTransaction' lib/member.php; then ok "修复走事务（改卡与写流水要么一起成、要么一起不成）"; else bad "修复没有事务（改卡成功写流水失败就多一处分叉）"; fi
+# 接口必须挂权限：对账读的是全店的钱，不能谁都能点
+if grep -qF "case 'member_selfcheck'" api.php && grep -qF "case 'member_recon_fix'" api.php && grep -A1 -F "case 'member_selfcheck': {" api.php | grep -qF "require_perm('report_view')" && grep -A1 -F "case 'member_recon_fix': {" api.php | grep -qF "require_perm('report_view')"; then ok "两个接口都挂了 report_view 权限"; else bad "对账接口缺权限（谁都能点全店的钱）"; fi
+# dry 默认必须是 1：修复通道默认不能动库，点一下「先看要修哪些」就改账是不可接受的
+if grep -qF "(string)(\$_POST['dry'] ?? \$_GET['dry'] ?? '1') !== '0'" api.php; then ok "修复接口默认 dry（不显式传 0 就不动库）"; else bad "修复接口默认就写库（看一眼就改账）"; fi
+# 页面要有入口：算出差额却没人点得到，等于没有
+if grep -qF 'id="memCard"' reconcile.php && grep -qF 'function loadMem' reconcile.php && grep -qF 'function memFix' reconcile.php; then ok "对账页有会员两本账卡片与两个按钮"; else bad "对账页没有会员卡片（差额没人看得到）"; fi
+if grep -qF 'loadMem();' reconcile.php; then ok "对账页打开就加载会员预检（不用手点）"; else bad "对账页不自动加载会员预检"; fi
+# 行为脚本必须验六种情形，尤其两种反向：多记不动、幂等收敛。只验「能修」不验「不该修的没动」
+if grep -qF '余额多记' scripts/t_member_recon.php && grep -qF '幂等' scripts/t_member_recon.php && grep -qF '绕过流水' scripts/t_member_recon.php; then ok "行为脚本验多记不动/幂等收敛/绕过流水可揭出"; else bad "行为脚本缺反向情形（只验能修等于没验边界）"; fi
+if grep -qF '第七十七章' docs/architecture.md && grep -qF '第七十七章' docs/api.md && grep -qF '两本账' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    MR=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_member_recon.php 2>/dev/null)
+    case "${MR:-x}" in
+        OK) ok "线上两本账行为成立（少记补到相等、多记不动、快照不符可揭出、幂等收敛）" ;;
+        *) bad "线上两本账行为不成立（${MR:-空}）" ;;
+    esac
+    # 端到端：接口必须能算出差额并给出 ok 判据（不钉数字——线上没造数时全 0 是合法的）
+    MC=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=member_selfcheck" 2>/dev/null)
+    MV=$(DS="${MC}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d) || !isset($d["mismatch"])){ echo "NODATA"; exit; }
+        $k=["bal_lt_ledger","bal_gt_ledger","pts_lt_ledger","pts_gt_ledger","pkg_lt_uses","pkg_gt_uses","snap_diff"];
+        foreach($k as $x){ if(!isset($d[$x])){ echo "SHAPE:".$x; exit; } }
+        echo ((int)$d["mismatch"]===0 && $d["ok"]===true) ? "OK" : ("BAD:mismatch=".(int)$d["mismatch"]." snap=".(int)$d["snap_diff"]);' 2>/dev/null)
+    case "${MV:-x}" in
+        OK) ok "线上接口口径齐全且当前无分叉（六类差异 + 快照都在）" ;;
+        SHAPE:*) bad "线上接口缺字段 ${MV#SHAPE:}（口径不全）" ;;
+        NODATA) bad "线上接口无数据（act 没接上）" ;;
+        *) bad "线上两本账有分叉：${MV#BAD:}" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

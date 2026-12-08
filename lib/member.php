@@ -872,3 +872,161 @@ function member_pkg_exposure(PDO $pdo, int $soonDays = 30): array {
     } catch (Throwable $e) {}
     return $out;
 }
+
+/* ---------------- 会员两本账对账（余额/积分/卡项次数） ----------------
+ *
+ * 为什么要有这一段：会员卡上有三个数（余额、积分、卡项已用次数），而每一个数都另有一份
+ * 明细账（member_logs 流水、member_pkg_uses 核销明细）。两本账不一致时**没有任何运行时症状**：
+ * 页面照常显示、消费照常扣、核销照常过，只是数字对不上——而"钱对不上"这件事，只有主动去比才看得见。
+ *
+ * 线上实况决定了这条通道必须靠造数取证：库里只有 1 张卡、0 张卡项订单、1 条流水，
+ * 四类差异全是 0。0 不等于没问题，等于**还没机会出问题**，所以通道先建好，造数验证它真能报出来。
+ *
+ * 六类差异，按"能不能从明细复算"分两类处置：
+ *   · 明细比卡上的数**多** → 卡上的数少记了，可补（补的是客户的钱/次数，安全方向）；
+ *   · 明细比卡上的数**少** → 卡上的数多记了，只报不动（削等于把客户的钱/次数拿走，需要人看）；
+ *   · 快照不符（最后一条流水的 balance_after ≠ 卡余额）→ 有写路径绕过了流水，只报不动。
+ *
+ * 补也要走流水：直接 UPDATE 余额而不记流水，修完流水累计还是短一截，下次对账照样不符——
+ * 与第七十四章「合计不许有第二条写路径」是同一个道理：修复动作本身不许绕过账本。
+ */
+
+/* 对账：返回六类计数与样本。样本带上算出来的值与卡上的值，人一眼能看出差多少。 */
+function member_selfcheck(PDO $pdo, int $sample = 20): array
+{
+    $out = [
+        'cards' => 0, 'pkg_orders' => 0,
+        'bal_lt_ledger' => 0, 'bal_gt_ledger' => 0,
+        'pts_lt_ledger' => 0, 'pts_gt_ledger' => 0,
+        'pkg_lt_uses' => 0, 'pkg_gt_uses' => 0,
+        'snap_diff' => 0,
+        'bal_delta' => 0.0, 'pts_delta' => 0, 'pkg_delta' => 0,
+        'rows' => [], 'pkg_rows' => [], 'snap_rows' => [],
+    ];
+    $out['cards'] = (int)$pdo->query('SELECT COUNT(*) FROM member_cards')->fetchColumn();
+    $out['pkg_orders'] = (int)$pdo->query('SELECT COUNT(*) FROM member_package_orders')->fetchColumn();
+
+    /* 余额/积分：卡上的值 vs 流水累计。流水是账本，卡上的数是账本的余额结果。
+     * 空流水（一张卡一条都没有）按 0 算——开卡会写一条 amount=0 的 open 流水，所以真卡不会空。 */
+    $q = $pdo->query("SELECT c.id, c.patient_id, c.card_no, c.balance, c.points,
+            IFNULL((SELECT SUM(l.amount) FROM member_logs l WHERE l.card_id=c.id), 0) AS led_bal,
+            IFNULL((SELECT SUM(l.points_delta) FROM member_logs l WHERE l.card_id=c.id), 0) AS led_pts
+        FROM member_cards c");
+    foreach ($q->fetchAll() as $r) {
+        $db = round((float)$r['balance'], 2);
+        $lb = round((float)$r['led_bal'], 2);
+        $dp = (int)$r['points'];
+        $lp = (int)$r['led_pts'];
+        $row = ['card_id' => (int)$r['id'], 'patient_id' => (int)$r['patient_id'], 'card_no' => (string)$r['card_no'],
+                'stored' => $db, 'calc' => $lb, 'diff' => round($lb - $db, 2),
+                'pts_stored' => $dp, 'pts_calc' => $lp, 'pts_diff' => $lp - $dp];
+        if (abs($lb - $db) > 0.01) {
+            if ($lb > $db) { $out['bal_lt_ledger']++; $out['bal_delta'] = round($out['bal_delta'] + ($lb - $db), 2); }
+            else { $out['bal_gt_ledger']++; }
+            if (count($out['rows']) < $sample) $out['rows'][] = $row;
+        }
+        if ($lp !== $dp) {
+            if ($lp > $dp) { $out['pts_lt_ledger']++; $out['pts_delta'] += ($lp - $dp); }
+            else { $out['pts_gt_ledger']++; }
+            if (count($out['rows']) < $sample && !in_array($row, $out['rows'], true)) $out['rows'][] = $row;
+        }
+    }
+
+    /* 卡项次数：times_used vs 核销明细条数。核销明细是证据，次数是计数。 */
+    $q = $pdo->query("SELECT o.id, o.patient_id, o.package_id, o.times_total, o.times_used, o.status, o.price,
+            (SELECT COUNT(*) FROM member_pkg_uses u WHERE u.order_id=o.id) AS uses
+        FROM member_package_orders o");
+    foreach ($q->fetchAll() as $r) {
+        $tu = (int)$r['times_used'];
+        $us = (int)$r['uses'];
+        if ($tu === $us) continue;
+        $row = ['order_id' => (int)$r['id'], 'patient_id' => (int)$r['patient_id'], 'package_id' => (int)$r['package_id'],
+                'times_total' => (int)$r['times_total'], 'times_used' => $tu, 'uses' => $us, 'status' => (string)$r['status'],
+                'diff' => $us - $tu];
+        if ($us > $tu) { $out['pkg_lt_uses']++; $out['pkg_delta'] += ($us - $tu); }
+        else { $out['pkg_gt_uses']++; }
+        if (count($out['pkg_rows']) < $sample) $out['pkg_rows'][] = $row;
+    }
+
+    /* 快照不符：每条流水都记了「变动后余额」，最后一条必须等于卡上的余额。
+     * 这一类抓的是「有人绕过 member_write_log 直接改了余额」——那种改法不会留下流水，
+     * 累计可能碰巧还对得上（改的是余额而不是流水），只有快照能揭出来。 */
+    $q = $pdo->query("SELECT c.id, c.patient_id, c.card_no, c.balance, l.balance_after, l.id AS log_id, l.kind
+        FROM member_cards c
+        JOIN member_logs l ON l.id = (SELECT MAX(x.id) FROM member_logs x WHERE x.card_id=c.id)");
+    foreach ($q->fetchAll() as $r) {
+        $db = round((float)$r['balance'], 2);
+        $sn = round((float)$r['balance_after'], 2);
+        if (abs($db - $sn) <= 0.01) continue;
+        $out['snap_diff']++;
+        if (count($out['snap_rows']) < $sample) {
+            $out['snap_rows'][] = ['card_id' => (int)$r['id'], 'patient_id' => (int)$r['patient_id'],
+                'card_no' => (string)$r['card_no'], 'balance' => $db, 'snap' => $sn, 'log_id' => (int)$r['log_id'],
+                'kind' => (string)$r['kind'], 'diff' => round($db - $sn, 2)];
+        }
+    }
+
+    $out['mismatch'] = $out['bal_lt_ledger'] + $out['bal_gt_ledger'] + $out['pts_lt_ledger'] + $out['pts_gt_ledger']
+        + $out['pkg_lt_uses'] + $out['pkg_gt_uses'];
+    $out['ok'] = $out['mismatch'] === 0 && $out['snap_diff'] === 0;
+    return $out;
+}
+
+/* 修复：只补不削。补的方向是「把卡上的数补到流水算出来的数」，不是「给流水再加一笔」——
+ * 这一点第一版做错过：余额 60、流水累计 100 时，若按差额给余额加 40 并记一笔 +40 流水，
+ * 流水累计变成 140、余额 100，两本账差得更远。差额不是新发生的钱，是**卡上的数落后于账本**，
+ * 所以补记流水记 0 元变动、只留变动后余额快照与说明（人看得出这次校正了什么）。
+ * 削的一律不动，只报数——余额/次数是客户手里的东西，减之前要有人看过。 */
+function member_recon_fix(PDO $pdo, bool $dry = true, int $limit = 0, int $uid = 0, string $uname = 'system'): array
+{
+    $r = member_selfcheck($pdo, 200);
+    $done = ['bal' => 0, 'pts' => 0, 'pkg' => 0];
+    $delta = ['bal' => 0.0, 'pts' => 0, 'pkg' => 0];
+    $skip = [];
+    $n = 0;
+    foreach ($r['rows'] as $row) {
+        if ($limit > 0 && $n >= $limit) break;
+        $b = (float)$row['diff'];
+        $p = (int)$row['pts_diff'];
+        if ($b <= 0.01 && $p <= 0) { $skip[] = ['card_id' => $row['card_id'], 'why' => '卡上的数比明细多，只报不动']; continue; }
+        $n++;
+        if ($dry) {
+            if ($b > 0.01) { $done['bal']++; $delta['bal'] = round($delta['bal'] + $b, 2); }
+            if ($p > 0) { $done['pts']++; $delta['pts'] += $p; }
+            continue;
+        }
+        $pdo->beginTransaction();
+        try {
+            $c = member_lock($pdo, (int)$row['patient_id']);
+            $newBal = $b > 0.01 ? round((float)$row['calc'], 2) : round((float)$c['balance'], 2);
+            $newPts = $p > 0 ? (int)$row['pts_calc'] : (int)$c['points'];
+            $pdo->prepare('UPDATE member_cards SET balance=?, points=? WHERE id=?')->execute([$newBal, $newPts, (int)$c['id']]);
+            $c['balance'] = $newBal; $c['points'] = $newPts;
+            /* 0 元变动 + 快照：记的是「卡上的数校正到账本的值」，不是「又发生了一笔钱」 */
+            member_write_log($pdo, $c, 'adjust', 0, 0, '',
+                '对账补记：流水累计 ' . $row['calc'] . ' 元 / ' . $row['pts_calc'] . ' 分，卡上原为 ' . $row['stored'] . ' 元 / ' . $row['pts_stored'] . ' 分',
+                $uid, $uname);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+        if ($b > 0.01) { $done['bal']++; $delta['bal'] = round($delta['bal'] + $b, 2); }
+        if ($p > 0) { $done['pts']++; $delta['pts'] += $p; }
+    }
+    foreach ($r['pkg_rows'] as $row) {
+        if ($limit > 0 && $n >= $limit) break;
+        if ((int)$row['diff'] <= 0) { $skip[] = ['order_id' => $row['order_id'], 'why' => '次数比明细多，明细丢了，只报不动']; continue; }
+        $n++;
+        $new = (int)$row['uses'];
+        $st = $new >= (int)$row['times_total'] ? 'used' : ($row['status'] === 'active' ? 'active' : (string)$row['status']);
+        if ($dry) { $done['pkg']++; $delta['pkg'] += (int)$row['diff']; continue; }
+        /* 次数是计数、明细是证据：明细多出来几条就说明有核销没计数，按明细补计数。
+         * 状态跟着次数走（用满即 used），但不碰已过期/已退款的单子——那是别的动作定的事实。 */
+        $pdo->prepare('UPDATE member_package_orders SET times_used=?, status=? WHERE id=?')
+            ->execute([$new, $st, (int)$row['order_id']]);
+        $done['pkg']++; $delta['pkg'] += (int)$row['diff'];
+    }
+    return ['dry' => $dry, 'fixed' => $done, 'delta' => $delta, 'skipped' => count($skip),
+            'skip_rows' => array_slice($skip, 0, 20), 'before' => ['mismatch' => $r['mismatch'], 'snap_diff' => $r['snap_diff']]];
+}

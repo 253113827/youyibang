@@ -3380,3 +3380,37 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 导航清单
 
 `nav.php` 的 `$navItems` 是入口的单一清单。凡挂 `nav.php` 的页面必须在清单里有自己，例外只有三类且必须写理由（`account.php` 右侧独立链接、`patient_profile.php` 与 `appointment_admin.php` 子页面）。`verify.sh` 第 63 组做覆盖检查。
+
+## 第七十七章　会员两本账
+
+### `api.php?act=member_selfcheck`
+
+预检，只读。响应：
+
+- `cards` / `pkg_orders`：参与对账的卡数与卡项订单数；
+- 六类差异计数：`bal_lt_ledger`（余额低于流水累计）/`bal_gt_ledger`（高于）/`pts_lt_ledger`/`pts_gt_ledger`/`pkg_lt_uses`（次数低于明细条数）/`pkg_gt_uses`（高于）；
+- `snap_diff`：最后一条 `member_logs.balance_after` 与卡上余额不符的卡数——抓「绕过流水改余额」；
+- `bal_delta`/`pts_delta`/`pkg_delta`：少记一侧的差额合计（只统计可补的一侧）；
+- `rows`/`pkg_rows`/`snap_rows`：逐条明细（`card_id`/`card_no`/`stored`/`calc`/`diff`、`order_id`/`times_used`/`uses`/`diff`），默认抽样 20 条，`sample` 参数可改；
+- `mismatch`：六类差异合计；`ok`：`mismatch===0 && snap_diff===0`。
+
+口径：差额按「账本算出 − 卡上存的」算方向。`ok=false` 说明两本账分叉，不是数据有错。
+
+### `api.php?act=member_recon_fix`
+
+修复，`POST`。参数 `dry`（默认 `1`，**不显式传 0 就不动库**）、`limit`（0=不限）。响应：
+
+- `fixed`：本次（或 dry 预览）可补的卡数与单数（`bal`/`pts`/`pkg`）；
+- `delta`：补的差额合计；
+- `skipped`/`skip_rows`：**多记一侧**的条目数与前 20 条，带 `why`（「卡上的数比明细多，只报不动」/「次数比明细多，明细丢了，只报不动」）；
+- `before`：修复前的 `mismatch`/`snap_diff`。
+
+口径：**只补不削**。补的方向是把卡上的数校正到账本算出的数，再写一条 0 元变动 + 快照的 `adjust` 流水（`member_write_log`），不是给账本再加一笔差额——差额不是新发生的钱。真跑（`dry=0`）且有可补项时写审计 `member_recon_fix`。
+
+### 权限
+
+两个分支都挂 `report_view`：对账读的是全店的钱。
+
+### 自检脚本
+
+`scripts/t_member_recon.php`：造六种情形（少记补到相等、多记不动、快照不符可揭出、幂等收敛、造数自清理），输出 `OK`/`FAIL`。线上可直接跑。

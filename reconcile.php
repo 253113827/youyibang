@@ -94,6 +94,17 @@ table.t tr.clickable:hover { background:#f7faff; }
       </div>
     </div>
   </div>
+  <div class="card" id="memCard" style="margin-top:12px">
+    <h3>会员两本账（余额/积分/卡项次数 对 流水与核销明细）</h3>
+    <div class="body">
+      <div id="memSum" class="hint">加载中…</div>
+      <div style="margin-top:8px">
+        <button class="btn sm" onclick="memFix(true)">先看要修哪些</button>
+        <button class="btn green sm" onclick="memFix(false)">按明细补记</button>
+      </div>
+      <div class="hint" style="margin-top:6px">只补不削：明细比卡上的数多才补（补的是客户的钱/次数）；明细比卡上的数少只报不动。补记也走流水，不许绕过账本。</div>
+    </div>
+  </div>
   <div class="card" style="margin-top:12px">
     <h3>差异清单</h3>
     <div class="body" id="list"><div class="empty">加载中…</div></div>
@@ -138,6 +149,40 @@ function feeFix(dry){
     if(r.error){alert(r.error);return;}
     var msg=dry?('将重算 '+r.cnt+' 条（合计 '+r.before_sum+' → '+r.after_sum+'，增加 '+r.delta+'）'):('已重算 '+r.cnt+' 条，合计增加 '+r.delta+' 元');
     alert(msg); if(!dry){loadFee();load();}
+  });
+}
+/* 会员两本账：余额/积分/卡项次数 对 流水与核销明细。
+   为什么放在对账页：这三对数都属于"钱/次数对不上"这一类，跟当日单据核对是同一件事的不同侧面。
+   为什么只补不削：补的是客户的钱与次数（安全方向）；削等于把客户手里的东西拿走，减之前要有人看过。 */
+function loadMem(){
+  var box=document.getElementById('memSum');
+  api('member_selfcheck').then(function(r){
+    if(r.error){box.innerHTML='<span style="color:#c0392b">'+esc(r.error)+'</span>';return;}
+    var bad=(r.mismatch||0)+(r.snap_diff||0);
+    var h=(bad?'<span style="color:#c0392b">有 '+bad+' 项不符</span>':'<span style="color:#00b578">两本账一致</span>');
+    h+=' 卡 '+r.cards+' 张 / 卡项单 '+r.pkg_orders+' 张';
+    h+='<br>余额少记 '+(r.bal_lt_ledger||0)+'（差 '+r.bal_delta+' 元）· 余额多记 '+(r.bal_gt_ledger||0);
+    h+=' · 积分少记 '+(r.pts_lt_ledger||0)+'（差 '+r.pts_delta+' 分）· 积分多记 '+(r.pts_gt_ledger||0);
+    h+=' · 次数少记 '+(r.pkg_lt_uses||0)+'（差 '+r.pkg_delta+' 次）· 次数多记 '+(r.pkg_gt_uses||0);
+    h+=' · 快照不符 '+(r.snap_diff||0);
+    var det=[];
+    (r.rows||[]).slice(0,6).forEach(function(x){det.push('卡 '+x.card_no+'：流水累计 '+x.calc+' 元 / '+x.pts_calc+' 分，卡上 '+x.stored+' 元 / '+x.pts_stored+' 分');});
+    (r.pkg_rows||[]).slice(0,6).forEach(function(x){det.push('卡项 #'+x.order_id+'：核销明细 '+x.uses+' 条，次数记 '+x.times_used+'/'+x.times_total);});
+    (r.snap_rows||[]).slice(0,6).forEach(function(x){det.push('卡 '+x.card_no+'：最后一条流水记余额 '+x.snap+'，卡上是 '+x.balance+'（有写路径绕过流水）');});
+    if(det.length) h+='<br>'+det.map(esc).join('<br>');
+    box.innerHTML=h;
+  });
+}
+function memFix(dry){
+  if(!dry && !confirm('按流水/核销明细给会员卡补记？（只补不削，补记走流水并写审计）')) return;
+  var fd=new FormData(); fd.append('act','member_recon_fix'); fd.append('dry',dry?'1':'0');
+  fetch('api.php',{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.json();}).then(function(r){
+    if(r.error){alert(r.error);return;}
+    var f=r.fixed||{}, d=r.delta||{};
+    var msg=dry
+      ? ('将补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次；另有 '+r.skipped+' 项只报不动')
+      : ('已补记：余额 '+f.bal+' 张卡 +'+d.bal+' 元、积分 '+f.pts+' 张卡 +'+d.pts+' 分、卡项次数 '+f.pkg+' 单 +'+d.pkg+' 次；另有 '+r.skipped+' 项只报不动');
+    alert(msg); if(!dry){loadMem();}
   });
 }
 function load(){
@@ -202,7 +247,7 @@ function showDetail(i){
 }
 function closeModal(){document.getElementById('mDetail').classList.remove('on');}
 document.getElementById('mDetail').addEventListener('click',function(e){if(e.target===this)closeModal();});
-(function(){document.getElementById('fdate').value=today();load();loadFee();})();
+(function(){document.getElementById('fdate').value=today();load();loadFee();loadMem();})();
 </script>
 </body>
 </html>

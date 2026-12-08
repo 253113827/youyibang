@@ -6237,6 +6237,23 @@ case 'member_pkg_exposure': {
     $n = (int)($_GET['soon_days'] ?? $_POST['soon_days'] ?? 30);
     ok(member_pkg_exposure($pdo, $n));
 }
+/* 会员两本账对账：卡上的余额/积分/次数 vs 流水与核销明细。只读，不写库。 */
+case 'member_selfcheck': {
+    require_perm('report_view');
+    ok(member_selfcheck($pdo, (int)($_GET['sample'] ?? $_POST['sample'] ?? 20)));
+}
+/* 修复通道：只补不削，补的每一笔都走 member_adjust 写流水；dry 默认 1，真跑写审计。 */
+case 'member_recon_fix': {
+    require_perm('report_view');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    $u = current_user();
+    $r = member_recon_fix($pdo, $dry, (int)($_GET['limit'] ?? 0), (int)$u['uid'], (string)$u['username']);
+    if (!$dry && ($r['fixed']['bal'] + $r['fixed']['pts'] + $r['fixed']['pkg']) > 0) {
+        audit_write('member_recon_fix', 'member', '0', ['summary' => '会员对账补记：余额 ' . $r['fixed']['bal'] . ' 张卡 +' . $r['delta']['bal']
+            . ' 元、积分 ' . $r['fixed']['pts'] . ' 张卡 +' . $r['delta']['pts'] . ' 分、卡项次数 ' . $r['fixed']['pkg'] . ' 单 +' . $r['delta']['pkg'] . ' 次']);
+    }
+    ok($r);
+}
 case 'member_dormant': {
     require_perm('member_view');
     $d = (int)($_GET['days'] ?? $_POST['days'] ?? 90);
