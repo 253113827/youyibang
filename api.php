@@ -3543,10 +3543,24 @@ case 'clock_check': {
     ok(clock_check($pdo));
 }
 /* 收费单快照自检：收款侧应收/明细/实收三者必须自洽（业务侧金额另由 fee_selfcheck 查）。
- * 收费单是收了多少的唯一凭据，这里对不上就意味着打印件与明细各说一套。 */
+ * 收费单是收了多少的唯一凭据，这里对不上就意味着打印件与明细各说一套。
+ * 五类：应收≠明细、明细金额≠单价×数量、已收单实收−找零≠应收、缺收款时间、缺退费时间。 */
 case 'charge_check': {
     require_perm('report_view');
     ok(charge_check($pdo, 20));
+}
+/* 收费单修复：只动未收款单的应收（报价可以按明细重算）；已收款/已退费的应收是收款凭据，
+ * 明细金额是凭据，缺时间戳的不能猜——三类一律只报不动。 */
+case 'charge_recon_fix': {
+    require_perm('charge_void');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    $u = current_user();
+    $r = charge_recon_fix($pdo, $dry, (int)$u['uid'], (string)$u['username']);
+    if (!$dry && $r['fixed'] > 0) {
+        audit_write('charge_recon_fix', 'charge_order', '0', ['summary' => '收费单应收按明细重算 ' . $r['fixed']
+            . ' 张（合计差额 ' . $r['delta'] . ' 元；已收款/已退费、明细金额错、缺时间戳 ' . $r['skipped'] . ' 项只报不动）']);
+    }
+    ok($r);
 }
 /* 预约联动自检：预约是"接诊→完成"这条链的收尾，漏一步预约就永远悬着——横幅一直显示有人正在
  * 就诊、预约完成率算错、队列板上永远占一个位。四类分开报（就诊已完成但预约未完成 / 日期已过

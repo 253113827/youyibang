@@ -3499,3 +3499,26 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 自检脚本
 
 `scripts/t_therapy.php`：造四种情形（次数少记补到留痕净次数且留痕条数不变、次数多记只报不动、序号重复只报不动、幂等收敛），输出 `OK`/`FAIL`，造数在 `finally` 自清理。
+
+## 第八十一章　收费单自检与修复
+
+### `api.php?act=charge_check`
+
+预检，只读，挂 `report_view`。响应：
+
+- `order_mismatch` / `order_rows`：应收与明细合计不符（两种形状都报：有明细但合计不符**含应收 0**、无明细却应收>0）；行含 `order_no`/`visit_id`/`status`/`total`/`items_sum`/`diff`/`no_items`；
+- `item_mismatch` / `item_rows`：明细金额 ≠ 单价×数量；行含 `qty`/`unit_price`/`amount`/`calc`；
+- `paid_mismatch` / `paid_rows`：已收单 `paid−change_amt ≠ total`；行含 `paid`/`change_amt`/`diff`；
+- `stamp_mismatch` / `stamp_rows`：已收款/已退费单缺 `paid_at`（日报按 `paid_at` 归日，缺了这笔钱不进任何一天）；
+- `refund_stamp_mismatch` / `refund_stamp_rows`：已退费单缺 `refund_at`（退费扣不回来）；
+- `ok`：五类全 0。
+
+### `api.php?act=charge_recon_fix`
+
+修复，挂 `charge_void`，参数 `dry`（默认 `1`）。响应 `fixed`（重算张数）、`delta`（合计差额）、`skipped`/`skip_rows`（只报不动的，带理由）、`before`（五类计数）。
+
+口径：**只重算未收款单的应收**（未收款单的应收是报价，按明细算出；已收款/已退费的应收是收款凭据，改了会破坏「实收−找零=应收」）；明细金额错不动（凭据）；缺时间戳不动（时间不能猜）。补记前在事务里复核状态仍是 `pending`。真跑且有重算时写审计 `charge_recon_fix`。
+
+### 自检脚本
+
+`scripts/t_charge.php`：直接插库造六种情形（未收款应收≠明细、已收款应收≠明细、明细金额错、实收−找零≠应收、缺收款时间、缺退费时间、应收 0 但有明细），验五类报出、预检不写库、只动未收款单、明细与时间戳不动、收敛与幂等，输出 `OK`/`FAIL`，造数在 `finally` 自清理。

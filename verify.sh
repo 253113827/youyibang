@@ -2024,5 +2024,45 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 69. 收费单自检：应收/明细/实收/时间戳，修复只动未收款单 =="
+# 缺陷形状：`charge_orders.total` 与明细、`paid`/`change_amt`、`paid_at`/`refund_at` 之间没有强制
+# 关系，全靠写路径维护。绕过去改一个字段不报错——只是打印件与明细各说一套、钱箱的数与该收的数
+# 对不上、日报里这笔钱不进任何一天。原自检还有两处口径漏项：①带 `o.total>0` 过滤，把「应收 0、
+# 明细却有金额」整类挡在门外（0 应收不等于没有应收，那正是明细被加过、应收没跟上的形状）；
+# ②完全不查时间戳，而日报按 paid_at/refund_at 归日——缺了就等于这笔钱/这笔退费不进任何一天。
+# 而且原先有报无修、有接口无入口（charge.php 里一次都没出现）。
+if grep -qF 'function charge_check' lib/fee.php && grep -qF "stamp_mismatch" lib/fee.php && grep -qF "refund_stamp_mismatch" lib/fee.php; then ok "收费单自检五类齐全（应收/明细/实收/收款时间/退费时间）"; else bad "自检缺时间戳两类（钱收了报表上却没有）"; fi
+# 口径：应收 0 但有明细必须报（原写法 o.total>0 把它挡住）
+if grep -qF '(i.s IS NOT NULL AND ABS(o.total-i.s) > 0.01)' lib/fee.php && grep -qF '(i.s IS NULL AND o.total > 0)' lib/fee.php; then ok "应收 0 但有明细的单也报（两种形状分开判，不再被 total>0 挡住）"; else bad "应收 0 但有明细的单仍是隐形"; fi
+if grep -qF "status IN ('paid','refunded') AND paid_at IS NULL" lib/fee.php && grep -qF "status='refunded' AND refund_at IS NULL" lib/fee.php; then ok "缺收款时间/缺退费时间分别查（日报按这两个时间归日）"; else bad "没查时间戳（日报漏记不报错）"; fi
+if grep -qF 'function charge_recon_fix' lib/fee.php && grep -qF '已收款/已退费的单子，应收是收款凭据（钱箱里的数才是事实），只报不动' lib/fee.php; then ok "修复只动未收款单（已收款/已退费的应收是凭据）"; else bad "修复会改已收款单的应收（破了实收−找零=应收）"; fi
+if grep -qF "明细金额与单价×数量不符" lib/fee.php && grep -qF '时间不能猜，只报不动' lib/fee.php; then ok "明细金额错与缺时间戳一律只报不动（凭据不能改、时间不能猜）"; else bad "修复顺手改了明细金额或补了猜出来的时间"; fi
+if grep -qF 'UPDATE charge_orders SET total=? WHERE id=?' lib/fee.php && grep -qF "(string)\$o['status'] !== 'pending'" lib/fee.php; then ok "补记前在事务里复核状态仍是 pending（避免修到刚收款的单）"; else bad "补记没复核状态（可能改到已收款的单）"; fi
+if grep -qF "case 'charge_check'" api.php && grep -qF "case 'charge_recon_fix'" api.php && grep -A1 -F "case 'charge_recon_fix': {" api.php | grep -qF "require_perm('charge_void')"; then ok "两个接口在位且修复挂 charge_void（改单据要权限）"; else bad "缺修复接口或没挂权限"; fi
+if grep -qF "audit_write('charge_recon_fix'" api.php; then ok "重算写审计（应收被改过要留痕）"; else bad "重算不写审计"; fi
+# 入口：原先是「有接口无入口」，charge.php 一次都没出现 charge_check
+if grep -qF 'id="chkSum"' charge.php && grep -qF 'function chkCheck' charge.php && grep -qF 'function chkFix' charge.php; then ok "收款台有收费单自检卡片与两个按钮（不再是手输接口才看得见）"; else bad "收款台看不到收费单自检"; fi
+if grep -qF '只重算未收款单的应收' charge.php; then ok "页面写明只重算未收款单（口径看得见）"; else bad "页面没写口径"; fi
+if grep -qF '应收 0 但明细有金额' scripts/t_charge.php && grep -qF '缺 paid_at' scripts/t_charge.php && grep -qF '幂等' scripts/t_charge.php; then ok "行为脚本验应收0有明细/缺时间戳/幂等"; else bad "行为脚本缺口径漏项的反向情形"; fi
+if grep -qF '第八十一章' docs/architecture.md && grep -qF '第八十一章' docs/api.md && grep -qF '修复只动未收款单' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TC=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_charge.php 2>/dev/null)
+    case "${TC:-x}" in
+        OK) ok "线上收费单行为成立（未收款按明细重算、已收款不动、明细错不动、缺时间戳不猜、幂等收敛）" ;;
+        *) bad "线上收费单行为不成立（${TC:-空}）" ;;
+    esac
+    # 口径齐全即可，不钉数字：线上收费单少，全 0 是合法的
+    CS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=charge_check" 2>/dev/null)
+    CV=$(DS="${CS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d)){ echo "NODATA"; exit; }
+        foreach(["order_mismatch","item_mismatch","paid_mismatch","stamp_mismatch","refund_stamp_mismatch","order_rows","stamp_rows"] as $x){ if(!array_key_exists($x,$d)){ echo "SHAPE:".$x; exit; } }
+        echo "OK";' 2>/dev/null)
+    case "${CV:-x}" in
+        OK) ok "线上接口口径齐全（应收/明细/实收/收款时间/退费时间 五类）" ;;
+        SHAPE:*) bad "线上接口缺字段 ${CV#SHAPE:}" ;;
+        *) bad "线上接口无数据（act 没接上）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

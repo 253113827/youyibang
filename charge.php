@@ -118,6 +118,17 @@ table.items td.r, table.items th.r { text-align:right; }
       <h3>日结 <span id="dayDate" style="font-weight:400;color:#999"></span></h3>
       <div class="body" id="dayBody"><div class="empty">加载中…</div></div>
     </div>
+    <div class="card daybox" style="margin-top:12px">
+      <h3>🧾 收费单自检 <span style="font-weight:400;color:#999;font-size:12px">应收/明细/实收/时间戳</span></h3>
+      <div class="body">
+        <div id="chkSum" class="closed">加载中…</div>
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" onclick="chkCheck()">先看要修哪些</button>
+          <?php if (can('charge_void')): ?><button class="btn primary sm" onclick="chkFix(false)">按明细重算未收款单</button><?php endif; ?>
+        </div>
+        <div class="closed" style="margin-top:6px">只重算未收款单的应收；已收款/已退费的应收是收款凭据、明细金额是凭据、缺时间戳不能猜——三类只报不动。</div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -318,11 +329,37 @@ function closeDay() {
   });
 }
 
+function chkCheck() {
+  var box = document.getElementById('chkSum');
+  api('charge_check').then(function (r) {
+    if (r.error) { box.textContent = '自检失败：' + r.error; return; }
+    var n = (r.order_mismatch || 0) + (r.item_mismatch || 0) + (r.paid_mismatch || 0) + (r.stamp_mismatch || 0) + (r.refund_stamp_mismatch || 0);
+    if (!n) { box.textContent = '五项一致：应收=明细、明细=单价×数量、实收−找零=应收、收款与退费时间戳齐'; box.style.color = '#00b578'; return; }
+    var parts = [];
+    if (r.order_mismatch) parts.push('应收≠明细 ' + r.order_mismatch + ' 张');
+    if (r.item_mismatch) parts.push('明细金额≠单价×数量 ' + r.item_mismatch + ' 条');
+    if (r.paid_mismatch) parts.push('实收−找零≠应收 ' + r.paid_mismatch + ' 张');
+    if (r.stamp_mismatch) parts.push('缺收款时间 ' + r.stamp_mismatch + ' 张');
+    if (r.refund_stamp_mismatch) parts.push('缺退费时间 ' + r.refund_stamp_mismatch + ' 张');
+    box.textContent = parts.join(' · ');
+    box.style.color = '#c0392b';
+  });
+}
+function chkFix(dry) {
+  if (!dry && !confirm('按明细重算未收款单的应收？（已收款/已退费、明细金额错、缺时间戳只报不动）')) return;
+  apiPost('charge_recon_fix', { dry: dry ? 1 : 0 }).then(function (r) {
+    if (r.error) { toast(r.error, 1); return; }
+    toast((dry ? '将重算 ' : '已重算 ') + (r.fixed || 0) + ' 张应收（差额 ' + money(r.delta || 0) + '；' + (r.skipped || 0) + ' 项只报不动）', false);
+    chkCheck();
+    loadQueue();
+  });
+}
 (function init() {
   S.date = today();
   document.getElementById('fdate').value = S.date;
   loadQueue();
   loadDay();
+  chkCheck();
 })();
 </script>
 <script src="assets/mobile-3col.js?v=1"></script>

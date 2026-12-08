@@ -287,23 +287,29 @@ function fee_total_fix(PDO $pdo, bool $dry = true, int $limit = 0): array {
  * 为什么单列一条：fee_selfcheck 查的是就诊表与处方表（业务侧金额），收费单是收款侧快照，
  * 两者口径不同——收费单一旦被后续修改（补收、改价、明细被单独改一行）就会出现
  * 「应收 574.20、明细加起来 309.20」这种账，打印件与明细各说一套，对账时才发现。
- * 三类检查：
+ * 五类检查：
  *   ① 应收 ≠ 明细合计（含完全没有明细却应收>0 的裸单：打印/核销无从解释这笔钱）
  *   ② 明细金额 ≠ 单价×数量（明细行自己记的金额不能自成一套）
  *   ③ 已收单 paid−找零 ≠ 应收（钱箱里的数与该收的数对不上）
- * 未收（pending）单不查第③项：还没收钱，paid 本就可以是 0。 */
+ *   ④ 已收款/已退费单缺 paid_at（日报按 paid_at 归日，缺了这笔钱不进任何一天）
+ *   ⑤ 已退费单缺 refund_at（日报按 refund_at 归日，缺了退费永远扣不回来）
+ * 未收（pending）单不查第③项：还没收钱，paid 本就可以是 0。
+ * ① 原先带 `o.total > 0` 过滤，把「应收 0、明细却有金额」的单整类挡在门外——0 应收不等于
+ * 没有应收，那正是明细被加过、应收没跟上的形状。 */
 function charge_check(PDO $pdo, int $limit = 20): array {
     $limit = max(1, $limit);
-    /* ① 应收与明细合计：用 LEFT JOIN 才能把裸单（没有任何明细）也带出来 */
+    /* ① 应收与明细合计：用 LEFT JOIN 才能把裸单（没有任何明细）也带出来。
+     * 两种形状都要报：有明细但合计不符（含应收 0）、没有明细却应收>0。 */
+    $badSql = "((i.s IS NOT NULL AND ABS(o.total-i.s) > 0.01) OR (i.s IS NULL AND o.total > 0))";
     $bareSql = "SELECT COUNT(*) FROM charge_orders o
         LEFT JOIN (SELECT order_id, ROUND(SUM(amount),2) s FROM charge_items GROUP BY order_id) i ON i.order_id=o.id
-        WHERE o.total > 0 AND (i.s IS NULL OR ABS(o.total-i.s) > 0.01)";
+        WHERE " . $badSql;
     $bare = (int)$pdo->query($bareSql)->fetchColumn();
-    $st1 = $pdo->prepare("SELECT o.id, o.order_no, o.visit_id, o.total, COALESCE(i.s,0) items_sum,
+    $st1 = $pdo->prepare("SELECT o.id, o.order_no, o.visit_id, o.status, o.total, COALESCE(i.s,0) items_sum,
         ROUND(o.total-COALESCE(i.s,0),2) diff, (i.s IS NULL) no_items
         FROM charge_orders o
         LEFT JOIN (SELECT order_id, ROUND(SUM(amount),2) s FROM charge_items GROUP BY order_id) i ON i.order_id=o.id
-        WHERE o.total > 0 AND (i.s IS NULL OR ABS(o.total-i.s) > 0.01)
+        WHERE " . $badSql . "
         ORDER BY ABS(o.total-COALESCE(i.s,0)) DESC LIMIT " . $limit);
     $st1->execute();
     /* ② 明细行金额与单价×数量 */
@@ -322,8 +328,68 @@ function charge_check(PDO $pdo, int $limit = 20): array {
         WHERE status='paid' AND ABS(paid-change_amt-total) > 0.01
         ORDER BY ABS(paid-change_amt-total) DESC LIMIT " . $limit);
     $st3->execute();
+    /* ④ 已收款/已退费单缺 paid_at：日报按 paid_at 归日，缺了这笔钱不进任何一天——钱收了、
+     * 报表上却没有，且不会报错。退费单的 paid_at 同样要查（收款与退费是两笔事实）。 */
+    $stampSql = "SELECT COUNT(*) FROM charge_orders WHERE status IN ('paid','refunded') AND paid_at IS NULL";
+    $stampBad = (int)$pdo->query($stampSql)->fetchColumn();
+    $st4 = $pdo->prepare("SELECT id, order_no, visit_id, status, total FROM charge_orders
+        WHERE status IN ('paid','refunded') AND paid_at IS NULL ORDER BY id DESC LIMIT " . $limit);
+    $st4->execute();
+    /* ⑤ 已退费单缺 refund_at：退费按 refund_at 归日单列，缺了净额永远扣不回来。 */
+    $rfSql = "SELECT COUNT(*) FROM charge_orders WHERE status='refunded' AND refund_at IS NULL";
+    $rfBad = (int)$pdo->query($rfSql)->fetchColumn();
+    $st5 = $pdo->prepare("SELECT id, order_no, visit_id, total, paid_at FROM charge_orders
+        WHERE status='refunded' AND refund_at IS NULL ORDER BY id DESC LIMIT " . $limit);
+    $st5->execute();
     return ['order_mismatch' => $bare, 'order_rows' => $st1->fetchAll(),
         'item_mismatch' => $itemBad, 'item_rows' => $st2->fetchAll(),
         'paid_mismatch' => $payBad, 'paid_rows' => $st3->fetchAll(),
-        'ok' => $bare === 0 && $itemBad === 0 && $payBad === 0];
+        'stamp_mismatch' => $stampBad, 'stamp_rows' => $st4->fetchAll(),
+        'refund_stamp_mismatch' => $rfBad, 'refund_stamp_rows' => $st5->fetchAll(),
+        'ok' => $bare === 0 && $itemBad === 0 && $payBad === 0 && $stampBad === 0 && $rfBad === 0];
+}
+
+/* 收费单修复：只动「还没收钱」的单子。
+ * 为什么修复范围这么窄：`total` 在未收款单上只是报价（建单/重建时由明细算出），可以按明细
+ * 重算；一旦收了钱，`total` 就成了收款凭据——钱箱里实际发生的是 paid−找零，改 total 会让
+ * 「实收−找零=应收」这条恒等式当场破掉（第③类凭空多出来一条）。所以已收款/已退费的单子
+ * 一律只报不动。
+ * ② 明细金额错不动：明细是凭据（单价×数量是算术，金额是实际收的），改哪一个都可能错。
+ * ④⑤ 缺时间戳不动：时间不能猜——从 created_at 推或从审计里翻都是替事实编一个值。 */
+function charge_recon_fix(PDO $pdo, bool $dry = true, int $uid = 0, string $uname = 'system'): array {
+    $c = charge_check($pdo, 500);
+    $fixed = 0; $delta = 0; $skip = [];
+    foreach ($c['order_rows'] as $row) {
+        $st = (string)$row['status'];
+        if ($st !== 'pending') {
+            $skip[] = ['order_id' => (int)$row['id'], 'order_no' => (string)$row['order_no'],
+                'why' => '已收款/已退费的单子，应收是收款凭据（钱箱里的数才是事实），只报不动'];
+            continue;
+        }
+        $calc = round((float)$row['items_sum'], 2);
+        if ($dry) { $fixed++; $delta += ($calc - (float)$row['total']); continue; }
+        $pdo->beginTransaction();
+        try {
+            $s = $pdo->prepare('SELECT * FROM charge_orders WHERE id=? FOR UPDATE');
+            $s->execute([(int)$row['id']]);
+            $o = $s->fetch();
+            if (!$o || (string)$o['status'] !== 'pending') { $pdo->rollBack(); continue; }
+            $pdo->prepare('UPDATE charge_orders SET total=? WHERE id=?')->execute([$calc, (int)$row['id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+        $fixed++; $delta += ($calc - (float)$row['total']);
+    }
+    /* ② 明细金额错、④⑤ 缺时间戳都只报不动，逐类进 skip 让人看见 */
+    if ($c['item_mismatch'] > 0) $skip[] = ['why' => '明细金额与单价×数量不符 ' . $c['item_mismatch'] . ' 条（明细是凭据，只报不动）'];
+    if ($c['paid_mismatch'] > 0) $skip[] = ['why' => '已收单实收−找零与应收不符 ' . $c['paid_mismatch'] . ' 张（钱箱事实，只报不动）'];
+    if ($c['stamp_mismatch'] > 0) $skip[] = ['why' => '已收款/已退费单缺收款时间 ' . $c['stamp_mismatch'] . ' 张（时间不能猜，只报不动）'];
+    if ($c['refund_stamp_mismatch'] > 0) $skip[] = ['why' => '已退费单缺退费时间 ' . $c['refund_stamp_mismatch'] . ' 张（时间不能猜，只报不动）'];
+    return ['dry' => $dry, 'fixed' => $fixed, 'delta' => round($delta, 2), 'skipped' => count($skip),
+            'skip_rows' => array_slice($skip, 0, 20),
+            'before' => ['order_mismatch' => $c['order_mismatch'], 'item_mismatch' => $c['item_mismatch'],
+                'paid_mismatch' => $c['paid_mismatch'], 'stamp_mismatch' => $c['stamp_mismatch'],
+                'refund_stamp_mismatch' => $c['refund_stamp_mismatch']]];
 }
