@@ -20,6 +20,7 @@
 
 require_once __DIR__ . '/sm2.php';
 require_once __DIR__ . '/sm3.php';
+require_once __DIR__ . '/ofd.php'; /* ofd_esc 是 OFD XML 转义单点：签名覆盖的是转义后的字节，另写一份必然签不上 */
 
 /** 签名密钥文件路径（可用 OFD_KEY_FILE 覆盖，便于本地测试） */
 function ofd_sign_key_path(): string {

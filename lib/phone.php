@@ -26,6 +26,8 @@
  */
 declare(strict_types=1);
 require_once __DIR__ . '/crypt.php';
+require_once __DIR__ . '/name.php'; /* 本文件 phone_lookup_id() 带姓名查档时要拼 name_h（加密后 name=? 永不命中）。
+                                     * phone.php 不依赖 name.php 反向，单向引用不成环。 */
 
 /* 号码归一：只留数字。带空格/横线/括号的写法统一成同一串，否则同一号码会被当成两个。 */
 function phone_norm(string $s): string {

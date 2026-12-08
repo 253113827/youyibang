@@ -7,6 +7,8 @@
  * 六层定义见 fu_layers()，每层都写明「依据」与「为什么这一层要单独分」。
  */
 
+require_once __DIR__ . '/crypt.php'; /* 随访触达要落手机号/姓名的加密列；本文件也可能被脚本单独引入 */
+
 /* 分层定义：kind => 元信息 + 该层的聚合 SQL
  * 统一输出列：pid name archive_no phone gender age tags member_level
  *             cnt last_at first_at total_fee days_gap overdue

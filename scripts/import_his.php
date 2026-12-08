@@ -6,11 +6,14 @@
  * 用法：php import_his.php
  */
 if (PHP_SAPI !== 'cli') { exit("CLI only\n"); }
-require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/../config.php'; /* 必须是 ../config.php：scripts/ 下没有 config.php，
+                                         * 写成 '/config.php' 会在 require 阶段直接致命错误，
+                                         * 脚本一行都跑不到（这个脚本此前就一直是这样死的）。 */
 require_once __DIR__ . '/../lib/archive.php'; /* 建档号生成单点 */
 require_once __DIR__ . '/../lib/labels.php'; /* 姓名快照依赖 labels_doctor_now */
 require_once __DIR__ . '/../lib/clinical.php'; /* 诊断密文入库（与接诊保存同一套口径） */
 require_once __DIR__ . '/../lib/phone.php'; /* 手机号密文入库 + 盲索引（查重按整号盲索引比） */
+require_once __DIR__ . '/../lib/name.php';  /* 姓名密文入库 + 盲索引：与在线导入同一套口径 */
 $pdo = db();
 
 $CSV = '/tmp/yyb_import/visits.csv';

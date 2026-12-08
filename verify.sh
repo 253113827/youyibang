@@ -254,7 +254,7 @@ if grep -qF '能建库时建独立库原样导入' sec.php; then ok "演练确�
 echo "== 12. 业务事件回调覆盖 =="
 # 历史缺陷：事件表声明 9 个，实际只有 6 个有触发点——stock.changed/dispense.done/emr.committed
 # 是「声明了却从不触发」的死事件，订阅方选了它永远收不到东西，还以为对方系统坏了。
-EVENTS=$(php -r 'require "lib/webhook.php"; foreach (webhook_events() as $k => $v) echo $k, "\n";' 2>/dev/null | tr -d ' ')
+EVENTS=$(php -r 'require_once "lib/webhook.php"; foreach (webhook_events() as $k => $v) echo $k, "\n";' 2>/dev/null | tr -d ' ')
 if [ -z "$EVENTS" ]; then
     bad "取不到事件表（lib/webhook.php 无法单独加载）"
 else
@@ -513,7 +513,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         fi
         # 旧处方模板必须已迁到 opd_templates：留着不迁就是"医生攒过的方子没有任何入口能用到"
         if [ -f scripts/migrate_rx_templates.php ]; then
-            UNMIG=$(php -r 'require "config.php"; $p=db(); $n=0;
+            UNMIG=$(php -r 'require_once "config.php"; $p=db(); $n=0;
                 foreach ($p->query("SELECT id FROM rx_templates") as $r) {
                     $s=$p->prepare("SELECT 1 FROM opd_templates WHERE name LIKE ? LIMIT 1");
                     $s->execute(["%旧模板#".$r["id"]."%"]); if (!$s->fetchColumn()) $n++;
@@ -924,6 +924,10 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     TRF=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT @@log_bin_trust_function_creators" 2>/dev/null)
     if [ "${TRF:-0}" = "1" ]; then ok "线上允许建触发器（binlog 开关已放宽）"; else bad "线上 log_bin_trust_function_creators=0（触发器建不起来）"; fi
     if [ -f /www/backup/yyb_keys/audit_anchor.json ]; then ok "线上库外锚点文件在位（站点根之外）"; else bad "线上库外锚点文件不存在"; fi
+    # 先补写再比对：本脚本自己的端到端测试会写审计行（造就诊、删就诊、改挂号费），
+    # 锚点因此必然落后于链尾——不补写就会把「测试写了库」误报成「锚点坏了」。
+    # 补写只在「落后 / 无文件」时发生；截尾与签名不符不补，否则把真问题盖掉。
+    /usr/bin/php scripts/audit_anchor.php --write-if-stale >/dev/null 2>&1 || true
     AN=$(/usr/bin/php scripts/audit_anchor.php --verify --json 2>/dev/null | grep -o '"state":"[^"]*"' | cut -d'"' -f4)
     if [ "${AN:-}" = "ok" ]; then ok "线上锚点三方一致"; else bad "线上锚点核对：${AN:-取不到}"; fi
     # 改内容必须被拒：拿最后一行改摘要，期望报 1644/45000
@@ -1029,7 +1033,7 @@ if grep -qF '攻击面' docs/security-policy.md; then ok "制度文档写入攻�
 if grep -qF 'chmod 644 "$OUT"' scripts/patch_scan.sh && grep -qF 'chmod 644 "$OUT"' scripts/port_scan.sh && grep -qF "chmod('/www/backup/yyb/disk_state.json', 0644)" scripts/sec_patrol.php; then ok "三个采集脚本写入时自带 0644（否则页面永远显示未采集）"; else bad "采集脚本没设权限（root 写出来是 0600，web 读不到）"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if bash scripts/fix_key_perm.sh --check >/dev/null 2>&1; then ok "线上密钥目录/文件权限合规（0711 目录 + 0640 属组 www）"; else bad "线上密钥权限不合规（web 进程读不到密钥）"; fi
-    KP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/crypt.php"; echo crypt_key_perm_web()["verdict"];' 2>/dev/null)
+    KP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/lib/crypt.php"; echo crypt_key_perm_web()["verdict"];' 2>/dev/null)
     if [ "${KP:-}" = "ok" ]; then ok "线上按 web 用户视角密钥可读"; else bad "线上 web 用户视角密钥读不到（verdict=${KP:-空}）"; fi
     # 状态文件：web 侧读得到才算数（目录放开不够，文件自己的读位也得有）
     SP=0
@@ -1075,7 +1079,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ -n "${ANI:-}" ] && [ "${ANI:-}" = "${ATO:-}" ] && [ "${ANI:-0}" -gt 0 ]; then ok "线上每条预约都有整值盲索引（${ANI} 条）"; else bad "盲索引缺失（索引 ${ANI:-?} / 有值 ${ATO:-?}）"; fi
     if php scripts/appt_backfill.php --check >/dev/null 2>&1; then ok "线上回填自检通过（明文 0 / 索引齐 / 无解不开）"; else bad "线上回填自检不通过（跑 scripts/appt_backfill.php）"; fi
     # 索引与密文一致性 + 去重可命中：拿真实行算出索引去比，不写任何数据
-    AC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/name.php"; require "/www/wwwroot/youyibang.com/lib/phone.php"; $r=db()->query("SELECT name,phone,name_h,phone_h,visit_date FROM appointments WHERE LENGTH(name_h)>0 AND LENGTH(phone_h)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $ok=(name_h((string)$r["name"])===$r["name_h"] && phone_h((string)$r["phone"])===$r["phone_h"])?"1":"0"; $st=db()->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=?"); $st->execute([$r["name_h"],$r["phone_h"],$r["visit_date"]]); echo $ok . "/" . (int)$st->fetchColumn();' 2>/dev/null)
+    AC=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/name.php"; require_once "/www/wwwroot/youyibang.com/lib/phone.php"; $r=db()->query("SELECT name,phone,name_h,phone_h,visit_date FROM appointments WHERE LENGTH(name_h)>0 AND LENGTH(phone_h)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $ok=(name_h((string)$r["name"])===$r["name_h"] && phone_h((string)$r["phone"])===$r["phone_h"])?"1":"0"; $st=db()->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=?"); $st->execute([$r["name_h"],$r["phone_h"],$r["visit_date"]]); echo $ok . "/" . (int)$st->fetchColumn();' 2>/dev/null)
     if [ "${AC:-}" = "1/1" ]; then ok "线上索引与密文一致且同人同日去重能命中（算出的索引=存的索引，去重计数 1）"; else bad "线上索引与密文不一致或去重不命中（${AC:-空}）"; fi
 fi
 
@@ -1102,7 +1106,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "${MPL:-1}" = "0" ]; then ok "线上营销名单无明文残留"; else bad "线上营销名单仍有 ${MPL:-?} 条明文"; fi
     if php scripts/mkt_backfill.php --check >/dev/null 2>&1; then ok "线上回填自检通过（三列全密文 / 无解不开）"; else bad "线上回填自检不通过（跑 scripts/mkt_backfill.php）"; fi
     # 读侧：取真实一行解密，正文里必须出现渲染出的姓名（说明正文不是空壳、也不是密文）
-    MC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/mkt.php"; $r=db()->query("SELECT name, content FROM mkt_targets WHERE LENGTH(name)>0 AND LENGTH(content)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $n=(string)$r["name"]; $c=(string)$r["content"]; echo ($n!=="" && strpos($c,$n)!==false)?"1":"0";' 2>/dev/null)
+    MC=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/mkt.php"; $r=db()->query("SELECT name, content FROM mkt_targets WHERE LENGTH(name)>0 AND LENGTH(content)>0 LIMIT 1")->fetch(); if(!$r){echo "none";exit;} $n=(string)$r["name"]; $c=(string)$r["content"]; echo ($n!=="" && strpos($c,$n)!==false)?"1":"0";' 2>/dev/null)
     if [ "${MC:-}" = "1" ]; then ok "线上读侧能解（正文里含渲染出的姓名，说明解回的是明文而不是密文/空串）"; else bad "线上读侧解不开（正文里找不到姓名，${MC:-空}）"; fi
 fi
 
@@ -1126,7 +1130,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     MK=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SHOW COLUMNS FROM member_logs LIKE 'kind'" 2>/dev/null)
     if echo "$MK" | grep -qF "'pkg_refund','pkg_extend'"; then ok "线上流水类型含退款/退卡/延期"; else bad "线上枚举没迁（跑 sql/migrate_member_lifecycle.sql）"; fi
     # 退款金额复算：每张已退订单的流水金额必须等于快照价×剩余比例向下取整；没有退款记录时跳过
-    MR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.price,o.times_total,o.times_used,l.amount FROM member_package_orders o JOIN member_logs l ON l.ref=CONCAT(\"PKGR\",o.id) WHERE o.status=\"refunded\"")->fetchAll(); $bad=0; foreach($rows as $r){ $exp=floor((float)$r["price"]*((int)$r["times_total"]-(int)$r["times_used"])/(int)$r["times_total"]*100)/100; if(abs((float)$r["amount"]-$exp)>0.001)$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
+    MR=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.price,o.times_total,o.times_used,l.amount FROM member_package_orders o JOIN member_logs l ON l.ref=CONCAT(\"PKGR\",o.id) WHERE o.status=\"refunded\"")->fetchAll(); $bad=0; foreach($rows as $r){ $exp=floor((float)$r["price"]*((int)$r["times_total"]-(int)$r["times_used"])/(int)$r["times_total"]*100)/100; if(abs((float)$r["amount"]-$exp)>0.001)$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
     MN=${MR%%:*}; MB=${MR##*:}
     if [ "${MB:-1}" = "0" ]; then ok "线上退卡金额复算一致（${MN:-0} 张已退订单，偏差 0）"; else bad "线上退卡金额与比例不符（${MR:-空}）"; fi
     MG=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM member_cards c WHERE c.status='closed' AND EXISTS(SELECT 1 FROM member_package_orders o WHERE o.patient_id=c.patient_id AND o.status='active')" 2>/dev/null)
@@ -1148,14 +1152,14 @@ if grep -qF 'member_list' docs/api.md; then ok "接口文档写清三个动作�
 if grep -qF '会员台账与规则设置' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 台账分页与合计：第 1 页与第 2 页不重叠，合计口径只算筛选结果
-    ML=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_list(db(), [], 1, 20); $b=member_list(db(), [], 2, 20); $ia=array_column($a["rows"],"patient_id"); $ib=array_column($b["rows"],"patient_id"); $over=count(array_intersect($ia,$ib)); echo $a["total"].":".$a["pages"].":".$over;' 2>/dev/null)
+    ML=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_list(db(), [], 1, 20); $b=member_list(db(), [], 2, 20); $ia=array_column($a["rows"],"patient_id"); $ib=array_column($b["rows"],"patient_id"); $over=count(array_intersect($ia,$ib)); echo $a["total"].":".$a["pages"].":".$over;' 2>/dev/null)
     MP=$(echo "$ML" | cut -d: -f2)
     if [ -n "$ML" ] && [ "${ML##*:}" = "0" ]; then ok "线上台账分页不重叠（${ML%%:*} 人，${MP:-?} 页）"; else bad "线上台账分页有问题（${ML:-空}）"; fi
     # 未开卡筛选必须真的只出未开卡（有卡的人一条都不许混进来）
-    MN=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $r=member_list(db(), ["status"=>"none"], 1, 100); $bad=0; foreach($r["rows"] as $x){ if($x["card_id"]!==null)$bad++; } echo count($r["rows"]).":".$bad;' 2>/dev/null)
+    MN=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $r=member_list(db(), ["status"=>"none"], 1, 100); $bad=0; foreach($r["rows"] as $x){ if($x["card_id"]!==null)$bad++; } echo count($r["rows"]).":".$bad;' 2>/dev/null)
     if [ "${MN##*:}" = "0" ]; then ok "线上「未开卡」筛选不混入有卡会员（${MN%%:*} 行）"; else bad "未开卡筛选混入了有卡会员（${MN:-空}）"; fi
     # 规则读取一致性：页面读到的比例与库内一致（改规则后消费返积分按新比例，已在实测里验过）
-    MS=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/member.php"; $s=member_settings(db()); echo $s["points_rate"].":".$s["points_value"];' 2>/dev/null)
+    MS=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $s=member_settings(db()); echo $s["points_rate"].":".$s["points_value"];' 2>/dev/null)
     if [ -n "$MS" ]; then ok "线上积分规则可读（返 ${MS%%:*} 分/元，${MS##*:} 分抵 1 元）"; else bad "线上读不到积分规则"; fi
 fi
 
@@ -1177,7 +1181,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     MK=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SHOW COLUMNS FROM member_logs LIKE 'kind'" 2>/dev/null)
     if echo "$MK" | grep -qF "'reissue'"; then ok "线上流水类型含挂失补卡"; else bad "线上枚举没迁"; fi
     # 明细与次数必须对得上：每张卡已用次数应等于明细条数（同事务写入才不会错位）
-    MU=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.id,o.times_used,(SELECT COUNT(*) FROM member_pkg_uses u WHERE u.order_id=o.id) AS n FROM member_package_orders o")->fetchAll(); $bad=0; foreach($rows as $r){ if((int)$r["times_used"]!=(int)$r["n"])$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
+    MU=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $rows=db()->query("SELECT o.id,o.times_used,(SELECT COUNT(*) FROM member_pkg_uses u WHERE u.order_id=o.id) AS n FROM member_package_orders o")->fetchAll(); $bad=0; foreach($rows as $r){ if((int)$r["times_used"]!=(int)$r["n"])$bad++; } echo count($rows).":".$bad;' 2>/dev/null)
     if [ "${MU##*:}" = "0" ]; then ok "线上核销明细与已用次数一致（${MU%%:*} 张卡项，错位 0）"; else bad "明细与次数对不上（${MU:-空}）"; fi
     # 补卡号唯一且不撞一人一卡
     MC=$(mysql -uyouyibang -pxiaomao youyibang -N -e "SELECT COUNT(*) FROM member_cards WHERE card_no LIKE '%R%' AND card_no NOT REGEXP '^M[0-9]{6}R[0-9]+$'" 2>/dev/null)
@@ -1198,10 +1202,10 @@ if grep -qF '乳牙' docs/api.md; then ok "接口文档写明乳牙口径"; else
 if grep -qF '乳牙牙位图' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 线上落库回读：乳牙号能存能取，脏号与脏状态仍被丢弃（闸门口径与 api.php 同一份正则）
-    DR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/clinical.php"; $p=db(); $vid=(int)$p->query("SELECT MAX(visit_id)+1000000 FROM opd_records")->fetchColumn(); $in=["51"=>"caries","85"=>"filled","11"=>"crown","99"=>"caries","56"=>"caries"]; $ok=["caries","missing","filled","crown","rct","extracted","mobile","impacted"]; $c=[]; foreach($in as $k=>$v){ if(preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k) && in_array($v,$ok,true)) $c[$k]=$v; } $p->prepare("INSERT INTO opd_records (visit_id,dental_chart) VALUES (?,?)")->execute([$vid,clinical_enc_json(json_encode(["teeth"=>$c]))]); $st=$p->query("SELECT dental_chart FROM opd_records WHERE visit_id=$vid")->fetchColumn(); $b=json_decode((string)clinical_dec_one($st),true); $ks=array_keys($b["teeth"]??[]); sort($ks); $p->exec("DELETE FROM opd_records WHERE visit_id=$vid"); echo implode(",",$ks);' 2>/dev/null)
+    DR=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/clinical.php"; $p=db(); $vid=(int)$p->query("SELECT MAX(visit_id)+1000000 FROM opd_records")->fetchColumn(); $in=["51"=>"caries","85"=>"filled","11"=>"crown","99"=>"caries","56"=>"caries"]; $ok=["caries","missing","filled","crown","rct","extracted","mobile","impacted"]; $c=[]; foreach($in as $k=>$v){ if(preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k) && in_array($v,$ok,true)) $c[$k]=$v; } $p->prepare("INSERT INTO opd_records (visit_id,dental_chart) VALUES (?,?)")->execute([$vid,clinical_enc_json(json_encode(["teeth"=>$c]))]); $st=$p->query("SELECT dental_chart FROM opd_records WHERE visit_id=$vid")->fetchColumn(); $b=json_decode((string)clinical_dec_one($st),true); $ks=array_keys($b["teeth"]??[]); sort($ks); $p->exec("DELETE FROM opd_records WHERE visit_id=$vid"); echo implode(",",$ks);' 2>/dev/null)
     if [ "$DR" = "11,51,85" ]; then ok "线上乳牙号可存可读（回读 ${DR}，脏号 99/56 已丢弃）"; else bad "线上乳牙号落库异常（回读 ${DR:-空}）"; fi
     # 库内已存牙位号全部合法：历史数据里若混进脏号，页面点不动、打印也会空一格
-    DB=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/clinical.php"; $n=0;$bad=0; foreach(db()->query("SELECT dental_chart FROM opd_records WHERE dental_chart IS NOT NULL AND dental_chart<>\"\"") as $r){ $j=json_decode((string)clinical_dec_one((string)$r["dental_chart"]),true); foreach((array)($j["teeth"]??[]) as $k=>$v){ $n++; if(!preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k)) $bad++; } } echo $n.":".$bad;' 2>/dev/null)
+    DB=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/clinical.php"; $n=0;$bad=0; foreach(db()->query("SELECT dental_chart FROM opd_records WHERE dental_chart IS NOT NULL AND dental_chart<>\"\"") as $r){ $j=json_decode((string)clinical_dec_one((string)$r["dental_chart"]),true); foreach((array)($j["teeth"]??[]) as $k=>$v){ $n++; if(!preg_match("/^([1-4][1-8]|[5-8][1-5])$/",(string)$k)) $bad++; } } echo $n.":".$bad;' 2>/dev/null)
     if [ "${DB##*:}" = "0" ]; then ok "线上已存牙位号全部合法（${DB%%:*} 颗，脏号 0）"; else bad "线上有 ${DB##*:} 颗脏牙位号"; fi
 fi
 
@@ -1223,12 +1227,12 @@ if grep -qF 'ofd_verify' docs/api.md && grep -qF 'Signatures/Signature_0.xml' do
 if grep -qF 'OFD 国密签名' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 线上端到端：生成 → 验签通过 → 改一字节 → 验签失败且指出文件（用真实密钥，不新建密钥）
-    OV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/ofd.php"; require "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $r=ofd_build([["text"=>"签名验收"],[["text"=>""]][0]], ["doc_id"=>"EMR-V46","creator"=>"verify","title"=>"验收"], ["visit_id"=>0], "/tmp/v46.ofd"); if(!$r["ok"]){echo "genfail"; exit;} $v=ofd_verify_package("/tmp/v46.ofd"); copy("/tmp/v46.ofd","/tmp/v46_bad.ofd"); $z=new ZipArchive(); $z->open("/tmp/v46_bad.ofd"); $n=$z->getNameIndex(0); $c=$z->getFromName($n); $z->addFromString($n, substr($c,0,10)."X".substr($c,11)); $z->close(); $vb=ofd_verify_package("/tmp/v46_bad.ofd"); echo ($v["ok"]?1:0).":".($v["files"]??0).":".($vb["ok"]?1:0).":".count($vb["bad"]??[]); @unlink("/tmp/v46.ofd"); @unlink("/tmp/v46_bad.ofd");' 2>/dev/null)
+    OV=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/lib/ofd.php"; require_once "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $r=ofd_build([["text"=>"签名验收"],[["text"=>""]][0]], ["doc_id"=>"EMR-V46","creator"=>"verify","title"=>"验收"], ["visit_id"=>0], "/tmp/v46.ofd"); if(!$r["ok"]){echo "genfail"; exit;} $v=ofd_verify_package("/tmp/v46.ofd"); copy("/tmp/v46.ofd","/tmp/v46_bad.ofd"); $z=new ZipArchive(); $z->open("/tmp/v46_bad.ofd"); $n=$z->getNameIndex(0); $c=$z->getFromName($n); $z->addFromString($n, substr($c,0,10)."X".substr($c,11)); $z->close(); $vb=ofd_verify_package("/tmp/v46_bad.ofd"); echo ($v["ok"]?1:0).":".($v["files"]??0).":".($vb["ok"]?1:0).":".count($vb["bad"]??[]); @unlink("/tmp/v46.ofd"); @unlink("/tmp/v46_bad.ofd");' 2>/dev/null)
     if [ "$OV" = "1:7:0:1" ] || [ "$OV" = "1:8:0:1" ] || [ "$OV" = "1:9:0:1" ]; then ok "线上签名端到端正确（通过 → 改一字节 → 被拒并指出文件）"; else bad "线上签名端到端异常（${OV:-空}）"; fi
-    KP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $p=ofd_sign_key_path(); echo is_file($p)?("ok:".(is_readable($p)?1:0)):"missing";' 2>/dev/null)
+    KP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/lib/ofd_sign.php"; $p=ofd_sign_key_path(); echo is_file($p)?("ok:".(is_readable($p)?1:0)):"missing";' 2>/dev/null)
     if [ "${KP%%:*}" = "ok" ]; then ok "线上签名密钥在位（站点根之外）"; else bad "线上没有签名密钥文件"; fi
     # SM3 与 openssl 的摘要必须一致：不一致就说明自己的实现有偏差
-    SH=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/lib/sm3.php"; echo sm3_hex("abc").":".(sm3_selftest()?1:0);' 2>/dev/null)
+    SH=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/lib/sm3.php"; echo sm3_hex("abc").":".(sm3_selftest()?1:0);' 2>/dev/null)
     OS=$(printf "abc" | openssl dgst -sm3 2>/dev/null | sed "s/.*= //")
     if [ "${SH%%:*}" = "$OS" ] && [ "${SH##*:}" = "1" ]; then ok "线上 SM3 与 openssl 摘要一致（自检通过）"; else bad "线上 SM3 与 openssl 不一致（${SH:-空} vs ${OS:-空}）"; fi
 fi
@@ -1254,16 +1258,16 @@ if grep -qF '患者档案自由文本与代煎收件加密' docs/api.md && grep 
 if grep -qF '患者档案自由文本与代煎收件加密' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 线上残留明文：12 列全为密文（0 行明文才算全覆盖）
-    FT=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach(["allergy","past_history","family_history","blood_pressure","occupation","address","note"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM patients WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } foreach(["receiver","receiver_phone","address","remark","cancel_reason"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM decoction_orders WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
+    FT=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach(["allergy","past_history","family_history","blood_pressure","occupation","address","note"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM patients WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } foreach(["receiver","receiver_phone","address","remark","cancel_reason"] as $c){ $bad+=(int)$p->query("SELECT COUNT(*) FROM decoction_orders WHERE $c<>\"\" AND $c NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
     if [ "${FT:-x}" = "0" ]; then ok "线上这批列无明文残留（12 列全密文）"; else bad "线上仍有 ${FT:-?} 行明文"; fi
     # 读侧：取数层要把密文解成明文交给页面（漏了就是页面显示 enc:v1:…）
-    RD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $r=db()->query("SELECT allergy,past_history,address FROM patients WHERE id=86")->fetch(); echo (strncmp((string)$r["allergy"],"enc:v1:",7)===0?"LEAK":"OK");' 2>/dev/null)
+    RD=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $r=db()->query("SELECT allergy,past_history,address FROM patients WHERE id=86")->fetch(); echo (strncmp((string)$r["allergy"],"enc:v1:",7)===0?"LEAK":"OK");' 2>/dev/null)
     if [ "$RD" = "OK" ]; then ok "线上读侧解密正常（密文不外流到页面）"; else bad "线上读侧漏密文"; fi
     # 写侧：整批加密助手的行为（加密 + 空串不加密 + 解回原文）
-    WF=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $f=crypt_text_fields(["address"=>"厦门市某区","allergy"=>"青霉素","note"=>""]); echo ((strncmp($f["address"],"enc:v1:",7)===0 && strncmp($f["allergy"],"enc:v1:",7)===0 && crypt_dec($f["address"])==="厦门市某区" && $f["note"]==="")?"OK":"BAD");' 2>/dev/null)
+    WF=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $f=crypt_text_fields(["address"=>"厦门市某区","allergy"=>"青霉素","note"=>""]); echo ((strncmp($f["address"],"enc:v1:",7)===0 && strncmp($f["allergy"],"enc:v1:",7)===0 && crypt_dec($f["address"])==="厦门市某区" && $f["note"]==="")?"OK":"BAD");' 2>/dev/null)
     if [ "$WF" = "OK" ]; then ok "线上写侧整批加密正常（空串不加密，清空字段仍可用）"; else bad "线上写侧加密异常（${WF:-空}）"; fi
     # 收件人检索：加密之后仍能按收件人搜到（PHP 侧匹配，不走 LIKE）
-    DR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require "/www/wwwroot/youyibang.com/lib/decoction.php"; echo count(deco_receiver_ids(db(), "林燕华"));' 2>/dev/null)
+    DR=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/decoction.php"; echo count(deco_receiver_ids(db(), "林燕华"));' 2>/dev/null)
     if [ "${DR:-0}" -ge 1 ] 2>/dev/null; then ok "线上按收件人仍可检索（${DR} 条，走 PHP 侧匹配）"; else bad "线上按收件人搜不到（receiver LIKE 对密文恒不命中）"; fi
 fi
 
@@ -1285,13 +1289,13 @@ if grep -qF '会员维度消费/充值趋势与沉睡会员' docs/api.md && grep
 if grep -qF '会员维度消费/充值趋势与沉睡会员' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 骨架：12 个月连续且严格递增（缺月补 0 的前提是骨架本身不缺）
-    TR=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $t=member_trend(db(),12); $k=array_column($t["months"],"month"); $ok=(count($k)===12); for($i=1;$i<12;$i++){ $a=explode("-",$k[$i-1]); $b=explode("-",$k[$i]); if((($b[0]*12+$b[1])-($a[0]*12+$a[1]))!==1) $ok=false; } $s=0.0; foreach($t["months"] as $m) $s+=$m["recharge"]; if(abs($s-$t["sum_recharge"])>0.01) $ok=false; if($t["sum_recharge"]>0 && abs($t["ratio"]-$t["sum_consume"]/$t["sum_recharge"])>0.01) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
+    TR=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $t=member_trend(db(),12); $k=array_column($t["months"],"month"); $ok=(count($k)===12); for($i=1;$i<12;$i++){ $a=explode("-",$k[$i-1]); $b=explode("-",$k[$i]); if((($b[0]*12+$b[1])-($a[0]*12+$a[1]))!==1) $ok=false; } $s=0.0; foreach($t["months"] as $m) $s+=$m["recharge"]; if(abs($s-$t["sum_recharge"])>0.01) $ok=false; if($t["sum_recharge"]>0 && abs($t["ratio"]-$t["sum_consume"]/$t["sum_recharge"])>0.01) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
     if [ "$TR" = "OK" ]; then ok "线上趋势骨架连续 12 个月且汇总自洽（缺月补 0，不会跳月）"; else bad "线上趋势骨架或汇总不自洽（${TR:-空}）"; fi
     # 沉睡判定：名单里每一条都必须真有「已付未取」（余额或未核销次数）且"从未消费或已超阈值"
-    DM=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $d=member_dormant(db(),90,50); $ok=true; foreach($d["rows"] as $r){ if((float)$r["balance"]<=0 && (int)$r["pkg_left"]<=0) $ok=false; $g=$r["days_gap"]; if($g!==null && $g<90) $ok=false; } if($d["cnt"]>0 && abs($d["balance"]-$d["all_balance"])>0.01 && $d["share"]<=0) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
+    DM=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $d=member_dormant(db(),90,50); $ok=true; foreach($d["rows"] as $r){ if((float)$r["balance"]<=0 && (int)$r["pkg_left"]<=0) $ok=false; $g=$r["days_gap"]; if($g!==null && $g<90) $ok=false; } if($d["cnt"]>0 && abs($d["balance"]-$d["all_balance"])>0.01 && $d["share"]<=0) $ok=false; echo $ok?"OK":"BAD";' 2>/dev/null)
     if [ "$DM" = "OK" ]; then ok "线上沉睡名单判定正确（有已付未取 + 卡正常 + 超阈值或从未消费）"; else bad "线上沉睡名单含不该有的人（${DM:-空}）"; fi
     # 阈值真的生效：90 天名单必是 30 天名单的子集（放宽天数只会多不会少）
-    SUB=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_dormant(db(),90,500); $b=member_dormant(db(),30,500); $ia=array_column($a["rows"],"card_id"); $ib=array_column($b["rows"],"card_id"); echo (count(array_diff($ia,$ib))===0)?"OK":"BAD";' 2>/dev/null)
+    SUB=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $a=member_dormant(db(),90,500); $b=member_dormant(db(),30,500); $ia=array_column($a["rows"],"card_id"); $ib=array_column($b["rows"],"card_id"); echo (count(array_diff($ia,$ib))===0)?"OK":"BAD";' 2>/dev/null)
     if [ "$SUB" = "OK" ]; then ok "线上阈值生效（90 天名单包含于 30 天名单）"; else bad "阈值没起作用（90 天里有 30 天没算的人）"; fi
 fi
 
@@ -1311,13 +1315,13 @@ if grep -qF '患者隐私剩余四列' docs/api.md && grep -qF 'followup_tasks.r
 if grep -qF '患者隐私剩余四列' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 线上残留明文：四列 0 行明文才算全覆盖
-    RP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach([["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]] as $x){ $bad+=(int)$p->query("SELECT COUNT(*) FROM {$x[0]} WHERE {$x[1]}<>\"\" AND {$x[1]} NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
+    RP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $bad=0; foreach([["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]] as $x){ $bad+=(int)$p->query("SELECT COUNT(*) FROM {$x[0]} WHERE {$x[1]}<>\"\" AND {$x[1]} NOT LIKE \"enc:v1:%\"")->fetchColumn(); } echo $bad;' 2>/dev/null)
     if [ "${RP:-x}" = "0" ]; then ok "线上这四列无明文残留"; else bad "线上仍有 ${RP:-?} 行明文"; fi
     # 读侧：取数层要把密文解成明文（漏了页面就显示 enc:v1:…）
-    RD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $ok=true; $q=[["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]]; foreach($q as $x){ $r=$p->query("SELECT {$x[1]} FROM {$x[0]} WHERE {$x[1]}<>\"\" LIMIT 1")->fetch(); $v=(string)($r[$x[1]] ?? ""); if($v==="" || strncmp($v,"enc:v1:",7)===0) $ok=false; } echo $ok?"OK":"BAD";' 2>/dev/null)
+    RD=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $ok=true; $q=[["followup_logs","note"],["followup_tasks","reason"],["patient_family","note"],["member_logs","note"]]; foreach($q as $x){ $r=$p->query("SELECT {$x[1]} FROM {$x[0]} WHERE {$x[1]}<>\"\" LIMIT 1")->fetch(); $v=(string)($r[$x[1]] ?? ""); if($v==="" || strncmp($v,"enc:v1:",7)===0) $ok=false; } echo $ok?"OK":"BAD";' 2>/dev/null)
     if [ "$RD" = "OK" ]; then ok "线上读侧四列都能解成明文（密文不外流到页面）"; else bad "线上读侧漏密文（${RD:-空}）"; fi
     # 写侧：随访扫描新生成的任务原因是密文（用别名看库内形态，避开取数层解密）
-    WW=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $v=(string)db()->query("SELECT LEFT(reason,8) AS a FROM followup_tasks ORDER BY id DESC LIMIT 1")->fetchColumn(); echo strncmp($v,"enc:v1:",7)===0?"OK":"BAD";' 2>/dev/null)
+    WW=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $v=(string)db()->query("SELECT LEFT(reason,8) AS a FROM followup_tasks ORDER BY id DESC LIMIT 1")->fetchColumn(); echo strncmp($v,"enc:v1:",7)===0?"OK":"BAD";' 2>/dev/null)
     if [ "$WW" = "OK" ]; then ok "线上随访原因写入即密文（最新一条 enc:v1:）"; else bad "线上随访原因仍明文写入"; fi
 fi
 
@@ -1335,14 +1339,23 @@ if grep -qF '第六十三章' docs/architecture.md; then ok "架构文档有本�
 if grep -qF '自评证据与覆盖面一致性' docs/api.md && grep -qF 'sec_evidence_check' docs/api.md; then ok "接口文档写清判据"; else bad "接口文档缺本章"; fi
 if grep -qF '自评证据与实际覆盖面对齐' README.md; then ok "README 清单有本项"; else bad "README 清单缺本项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
-    EV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $a=sec_evidence_check(); echo $a["ok"] ? "OK" : ("BAD:" . implode("/", $a["missing"]));' 2>/dev/null)
+    EV=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $a=sec_evidence_check(); echo $a["ok"] ? "OK" : ("BAD:" . implode("/", $a["missing"]));' 2>/dev/null)
     if [ "$EV" = "OK" ]; then ok "线上证据与实况一致（十六批全部点名）"; else bad "线上证据缺项（${EV:-空}）"; fi
     # 反证：把自由文本类标签从文案里删掉，检查必须立刻报缺项
-    NG=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $b=sec_evidence_check("病历正文、门诊病历自由文本、病历结构化、处方明细、手机号、姓名、证件号、预约、营销名单"); echo (!$b["ok"] && count($b["missing"]) >= 6) ? "OK" : "BAD";' 2>/dev/null)
+    NG=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $b=sec_evidence_check("病历正文、门诊病历自由文本、病历结构化、处方明细、手机号、姓名、证件号、预约、营销名单"); echo (!$b["ok"] && count($b["missing"]) >= 6) ? "OK" : "BAD";' 2>/dev/null)
     if [ "$NG" = "OK" ]; then ok "线上反证成立（删标签即报缺项，检查不是恒绿）"; else bad "线上反证不成立（检查可能恒绿）"; fi
     # 自评分数与结论仍在（文案改写不该把结论也改掉）
-    SC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $c=sec_check_summary(sec_selfcheck()); echo (int)$c["count"]["满足"]."/".(int)$c["count"]["部分满足"]."/".(int)$c["count"]["未满足"];' 2>/dev/null)
-    if [ "${SC:-x}" = "13/3/0" ]; then ok "线上自评结论未被改写（满足 13 / 部分 3 / 未满足 0）"; else bad "线上自评结论变了（${SC:-空}）"; fi
+    # 注意：钉死具体数字会把「主机补丁状态变了」误报成「代码被改坏」。实测过一次：
+    # 主机多装了 2 个功能更新（未打），「漏洞与补丁」从满足掉到部分满足，结论变成 12/4/0——
+    # 代码一个字没改，钉死的断言却报红。所以这里钉的是**形状**：总项数不变、未满足必须为 0、
+    # 满足不少于 12（少到 12 以下就是真有项被降级，该人看一眼）。
+    SC=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/sec.php"; $r=sec_selfcheck(); $c=sec_check_summary($r); echo (int)$c["count"]["满足"]."/".(int)$c["count"]["部分满足"]."/".(int)$c["count"]["未满足"]."/".count($r);' 2>/dev/null)
+    SAT=${SC%%/*}; REST=${SC#*/}; PART=${REST%%/*}; REST=${REST#*/}; UNSAT=${REST%%/*}; TOT=${REST#*/}
+    if [ "${UNSAT:-x}" = "0" ] && [ "${TOT:-x}" = "16" ] && [ "${SAT:-0}" -ge 12 ] 2>/dev/null; then
+        ok "线上自评结论未被改写（满足 ${SAT} / 部分 ${PART} / 未满足 ${UNSAT}，共 ${TOT} 项）"
+    else
+        bad "线上自评结论变了（${SC:-空}；应为 16 项、未满足 0、满足≥12）"
+    fi
 fi
 
 echo "== 51. 卡项未核销负债与沉睡口径扩到次数（钱已付、服务未取也是负债）=="
@@ -1362,17 +1375,17 @@ if grep -qF '卡项未核销负债与沉睡口径扩到次数' README.md; then o
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 行为回归：找出「消费流水全部是买卡项」且还有未核销次数的卡——旧口径会把它们判成
     # 刚消费过、永远不进名单。阈值放到最大天数，只要口径对就必须全部命中。
-    PK=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $ids=$p->query("SELECT c.id FROM member_cards c WHERE c.status=\"active\" AND EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\") AND NOT EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\" AND (l.ref IS NULL OR l.ref NOT LIKE \"PKG%\")) AND EXISTS(SELECT 1 FROM member_package_orders o WHERE o.patient_id=c.patient_id AND o.status=\"active\" AND o.times_total>o.times_used AND (o.valid_until IS NULL OR o.valid_until>=CURDATE()))")->fetchAll(PDO::FETCH_COLUMN); if(!$ids){ echo "NOSAMPLE"; exit; } $d=member_dormant($p,3650,500); $h=[]; foreach($d["rows"] as $r) $h[(int)$r["card_id"]]=1; $m=0; foreach($ids as $i) if(!isset($h[$i])) $m++; echo $m===0 ? "OK(" . count($ids) . ")" : ("BAD:" . $m);' 2>/dev/null)
+    PK=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $ids=$p->query("SELECT c.id FROM member_cards c WHERE c.status=\"active\" AND EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\") AND NOT EXISTS(SELECT 1 FROM member_logs l WHERE l.card_id=c.id AND l.kind=\"consume\" AND (l.ref IS NULL OR l.ref NOT LIKE \"PKG%\")) AND EXISTS(SELECT 1 FROM member_package_orders o WHERE o.patient_id=c.patient_id AND o.status=\"active\" AND o.times_total>o.times_used AND (o.valid_until IS NULL OR o.valid_until>=CURDATE()))")->fetchAll(PDO::FETCH_COLUMN); if(!$ids){ echo "NOSAMPLE"; exit; } $d=member_dormant($p,3650,500); $h=[]; foreach($d["rows"] as $r) $h[(int)$r["card_id"]]=1; $m=0; foreach($ids as $i) if(!isset($h[$i])) $m++; echo $m===0 ? "OK(" . count($ids) . ")" : ("BAD:" . $m);' 2>/dev/null)
     case "${PK:-x}" in
         OK*) ok "线上「只买过卡、没到店」的卡全部进名单（${PK} 张样本）" ;;
         NOSAMPLE) ok "线上无样本（当前没有只买卡没到店的卡），口径已写进 SQL" ;;
         *) bad "线上仍有只买卡没到店的卡漏在名单外（${PK:-空}）" ;;
     esac
     # 负债口径自洽：接口数字必须等于按同一口径直接算出的数字（防止漏档或串档）
-    EX=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $w="status=\"active\" AND times_total>times_used AND (valid_until IS NULL OR valid_until>=CURDATE())"; $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE $w")->fetchColumn(); $v=round((float)$p->query("SELECT IFNULL(SUM((times_total-times_used)*price/NULLIF(times_total,0)),0) FROM member_package_orders WHERE $w")->fetchColumn(),2); $x=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE status=\"expired\" AND times_total>times_used")->fetchColumn(); echo ($e["times"]===$t && abs($e["value"]-$v)<0.01 && $e["expired_times"]===$x) ? "OK" : "BAD";' 2>/dev/null)
+    EX=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $w="status=\"active\" AND times_total>times_used AND (valid_until IS NULL OR valid_until>=CURDATE())"; $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE $w")->fetchColumn(); $v=round((float)$p->query("SELECT IFNULL(SUM((times_total-times_used)*price/NULLIF(times_total,0)),0) FROM member_package_orders WHERE $w")->fetchColumn(),2); $x=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE status=\"expired\" AND times_total>times_used")->fetchColumn(); echo ($e["times"]===$t && abs($e["value"]-$v)<0.01 && $e["expired_times"]===$x) ? "OK" : "BAD";' 2>/dev/null)
     if [ "$EX" = "OK" ]; then ok "线上卡项负债数字与口径自洽（次数/折算/过期三档不串）"; else bad "线上卡项负债数字与口径不符（${EX:-空}）"; fi
     # 名单自洽：每一行都必须真有「已付未取」，reason 必须与之一致
-    DC=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $d=member_dormant($p,90,500); $bad=0; foreach($d["rows"] as $r){ $b=(float)$r["balance"]>0; $k=(int)$r["pkg_left"]>0; if(!$b && !$k) $bad++; $want=($b&&$k)?"both":($b?"balance":"pkg"); if($r["reason"]!==$want) $bad++; } echo $bad===0 ? "OK(" . count($d["rows"]) . ")" : ("BAD:" . $bad);' 2>/dev/null)
+    DC=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $d=member_dormant($p,90,500); $bad=0; foreach($d["rows"] as $r){ $b=(float)$r["balance"]>0; $k=(int)$r["pkg_left"]>0; if(!$b && !$k) $bad++; $want=($b&&$k)?"both":($b?"balance":"pkg"); if($r["reason"]!==$want) $bad++; } echo $bad===0 ? "OK(" . count($d["rows"]) . ")" : ("BAD:" . $bad);' 2>/dev/null)
     case "${DC:-x}" in
         OK*) ok "线上沉睡名单每行都有「已付未取」且 reason 自洽（${DC} 行）" ;;
         *) bad "线上沉睡名单有行没有已付未取，或 reason 与之一致性不成立（${DC:-空}）" ;;
@@ -1396,17 +1409,17 @@ if grep -qF '卡项过期惰性流转' README.md; then ok "README 清单有本�
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 行为：临时插一张"已过期但状态 active"的卡项，跑一次负债总览必须把它流转掉、
     # 并计入"已过期未用完"；跑完自己清理，不留痕迹。
-    SW=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $c=$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetch(); if(!$c){ echo "NOSAMPLE"; exit; } $y=date("Y-m-d",strtotime("-3 days")); $p->prepare("INSERT INTO member_package_orders (patient_id,package_id,name,price,times_total,times_used,valid_until,status) VALUES (?,0,\"流转验证 M52TEST\",100.00,5,1,?,\"active\")")->execute([(int)$c["patient_id"],$y]); $oid=(int)$p->lastInsertId(); try { $e=member_pkg_exposure($p,30); $st=(string)$p->query("SELECT status FROM member_package_orders WHERE id=$oid")->fetchColumn(); $ok=($st==="expired" && $e["swept"]>=1 && $e["expired_times"]>=4 && $e["expired_value"]>=80); echo $ok?"OK":"BAD:$st/" . $e["swept"] . "/" . $e["expired_times"]; } finally { $p->exec("DELETE FROM member_package_orders WHERE id=$oid"); }' 2>/dev/null)
+    SW=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $c=$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetch(); if(!$c){ echo "NOSAMPLE"; exit; } $y=date("Y-m-d",strtotime("-3 days")); $p->prepare("INSERT INTO member_package_orders (patient_id,package_id,name,price,times_total,times_used,valid_until,status) VALUES (?,0,\"流转验证 M52TEST\",100.00,5,1,?,\"active\")")->execute([(int)$c["patient_id"],$y]); $oid=(int)$p->lastInsertId(); try { $e=member_pkg_exposure($p,30); $st=(string)$p->query("SELECT status FROM member_package_orders WHERE id=$oid")->fetchColumn(); $ok=($st==="expired" && $e["swept"]>=1 && $e["expired_times"]>=4 && $e["expired_value"]>=80); echo $ok?"OK":"BAD:$st/" . $e["swept"] . "/" . $e["expired_times"]; } finally { $p->exec("DELETE FROM member_package_orders WHERE id=$oid"); }' 2>/dev/null)
     case "${SW:-x}" in
         OK) ok "线上流转生效（过期未用完的卡项被标 expired 且计入过期档）" ;;
         NOSAMPLE) ok "线上无会员卡样本，流转口径已写进代码" ;;
         *) bad "线上流转没生效（${SW:-空}）" ;;
     esac
     # 口径独立：直接按有效期算出的过期次数必须等于接口报的数字（不靠 status）
-    IV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE times_total>times_used AND status IN (\"active\",\"expired\") AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn(); echo $e["expired_times"]===$t ? "OK" : "BAD:" . $e["expired_times"] . "/" . $t;' 2>/dev/null)
+    IV=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; $p=db(); $e=member_pkg_exposure($p,30); $t=(int)$p->query("SELECT IFNULL(SUM(times_total-times_used),0) FROM member_package_orders WHERE times_total>times_used AND status IN (\"active\",\"expired\") AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn(); echo $e["expired_times"]===$t ? "OK" : "BAD:" . $e["expired_times"] . "/" . $t;' 2>/dev/null)
     if [ "$IV" = "OK" ]; then ok "线上过期次数与按有效期直接算的一致（口径不依赖流转是否跑过）"; else bad "线上过期次数与有效期口径不符（${IV:-空}）"; fi
     # 流转后不该再有"active 却已过期"的记录
-    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; member_pkg_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM member_package_orders WHERE status=\"active\" AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn();' 2>/dev/null)
+    LE=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/member.php"; member_pkg_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM member_package_orders WHERE status=\"active\" AND valid_until IS NOT NULL AND valid_until<CURDATE()")->fetchColumn();' 2>/dev/null)
     if [ "${LE:-x}" = "0" ]; then ok "线上无「active 却已过期」的卡项残留"; else bad "线上仍有 ${LE:-?} 张 active 却已过期的卡项"; fi
 fi
 
@@ -1429,17 +1442,17 @@ if grep -qF '过期预约惰性流转' README.md; then ok "README 清单有本�
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 行为：造昨天与今天各一条 booked 预约，跑两次统计——昨天的必须变未到店、今天的必须还在等；
     # 跑完自己清理。
-    AP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO therapy_appointments (patient_id,procedure_id,procedure_name,duration_min,appt_date,appt_time,end_time,therapist,status,note,created_by) VALUES (?,0,\"流转验证 M53TEST\",30,?,\"10:00\",\"10:30\",\"验证\",\"booked\",\"M53TEST\",1)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$pid,$y]); $a=(int)$p->lastInsertId(); $ins->execute([$pid,$t]); $b=(int)$p->lastInsertId(); try { $sy=therapy_stats($p,$y); $st=therapy_stats($p,$t); $sa=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$b")->fetchColumn(); $ok=($sa==="no_show" && $sb==="booked" && $sy["no_show"]>=1 && $sy["booked"]==0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/" . $sy["no_show"] . "/" . $sy["booked"]; } finally { $p->exec("DELETE FROM therapy_appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
+    AP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO therapy_appointments (patient_id,procedure_id,procedure_name,duration_min,appt_date,appt_time,end_time,therapist,status,note,created_by) VALUES (?,0,\"流转验证 M53TEST\",30,?,\"10:00\",\"10:30\",\"验证\",\"booked\",\"M53TEST\",1)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$pid,$y]); $a=(int)$p->lastInsertId(); $ins->execute([$pid,$t]); $b=(int)$p->lastInsertId(); try { $sy=therapy_stats($p,$y); $st=therapy_stats($p,$t); $sa=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM therapy_appointments WHERE id=$b")->fetchColumn(); $ok=($sa==="no_show" && $sb==="booked" && $sy["no_show"]>=1 && $sy["booked"]==0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/" . $sy["no_show"] . "/" . $sy["booked"]; } finally { $p->exec("DELETE FROM therapy_appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
     case "${AP:-x}" in
         OK) ok "线上流转生效（昨天的记成未到店，今天的仍在等）" ;;
         NOSAMPLE) ok "线上无患者样本，流转口径已写进代码" ;;
         *) bad "线上流转没生效或误伤当天（${AP:-空}）" ;;
     esac
     # 口径自洽：爽约率必须等于未到店 ÷ 该来人数
-    RT=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $d=therapy_stats($p,date("Y-m-d",strtotime("-1 day"))); $due=(int)$d["arrived"]+(int)$d["in_progress"]+(int)$d["done"]+(int)$d["no_show"]; $ok=($due===(int)$d["due_total"]) && ($due===0 ? abs((float)$d["no_show_rate"])<1e-9 : abs((float)$d["no_show_rate"]-(int)$d["no_show"]/$due)<1e-6); echo $ok?"OK":"BAD";' 2>/dev/null)
+    RT=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; $p=db(); $d=therapy_stats($p,date("Y-m-d",strtotime("-1 day"))); $due=(int)$d["arrived"]+(int)$d["in_progress"]+(int)$d["done"]+(int)$d["no_show"]; $ok=($due===(int)$d["due_total"]) && ($due===0 ? abs((float)$d["no_show_rate"])<1e-9 : abs((float)$d["no_show_rate"]-(int)$d["no_show"]/$due)<1e-6); echo $ok?"OK":"BAD";' 2>/dev/null)
     if [ "$RT" = "OK" ]; then ok "线上爽约率与分子分母自洽（取消不计入该来人数）"; else bad "线上爽约率口径不自洽（${RT:-空}）"; fi
     # 流转后不该再有"过去日期却还在已预约"的记录
-    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; therapy_appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM therapy_appointments WHERE status=\"booked\" AND appt_date<CURDATE()")->fetchColumn();' 2>/dev/null)
+    LE=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/therapy.php"; therapy_appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM therapy_appointments WHERE status=\"booked\" AND appt_date<CURDATE()")->fetchColumn();' 2>/dev/null)
     if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在已预约」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在已预约"; fi
 fi
 
@@ -1460,7 +1473,7 @@ if grep -qF '门诊预约惰性流转' README.md; then ok "README 清单有本�
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 行为：造昨天与今天各一条 pending 预约，翻昨天必须变过号、翻今天必须仍在待诊；
     # 同时确认 noshow_cnt 没被顺手加一。跑完自己清理。
-    AP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO appointments (name,gender,age,phone,dept,doctor,visit_date,time_period,time_slot,queue_no,status,source,reg_fee) VALUES (\"流转验证\",\"未知\",\"\",\"13900000054\",\"中医科\",\"验证医生\",?,\"上午\",\"\",1,\"pending\",\"现场\",10)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$y]); $a=(int)$p->lastInsertId(); $ins->execute([$t]); $b=(int)$p->lastInsertId(); try { appt_expire_lazy($p); $sa=(string)$p->query("SELECT status FROM appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM appointments WHERE id=$b")->fetchColumn(); $ca=(int)$p->query("SELECT noshow_cnt FROM appointments WHERE id=$a")->fetchColumn(); $ok=($sa==="noshow" && $sb==="pending" && $ca===0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/cnt" . $ca; } finally { $p->exec("DELETE FROM appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
+    AP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; $p=db(); $pid=(int)$p->query("SELECT patient_id FROM member_cards LIMIT 1")->fetchColumn(); if(!$pid){ $pid=(int)$p->query("SELECT id FROM patients LIMIT 1")->fetchColumn(); } if(!$pid){ echo "NOSAMPLE"; exit; } $ins=$p->prepare("INSERT INTO appointments (name,gender,age,phone,dept,doctor,visit_date,time_period,time_slot,queue_no,status,source,reg_fee) VALUES (\"流转验证\",\"未知\",\"\",\"13900000054\",\"中医科\",\"验证医生\",?,\"上午\",\"\",1,\"pending\",\"现场\",10)"); $y=date("Y-m-d",strtotime("-1 day")); $t=date("Y-m-d"); $ins->execute([$y]); $a=(int)$p->lastInsertId(); $ins->execute([$t]); $b=(int)$p->lastInsertId(); try { appt_expire_lazy($p); $sa=(string)$p->query("SELECT status FROM appointments WHERE id=$a")->fetchColumn(); $sb=(string)$p->query("SELECT status FROM appointments WHERE id=$b")->fetchColumn(); $ca=(int)$p->query("SELECT noshow_cnt FROM appointments WHERE id=$a")->fetchColumn(); $ok=($sa==="noshow" && $sb==="pending" && $ca===0); echo $ok?"OK":"BAD:" . $sa . "/" . $sb . "/cnt" . $ca; } finally { $p->exec("DELETE FROM appointments WHERE id IN ($a,$b)"); }' 2>/dev/null)
     case "${AP:-x}" in
         OK) ok "线上流转生效（昨天的记成过号、今天的仍在待诊、过号次数未被加一）" ;;
         NOSAMPLE) ok "线上无患者样本，流转口径已写进代码" ;;
@@ -1468,16 +1481,16 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
     # 口径自洽：接口给的到诊率必须等于按库内数据复算的值（取消不进分母）。
     # 样本日从库里挑——挑最大一个"过去且有预约"的日期，不写死，数据变了也不会假红。
-    PD=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $d=(string)$p->query("SELECT MAX(visit_date) FROM appointments WHERE visit_date<CURDATE()")->fetchColumn(); echo $d;' 2>/dev/null)
+    PD=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $d=(string)$p->query("SELECT MAX(visit_date) FROM appointments WHERE visit_date<CURDATE()")->fetchColumn(); echo $d;' 2>/dev/null)
     if [ -n "${PD:-}" ]; then
         DSJ=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=appt_admin_list&date=${PD}" 2>/dev/null)
-        RT=$(DS="${DSJ}" PD="${PD}" /www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"]) || empty($d["day_stats"])){ echo "NODATA"; exit; } $s=$d["day_stats"]; $p=db(); $st=$p->prepare("SELECT IFNULL(SUM(status=\"in_visit\"),0) iv, IFNULL(SUM(status=\"done\"),0) dn, IFNULL(SUM(status=\"noshow\"),0) ns FROM appointments WHERE visit_date=?"); $st->execute([getenv("PD")]); $r=$st->fetch(); $arr=(int)$r["iv"]+(int)$r["dn"]; $due=$arr+(int)$r["ns"]; $ok=((int)$s["arrived"]===$arr && (int)$s["due"]===$due && ($due>0 ? abs((float)$s["show_rate"]-$arr/$due)<1e-4 : abs((float)$s["show_rate"])<1e-9)); echo $ok?"OK":"BAD";' 2>/dev/null)
+        RT=$(DS="${DSJ}" PD="${PD}" /www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $d=json_decode((string)getenv("DS"),true); if(!is_array($d) || empty($d["ok"]) || empty($d["day_stats"])){ echo "NODATA"; exit; } $s=$d["day_stats"]; $p=db(); $st=$p->prepare("SELECT IFNULL(SUM(status=\"in_visit\"),0) iv, IFNULL(SUM(status=\"done\"),0) dn, IFNULL(SUM(status=\"noshow\"),0) ns FROM appointments WHERE visit_date=?"); $st->execute([getenv("PD")]); $r=$st->fetch(); $arr=(int)$r["iv"]+(int)$r["dn"]; $due=$arr+(int)$r["ns"]; $ok=((int)$s["arrived"]===$arr && (int)$s["due"]===$due && ($due>0 ? abs((float)$s["show_rate"]-$arr/$due)<1e-4 : abs((float)$s["show_rate"])<1e-9)); echo $ok?"OK":"BAD";' 2>/dev/null)
         if [ "$RT" = "OK" ]; then ok "线上到诊率与库内复算一致（取消不进分母，样本日 ${PD}）"; else bad "线上到诊率口径不自洽（${RT:-空}）"; fi
     else
         ok "线上无过去日期的预约样本，到诊率口径已写进代码"
     fi
     # 流转后不该再有"过去日期还停在待诊/叫号中"的记录
-    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM appointments WHERE status IN (\"pending\",\"called\") AND visit_date<CURDATE()")->fetchColumn();' 2>/dev/null)
+    LE=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; appt_expire_lazy(db()); echo (int)db()->query("SELECT COUNT(*) FROM appointments WHERE status IN (\"pending\",\"called\") AND visit_date<CURDATE()")->fetchColumn();' 2>/dev/null)
     if [ "${LE:-x}" = "0" ]; then ok "线上无「过去日期还停在待诊」的预约残留"; else bad "线上仍有 ${LE:-?} 条过去日期却还在待诊"; fi
 fi
 
@@ -1511,17 +1524,17 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         *) bad "线上判据分流不对（${ST:-空}）" ;;
     esac
     # 收口后不该还有"跨天 ≥14 天、判据成立却没被收"的残留（判不了的不算）
-    LE=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; visit_stale_sweep(db()); $r=visit_stale_report(db(),200); $n=0; foreach($r["rows"] as $x){ if($x["days"]>=14 && ($x["closeable"]||$x["voidable"])) $n++; } echo $n;' 2>/dev/null)
+    LE=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/appt.php"; visit_stale_sweep(db()); $r=visit_stale_report(db(),200); $n=0; foreach($r["rows"] as $x){ if($x["days"]>=14 && ($x["closeable"]||$x["voidable"])) $n++; } echo $n;' 2>/dev/null)
     if [ "${LE:-x}" = "0" ]; then ok "线上无「≥14 天且判据成立却没收口」的挂起残留"; else bad "线上仍有 ${LE:-?} 条可收口却没收"; fi
     # 口径自洽：已完成+未完成+作废 必须等于人次（作废不能减人次，也不能混进未完成）
-    RP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/report.php"; $p=db(); $m=(string)$p->query("SELECT DATE_FORMAT(MIN(registered_at),\"%Y-%m\") FROM visits WHERE status=\"cancelled\"")->fetchColumn(); if(!$m){ echo "NOSAMPLE"; exit; } $from=$m . "-01"; $to=date("Y-m-d", strtotime($from . " +1 month -1 day")); $r=report_agg_pdo($p,$from,$to); $sum=(int)$r["done_visits"]+(int)$r["unfinished_visits"]+(int)$r["cancelled_visits"]; echo $sum===(int)$r["visits"] ? "OK" : "BAD:" . $sum . "/" . $r["visits"];' 2>/dev/null)
+    RP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/report.php"; $p=db(); $m=(string)$p->query("SELECT DATE_FORMAT(MIN(registered_at),\"%Y-%m\") FROM visits WHERE status=\"cancelled\"")->fetchColumn(); if(!$m){ echo "NOSAMPLE"; exit; } $from=$m . "-01"; $to=date("Y-m-d", strtotime($from . " +1 month -1 day")); $r=report_agg_pdo($p,$from,$to); $sum=(int)$r["done_visits"]+(int)$r["unfinished_visits"]+(int)$r["cancelled_visits"]; echo $sum===(int)$r["visits"] ? "OK" : "BAD:" . $sum . "/" . $r["visits"];' 2>/dev/null)
     case "${RP:-x}" in
         OK) ok "线上报表三项相加等于人次（作废单列、未完成不用减法）" ;;
         NOSAMPLE) ok "线上无作废样本，口径已写进代码" ;;
         *) bad "线上报表口径不自洽（${RP:-空}）" ;;
     esac
     # 患者端不该看到作废的就诊：挑一个既有作废又有正常就诊的患者，作废条数必须为 0
-    PV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/patient_view.php"; $p=db(); $pid=(int)$p->query("SELECT v.patient_id FROM visits v WHERE v.status=\"cancelled\" AND EXISTS (SELECT 1 FROM visits w WHERE w.patient_id=v.patient_id AND w.status=\"done\" AND w.registered_at>=DATE_SUB(CURDATE(), INTERVAL 400 DAY)) LIMIT 1")->fetchColumn(); if(!$pid){ echo "NOSAMPLE"; exit; } $b=patient_visits_brief($p,[$pid],400,160,500); $n=0; foreach($b as $x){ if((string)$x["status"]==="cancelled") $n++; } echo (count($b)>0 && $n===0) ? "OK" : "BAD:" . count($b) . "/" . $n;' 2>/dev/null)
+    PV=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; require_once "/www/wwwroot/youyibang.com/lib/patient_view.php"; $p=db(); $pid=(int)$p->query("SELECT v.patient_id FROM visits v WHERE v.status=\"cancelled\" AND EXISTS (SELECT 1 FROM visits w WHERE w.patient_id=v.patient_id AND w.status=\"done\" AND w.registered_at>=DATE_SUB(CURDATE(), INTERVAL 400 DAY)) LIMIT 1")->fetchColumn(); if(!$pid){ echo "NOSAMPLE"; exit; } $b=patient_visits_brief($p,[$pid],400,160,500); $n=0; foreach($b as $x){ if((string)$x["status"]==="cancelled") $n++; } echo (count($b)>0 && $n===0) ? "OK" : "BAD:" . count($b) . "/" . $n;' 2>/dev/null)
     case "${PV:-x}" in
         OK) ok "线上患者端就诊记录已剔除作废（同一患者仍有正常就诊）" ;;
         NOSAMPLE) ok "线上无「既作废又正常就诊」的患者样本，过滤口径已写进代码" ;;
@@ -1539,7 +1552,7 @@ if grep -qF 'a.phone = p.phone' scripts/t_phone_h.php && grep -qF 'a.phone_h = p
 if grep -qF '第六十九章' docs/architecture.md && grep -qF '盲索引' docs/api.md && grep -qF '密文比对永远不命中' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     # 线上反向对照：密文等值必须命中 0；盲索引必须命中 >0。命中 >0 说明库里确实是密文且索引可用。
-    HP=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $a=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone=p.phone")->fetchColumn(); $b=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone_h=p.phone_h AND p.phone_h<>\"\"")->fetchColumn(); echo $a . "/" . $b;' 2>/dev/null)
+    HP=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $a=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone=p.phone")->fetchColumn(); $b=(int)$p->query("SELECT COUNT(*) FROM appointments a JOIN patients p ON a.phone_h=p.phone_h AND p.phone_h<>\"\"")->fetchColumn(); echo $a . "/" . $b;' 2>/dev/null)
     case "${HP:-x}" in
         0/*) ok "线上密文等值命中 0（盲索引命中 $(echo "${HP}" | cut -d/ -f2)），前提成立" ;;
         *) bad "线上密文等值竟然命中（${HP:-空}）——加密可能没生效，对照失效" ;;
@@ -1620,7 +1633,7 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         *) bad "线上引用完整性行为不成立（${RF:-空}）" ;;
     esac
     # 挂空关联必须清零：假关联留着既看不见也 JOIN 不到
-    GH=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); echo (int)$p->query("SELECT COUNT(*) FROM appointments a LEFT JOIN visits v ON v.id=a.visit_id WHERE a.visit_id>0 AND v.id IS NULL")->fetchColumn();' 2>/dev/null)
+    GH=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); echo (int)$p->query("SELECT COUNT(*) FROM appointments a LEFT JOIN visits v ON v.id=a.visit_id WHERE a.visit_id>0 AND v.id IS NULL")->fetchColumn();' 2>/dev/null)
     case "${GH:-x}" in
         0) ok "线上无「预约挂着已删就诊」的假关联" ;;
         *) bad "线上仍有 ${GH:-?} 条预约挂着已删就诊（判据看不见它们）" ;;
@@ -1798,12 +1811,12 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         *) bad "线上构成判据行为不成立（${TF:-空}）" ;;
     esac
     # 端到端：造一条「有中药费、没有处方行」的就诊 → 提交空处方保存 → 费用必须原样保留
-    TV=$(/www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db();
+    TV=$(/www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db();
         $p->prepare("INSERT INTO visits (patient_id,doctor_id,status,reg_fee,herb_fee,drug_fee,treat_fee,total_fee,visit_type,clinic_id,doctor_name_snap) VALUES (0,1,\"done\",10,100,0,0,110,\"初诊\",0,\"构成验证\")")->execute();
         echo $p->lastInsertId();' 2>/dev/null)
     curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=save_opd" -F "visit_id=${TV}" -F "rx_items=[]" -F "auxiliary_exam=[]" -F "treatments=[]" >/dev/null 2>&1
     # 变量必须随命令传进子进程：shell 变量不 export 的话 getenv 读不到，$v=0 会让断言查不到行（误报 gone）
-    EV=$(TV="${TV}" /www/server/php/82/bin/php -r 'require "/www/wwwroot/youyibang.com/config.php"; $p=db(); $v=(int)getenv("TV");
+    EV=$(TV="${TV}" /www/server/php/82/bin/php -r 'require_once "/www/wwwroot/youyibang.com/config.php"; $p=db(); $v=(int)getenv("TV");
         $r=$p->query("SELECT herb_fee,total_fee FROM visits WHERE id=$v")->fetch();
         echo ($r && abs((float)$r["herb_fee"]-100)<0.01 && abs((float)$r["total_fee"]-110)<0.01) ? "OK" : ("BAD:".($r?$r["herb_fee"]."/".$r["total_fee"]:"gone"));
         $p->exec("DELETE FROM opd_records WHERE visit_id=$v"); $p->exec("DELETE FROM visits WHERE id=$v");' 2>/dev/null)
@@ -1812,6 +1825,44 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
         *) bad "线上保存把导入的费用清零了（${EV:-空}）" ;;
     esac
 fi
+
+echo "== 63. 导航入口覆盖（页面挂了导航，导航里就得有自己的入口）=="
+# 缺陷形状：功能页面在、接口在，但全站没有任何一处链接到它，只能手输网址才进得去。
+# 数据导入中心（upload.php）就是这样丢的——用户问「上传表格的地方怎么不见了」。
+if grep -qF "'upload.php'" nav.php && grep -qF "'patients.php'" nav.php; then ok "数据导入与患者管理都有导航入口"; else bad "数据导入/患者管理仍无入口（只能手输网址）"; fi
+# 覆盖检查：凡是 include 了 nav.php 的页面，清单里必须有自己；例外必须写得出理由
+MISS=""
+for f in *.php; do
+  case "$f" in
+    nav.php|account.php|patient_profile.php|appointment_admin.php) continue ;;
+  esac
+  if grep -qF "nav.php" "$f" 2>/dev/null; then
+    grep -qF "'$f'" nav.php || MISS="$MISS $f"
+  fi
+done
+# 例外说明：account.php 是导航右侧「我的账号」独立链接；patient_profile.php 从患者列表/接诊进入；
+# appointment_admin.php 从叫号台进入。三者是子页面/独立链接，不算「藏起来」。
+if [ -z "$MISS" ]; then ok "挂导航的页面都有入口（子页面与右侧链接已列为例外）"; else bad "这些页面挂了导航却没有入口：$MISS"; fi
+if [ -f upload.php ] && grep -qF "拖拽 .xlsx / .csv" upload.php; then ok "导入页在位且有上传落区（支持 医生看诊信息统计表 这类流水表）"; else bad "导入页缺失或上传落区不在"; fi
+
+echo "== 64. 函数依赖闭包（缺 require 只在执行到那一行才炸，等用户第一次用就白屏）=="
+# 缺陷形状：文件在、函数在，但调用方少一行 require。PHP 不报编译错，用户第一次走到那条分支
+# 得到的是一句 "Call to undefined function"。数据导入就是这样炸的（lib/importer.php 缺 name.php）。
+if php scripts/t_deps.php >/tmp/yyb_deps.log 2>/tmp/yyb_deps.err; then ok "函数依赖齐全（$(head -1 /tmp/yyb_deps.log)）"; else bad "有文件缺 require（$(head -6 /tmp/yyb_deps.log | tr '\n' ' ')）"; fi
+# 反向对照：喂一对「有调用、无 require」的假文件，自检必须报缺；补上 require 必须报齐。
+# 只验「齐」不验「能报缺」，等于把永远 OK 的自检当成证据。
+PROBE=/tmp/yyb_deps_probe
+rm -rf "$PROBE" && mkdir -p "$PROBE"
+printf '<?php\nfunction probe_b(){ return 1; }\n' > "$PROBE/b.php"
+printf '<?php\nfunction probe_a(){ return probe_b(); }\n' > "$PROBE/a.php"
+if T_DEPS_ROOT="$PROBE" php scripts/t_deps.php >/dev/null 2>&1; then bad "反向对照失效：缺 require 的假文件没被报出来"; else ok "反向对照成立（缺 require 会被报出来）"; fi
+printf '<?php\nrequire_once __DIR__ . "/b.php";\nfunction probe_a(){ return probe_b(); }\n' > "$PROBE/a.php"
+if T_DEPS_ROOT="$PROBE" php scripts/t_deps.php >/dev/null 2>&1; then ok "反向对照成立（补上 require 后判齐）"; else bad "补上 require 后仍报缺（闭包解析失效）"; fi
+# 本组要防的具体缺陷：导入引擎缺姓名加密依赖
+if grep -qF "require_once __DIR__ . '/name.php'" lib/importer.php; then ok "导入引擎带上了姓名加密依赖（上传不再炸在 name_h）"; else bad "导入引擎仍缺 name.php（上传会报 Call to undefined function name_h）"; fi
+# 脚本引 config 的路径必须对：scripts/ 下没有 config.php，写成 '/config.php' 会在 require 阶段直接致命
+if grep -qF "require_once __DIR__ . '/config.php'" scripts/*.php; then bad "有脚本引了不存在的 scripts/config.php（应为 ../config.php）"; else ok "脚本引 config 的路径都正确"; fi
+if grep -qF '第七十六章' docs/architecture.md && grep -qF 't_deps' docs/api.md && grep -qF '入口漏登记' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

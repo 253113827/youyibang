@@ -18,6 +18,8 @@
  * 但单独引用 wx.php（CLI 自测、别的入口）就会撞 undefined function。 */
 require_once __DIR__ . '/name.php';
 require_once __DIR__ . '/phone.php';
+require_once __DIR__ . '/patient_view.php'; /* 微诊所列表/详情复用患者端同一套视图函数（脱敏姓名、就诊摘要、消息摘要）。
+                                           * 另写一份就会出现「后台看到三个字、患者端看到两个字」。 */
 
 function wx_token_days_max(): int { return 365; }
 

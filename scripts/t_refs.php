@@ -17,6 +17,7 @@ require_once __DIR__ . '/../lib/name.php';
 require_once __DIR__ . '/../lib/appt.php';
 require_once __DIR__ . '/../lib/merge.php';
 require_once __DIR__ . '/../lib/refs.php';
+require_once __DIR__ . '/../lib/member.php'; /* 卡项次数与核销明细的对账要按同一份用量口径算 */
 
 $pdo = db();
 $made = ['patients' => [], 'visits' => [], 'appts' => [], 'pkg' => [], 'pkg_uses' => [], 'opd' => []];

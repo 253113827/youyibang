@@ -12,6 +12,7 @@
  *  - 模块入口按权限矩阵（can()）过滤，没权限的不显示，避免点进去被弹回首页。 */
 
 require_once __DIR__ . '/labels.php';
+require_once __DIR__ . '/perm.php'; /* 患者端可见范围按角色判（can），与后台同一套权限口径 */
 
 /* 今日待办：按角色返回 [{k,label,cnt,amount,link,sub}]。cnt=0 也返回（页面显示"无待办"更安心）。 */
 function m_todo(PDO $pdo, string $role, int $uid): array {

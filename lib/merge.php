@@ -28,6 +28,9 @@ declare(strict_types=1);
  * 这张清单要和 db.sql 对得上——verify.sh 里有比对项。 */
 
 require_once __DIR__ . '/phone.php'; /* 手机号密文：分组按整号盲索引、补录写回要重新加密 */
+require_once __DIR__ . '/name.php';  /* 姓名/证件密文：id_h 判等、id_index_sync/name_index_sync 合并后重建索引。
+                                      * 合并会把业务行改挂到另一份档案上，姓名/证件索引必须跟着重建，
+                                      * 否则合并完按证件号查还是只命中旧档案。 */
 function patient_ref_tables(): array {
     return [
         'visits', 'charge_orders', 'decoction_orders', 'dispense_orders',

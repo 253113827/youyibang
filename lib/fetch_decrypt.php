@@ -33,6 +33,10 @@
 declare(strict_types=1);
 require_once __DIR__ . '/crypt.php';
 require_once __DIR__ . '/rx_crypt.php';
+require_once __DIR__ . '/phone.php'; /* 本文件第 23 行按列名白名单调 phone_fields() 判"这列是不是手机号"。
+                                      * config.php 在第 9 行就引入本文件，早于任何业务页引 phone.php，
+                                      * 所以这里必须自己带上——否则取数层一取数就炸在函数未定义上，
+                                      * 而它是所有页面的必经之路。 */
 
 class YybDecryptStatement extends PDOStatement {
     /* 列名白名单：只有这些列会被尝试解密。

@@ -9,6 +9,10 @@ require_once __DIR__ . '/archive.php'; /* 建档号生成单点（与实时建�
 require_once __DIR__ . '/labels.php'; /* 姓名快照依赖 labels_doctor_now；本库也可能被脚本单独引入 */
 require_once __DIR__ . '/clinical.php'; /* 诊断密文入库：查重指纹必须按明文算，写入才加密 */
 require_once __DIR__ . '/phone.php'; /* 手机号密文入库：查重按整号盲索引比，写入时加密并建索引 */
+require_once __DIR__ . '/name.php';  /* 姓名/证件密文入库：查重按整值盲索引比（name_h），写入时加密并建索引。
+                                      * 这一行不是可选的——本文件第 264/270 行 name_h、第 283 行 name_fields、
+                                      * 第 287 行 name_index_sync 都在这里调；少了它上传直接白屏报
+                                      * "Call to undefined function name_h()"，一行数据都进不了库。 */
 
 /* ---------------- 字段别名表 ---------------- */
 function import_alias_map(): array

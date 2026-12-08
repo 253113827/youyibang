@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/webhook.php'; /* member.changed 事件需要 emit 单点 */
 require_once __DIR__ . '/phone.php'; /* 手机号盲索引：加密后模糊检索不能再用 LIKE */
+require_once __DIR__ . '/pay.php'; /* 收款方式白名单：储值/卡项落账前必须过同一套判据，不许各处再写一份 */
 /* 有医帮 - 会员储值/积分/卡项：口径唯一来源
  *
  * 为什么必须单点：储值余额是「钱」，任何一处算错、漏锁、漏记流水，账就对不上，

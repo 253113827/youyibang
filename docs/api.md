@@ -3350,3 +3350,33 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 页面
 
 接诊页保存成功后按 `fee_kept`/`rx_cleared` 提示「本次未提交中药费，按原值保留」或「处方已清空，中药/西药费按 0 计」——保存成功不等于费用被重算过。
+
+## 第七十六章　入口清单与依赖声明
+
+### `import.php?act=upload`（实测口径）
+
+上传「医生看诊信息统计表」这类流水表，响应 `result` 含：
+
+- `batch_id` / `filename` / `rows_total` / `rows_new` / `rows_dup` / `rows_invalid`；
+- `fee_new`：本次新增数据带入的费用合计（按构成列相加）；
+- `new_patients` / `matched_patients`：新建档案数与匹配到的既有档案数；
+- `extra_fields`：识别不了的列（原样存进 `extra_json`，不丢）；
+- `invalid_rows`：整行留档的异常行（缺姓名/缺日期等），带 `row_no`、`reason`、`preview`；
+- `mapping` / `headers`：字段识别结果。
+
+口径：一行原始数据都不丢——异常行留档可回看，识别不了的列进额外字段；查重按「姓名+日期+金额+诊断」指纹，加密列走盲索引（`name_h`）比对。
+
+依赖：`lib/importer.php` 必须引 `name.php`（`name_h`/`name_fields`/`name_index_sync`）与 `phone.php`。缺任何一行，上传会在**执行到那一行**时报 `Call to undefined function`，而不是在加载时报错。
+
+### `herb_archive_sync`（本次补档实测）
+
+`dry=1` 只报 `will_create`，`dry=0` 真建并返回 `created`。本次补建「杜仲」「泽泻」两味（报价表有价、字典无档案），补后 `herb_archive_sync&dry=1&scope=rx` 的 `will_create` 为 0。
+
+### 自检脚本
+
+- `scripts/t_deps.php`：函数依赖闭包自检。扫根目录页面 + `lib/` + `scripts/`，解析 require 传递闭包，报出"调用了但引不到定义"的函数。`T_DEPS_ROOT` 环境变量可指向别的目录（`verify.sh` 用它跑反向对照）。退出码 0=齐全，1=有缺。
+- `scripts/audit_anchor.php --write-if-stale`：只在「锚点落后/无文件」时补写，截尾与签名不符不补。
+
+### 导航清单
+
+`nav.php` 的 `$navItems` 是入口的单一清单。凡挂 `nav.php` 的页面必须在清单里有自己，例外只有三类且必须写理由（`account.php` 右侧独立链接、`patient_profile.php` 与 `appointment_admin.php` 子页面）。`verify.sh` 第 63 组做覆盖检查。
