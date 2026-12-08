@@ -1574,12 +1574,39 @@ case 'comm_calc': {
     $u = current_user();
     $period = trim((string)($_POST['period'] ?? ''));
     $force = !empty($_POST['force']);
+    $st = $pdo->prepare('SELECT status, basis_total, refund_total, amount_total, detail_cnt, paid_at FROM comm_settlements WHERE period=?');
+    $st->execute([$period]);
+    $old = $st->fetch() ?: null;
     try { $r = comm_calc($pdo, $period, $u['uid'], $u['username'], $force); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    /* 提成核算留痕：发钱的动作不能不留痕迹。已发放的期间被 force 重算时，重算会把状态打回草稿、
+     * 清掉 paid_at——原合计若不写进审计，发过的钱就再也对不上凭据了。 */
+    if ($old && (string)$old['status'] === 'paid' && $force) {
+        audit_write('comm_recalc_paid', 'comm', $period, ['summary' => '已发放提成重算：原合计 ' . $old['amount_total'] . ' 元（基数 ' . $old['basis_total']
+            . ' / 冲减 ' . $old['refund_total'] . ' / 明细 ' . $old['detail_cnt'] . ' 条，发放于 ' . $old['paid_at'] . '）→ 新合计 ' . $r['amount_total'] . ' 元']);
+    } else {
+        audit_write('comm_calc', 'comm', $period, ['summary' => '提成核算 ' . $period . '：' . $r['detail_cnt'] . ' 条明细，合计 ' . $r['amount_total'] . ' 元']);
+    }
     ok($r + ['stats' => comm_stats($pdo), 'settlements' => comm_list($pdo, 60)]);
 }
 case 'comm_list': {
     require_perm('comm_view');
     ok(['settlements' => comm_list($pdo, 60), 'stats' => comm_stats($pdo)]);
+}
+/* 结算单合计对明细的复算（第七十九章）：合计是明细的汇总结果，明细被删改之后合计不会自己跟着变 */
+case 'comm_selfcheck': {
+    require_perm('comm_view');
+    ok(comm_selfcheck($pdo, (int)($_GET['sample'] ?? $_POST['sample'] ?? 30)));
+}
+/* 修复：未发放的按明细重算合计（合计由明细算出，双向），已发放的只报不动 */
+case 'comm_recon_fix': {
+    require_perm('comm_edit');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    $u = current_user();
+    $r = comm_recon_fix($pdo, $dry, (int)$u['uid'], (string)$u['username']);
+    if (!$dry && $r['fixed'] > 0) {
+        audit_write('comm_recon_fix', 'comm', '0', ['summary' => '提成结算单合计重算 ' . $r['fixed'] . ' 张（按明细算出；已发放的 ' . $r['skipped'] . ' 张只报不动）']);
+    }
+    ok($r);
 }
 case 'comm_get': {
     require_perm('comm_view');
@@ -1593,6 +1620,15 @@ case 'comm_status': {
     $period = trim((string)($_POST['period'] ?? ''));
     $to = trim((string)($_POST['to'] ?? ''));
     try { $r = comm_status($pdo, $period, $to, $u['uid'], $u['username']); } catch (InvalidArgumentException $e) { fail($e->getMessage()); }
+    /* 状态流转留痕：发放是把钱定下来的动作，不写审计等于没人知道谁发的、发了多少 */
+    $amt = 0.0;
+    if ($to === 'paid') {
+        $st2 = $pdo->prepare('SELECT amount_total FROM comm_settlements WHERE period=?');
+        $st2->execute([$period]);
+        $amt = round((float)($st2->fetchColumn() ?: 0), 2);
+    }
+    audit_write('comm_status', 'comm', $period, ['summary' => '提成结算单 ' . $period . '：' . comm_status_cn($r['from']) . ' → ' . comm_status_cn($r['to'])
+        . ($to === 'paid' ? '（发放 ' . $amt . ' 元）' : '')]);
     ok($r + ['stats' => comm_stats($pdo), 'settlements' => comm_list($pdo, 60)]);
 }
 /* 导出提成明细 CSV（给财务/工资表用）：只读，不改状态 */

@@ -1947,5 +1947,42 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 67. 提成结算单：合计必须由明细算出、发放必须留痕 =="
+# 缺陷形状：结算单的五个合计字段是明细的汇总结果，却只是五个独立字段；明细被删改之后合计不会自己
+# 跟着变，而合计是发放依据——说谎就是发错钱。同一块还有两个：force 重算会把已发放的单子打回草稿、
+# 清掉 paid_at（发过的钱失去凭据），以及核算/发放动作原先**一行审计都不写**（钱动了没人知道谁动的）。
+if grep -qF 'function comm_selfcheck' lib/comm.php && grep -qF "'open_bad'" lib/comm.php && grep -qF "'paid_bad'" lib/comm.php && grep -qF "'detail_bad'" lib/comm.php; then ok "结算单合计对明细的预检在位（未发放/已发放/明细自身 三类）"; else bad "缺结算单合计复算（合计说谎无人知）"; fi
+if grep -qF 'cnt_detail' lib/comm.php && grep -qF 'cnt_person' lib/comm.php; then ok "明细条数与人数也复算（五个合计字段一次列全）"; else bad "只复算金额没复算条数/人数"; fi
+if grep -qF 'function comm_recon_fix' lib/comm.php && grep -qF '已发放的结算单，合计是既成事实，只报不动' lib/comm.php; then ok "修复跳过已发放的（钱已按那个数发出去，合计是既成事实）"; else bad "修复会改已发放的合计（等于改凭据）"; fi
+# 未发放的必须双向重算：合计是明细的函数，第七十四章同一条口径
+if grep -qF 'SET basis_total=?, refund_total=?, amount_total=?, person_cnt=?, detail_cnt=?' lib/comm.php && grep -qF "calc']['basis" lib/comm.php; then ok "未发放的按明细算出值重算（合计是明细的函数，双向）"; else bad "未发放的没按明细重算（或只补不削）"; fi
+if grep -qF "case 'comm_selfcheck'" api.php && grep -qF "case 'comm_recon_fix'" api.php && grep -A1 -F "case 'comm_recon_fix': {" api.php | grep -qF "require_perm('comm_edit')"; then ok "两个接口在位且修复挂 comm_edit（改合计要权限）"; else bad "缺接口或修复没挂权限"; fi
+if grep -qF "(string)(\$_POST['dry'] ?? \$_GET['dry'] ?? '1') !== '0'" api.php; then ok "修复接口默认 dry（看一眼不改账）"; else bad "修复接口默认就写库"; fi
+# 发放与核算必须留痕：钱动了要有痕迹，且已发放期间被重算时原合计要写进审计（重算会清掉 paid_at）
+if grep -qF "audit_write('comm_calc'" api.php && grep -qF "audit_write('comm_status'" api.php; then ok "核算与状态流转都写审计（发钱留痕）"; else bad "核算/发放不写审计（钱动了没人知道谁动的）"; fi
+if grep -qF "audit_write('comm_recalc_paid'" api.php && grep -qF '发放于 ' api.php; then ok "已发放期间被重算时原合计与发放时间进审计（重算清掉 paid_at 也不丢凭据）"; else bad "已发放期间被重算后原值无痕迹"; fi
+if grep -qF 'id="chkSum"' comm.php && grep -qF 'function commCheck' comm.php && grep -qF 'function commFix' comm.php; then ok "提成页有结算单合计核对卡片与两个按钮"; else bad "提成页看不到合计是否对得上"; fi
+if grep -qF '只重算未发放的单子' comm.php; then ok "页面写明已发放的只报不动（口径看得见）"; else bad "页面没写已发放的口径"; fi
+if grep -qF '明细金额与基数×比例不符' scripts/t_comm.php && grep -qF '已发放' scripts/t_comm.php && grep -qF '幂等' scripts/t_comm.php; then ok "行为脚本验明细金额错/已发放不动/幂等"; else bad "行为脚本缺反向情形"; fi
+if grep -qF '第七十九章' docs/architecture.md && grep -qF '第七十九章' docs/api.md && grep -qF '合计必须由明细算出' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TC=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_comm.php 2>/dev/null)
+    case "${TC:-x}" in
+        OK) ok "线上提成合计行为成立（未发放重算到相等、明细错单列、已发放不动、幂等收敛）" ;;
+        *) bad "线上提成合计行为不成立（${TC:-空}）" ;;
+    esac
+    # 口径齐全即可，不钉数字：线上结算单少，全 0 是合法的
+    CS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=comm_selfcheck" 2>/dev/null)
+    CV=$(DS="${CS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d)){ echo "NODATA"; exit; }
+        foreach(["settlements","open_bad","paid_bad","detail_bad","rows"] as $x){ if(!array_key_exists($x,$d)){ echo "SHAPE:".$x; exit; } }
+        echo "OK";' 2>/dev/null)
+    case "${CV:-x}" in
+        OK) ok "线上接口口径齐全（未发放/已发放/明细三类）" ;;
+        SHAPE:*) bad "线上接口缺字段 ${CV#SHAPE:}" ;;
+        *) bad "线上接口无数据（act 没接上）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

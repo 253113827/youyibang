@@ -3441,3 +3441,34 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 自检脚本
 
 `scripts/t_member_recon.php` 扩到十种情形（余额/积分/次数/快照 + 累计充值少记与多记、累计消费少记与多记、等级提示），输出 `OK`/`FAIL`。
+
+## 第七十九章　提成结算单合计对明细
+
+### `api.php?act=comm_selfcheck`
+
+预检，只读，挂 `comm_view`。响应：
+
+- `settlements`：结算单总数；
+- `open_bad` / `paid_bad`：未发放（draft/reviewed）/已发放（paid）结算单中合计与明细不符的张数；
+- `detail_bad`：明细自身 `amount ≠ basis×rate/100` 的条数；
+- `rows`：逐张明细（`period`/`status`/`paid_at`、`stored` 与 `calc` 的 basis/refund/amount/detail/person、`diff`）；
+- `detail_rows`：逐条明细错（`detail_id`/`person_name`/`kind`/`basis`/`rate`/`stored`/`calc`）；
+- `ok`：三类全 0。
+
+口径：合计是明细的汇总结果，差额按「明细算出 − 存的值」算。`detail_bad` 单列——明细错比合计错更根本。
+
+### `api.php?act=comm_recon_fix`
+
+修复，挂 `comm_edit`，参数 `dry`（默认 `1`）。响应 `fixed`（重算张数）、`skipped`/`skip_rows`（已发放的，带理由）、`before`（三类计数）。
+
+口径：**未发放的按明细算出值双向重算**（合计由明细算出，第七十四章同一条口径）；**已发放的只报不动**（钱已按那个数发出去，合计是既成事实）。真跑且有重算时写审计 `comm_recon_fix`。
+
+### 审计（本次补齐）
+
+- `comm_calc`：提成核算（期间、明细条数、合计）；
+- `comm_status`：状态流转（从什么到什么，发放时带金额）；
+- `comm_recalc_paid`：**已发放期间被 `force` 重算**时写，摘要含原合计/原基数/原冲减/原明细条数与发放时间，以及新合计——重算会清掉 `paid_at`，原值只能靠这条记录留痕。
+
+### 自检脚本
+
+`scripts/t_comm.php`：造 `2099-01` 未发放结算单，验合计不符报出、预检不写库、重算收敛、明细金额错单列、已发放只报不动、幂等，输出 `OK`/`FAIL`，造数自清理。

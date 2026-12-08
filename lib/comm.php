@@ -277,3 +277,90 @@ function comm_export_rows(PDO $pdo, string $period): array {
     $st->execute([$period]);
     return $st->fetchAll();
 }
+
+/* 结算单合计与明细的复算（第七十九章）。
+ * 缺陷形状：`comm_settlements` 的 basis_total/refund_total/amount_total/person_cnt/detail_cnt 是
+ * 明细的**汇总结果**，但它们只是五个独立字段，与 `comm_details` 之间没有任何强制关系。
+ * 明细被删、被改、被别的动作重建之后，合计不会自己跟着变——而合计是发放依据，
+ * 说谎就是发错钱。这类分叉不报错、不崩，只有对着明细逐条加才发现。
+ *
+ * 方向：明细是凭据、合计是结果，所以核对按「明细算出 − 存的值」算，修复时**双向重算**
+ * （合计必须等于明细算出值，这是第七十四章「合计由构成算出」的同一条口径）。
+ * 例外：已发放（paid）的单子合计只报不动——钱已经发出去了，合计是既成事实，改它等于改凭据。 */
+function comm_selfcheck(PDO $pdo, int $sample = 30): array {
+    $out = ['settlements' => 0, 'open_bad' => 0, 'paid_bad' => 0, 'detail_bad' => 0,
+            'rows' => [], 'detail_rows' => [], 'ok' => true];
+    $q = $pdo->query("SELECT s.id, s.period, s.status, s.paid_at, s.basis_total, s.refund_total, s.amount_total, s.person_cnt, s.detail_cnt,
+            IFNULL((SELECT SUM(d.basis) FROM comm_details d WHERE d.settlement_id=s.id), 0) AS sum_basis,
+            IFNULL((SELECT SUM(d.refund_basis) FROM comm_details d WHERE d.settlement_id=s.id), 0) AS sum_refund,
+            IFNULL((SELECT SUM(d.amount) FROM comm_details d WHERE d.settlement_id=s.id), 0) AS sum_amount,
+            (SELECT COUNT(*) FROM comm_details d WHERE d.settlement_id=s.id) AS cnt_detail,
+            (SELECT COUNT(DISTINCT CONCAT(d.role,'|',d.person_name)) FROM comm_details d WHERE d.settlement_id=s.id) AS cnt_person
+        FROM comm_settlements s ORDER BY s.period DESC");
+    foreach ($q->fetchAll() as $r) {
+        $out['settlements']++;
+        $diff = [
+            'basis' => round((float)$r['sum_basis'] - (float)$r['basis_total'], 2),
+            'refund' => round((float)$r['sum_refund'] - (float)$r['refund_total'], 2),
+            'amount' => round((float)$r['sum_amount'] - (float)$r['amount_total'], 2),
+            'detail' => (int)$r['cnt_detail'] - (int)$r['detail_cnt'],
+            'person' => (int)$r['cnt_person'] - (int)$r['person_cnt'],
+        ];
+        $bad = false;
+        foreach ($diff as $v) if (abs($v) > 0.01) { $bad = true; break; }
+        if (!$bad) continue;
+        if ((string)$r['status'] === 'paid') $out['paid_bad']++; else $out['open_bad']++;
+        if (count($out['rows']) < $sample) {
+            $out['rows'][] = ['settlement_id' => (int)$r['id'], 'period' => (string)$r['period'], 'status' => (string)$r['status'],
+                'paid_at' => (string)($r['paid_at'] ?? ''),
+                'stored' => ['basis' => round((float)$r['basis_total'], 2), 'refund' => round((float)$r['refund_total'], 2),
+                    'amount' => round((float)$r['amount_total'], 2), 'detail' => (int)$r['detail_cnt'], 'person' => (int)$r['person_cnt']],
+                'calc' => ['basis' => round((float)$r['sum_basis'], 2), 'refund' => round((float)$r['sum_refund'], 2),
+                    'amount' => round((float)$r['sum_amount'], 2), 'detail' => (int)$r['cnt_detail'], 'person' => (int)$r['cnt_person']],
+                'diff' => $diff];
+        }
+    }
+    /* 明细自身：金额必须等于基数×比例（阶梯已在核算时取档，这里只复算乘除）。明细错比合计错更根本，
+     * 因为合计是它算出来的——明细错了，合计即使"等于明细"也是错的。 */
+    $q = $pdo->query("SELECT d.id, d.settlement_id, d.period, d.role, d.person_name, d.kind, d.basis, d.rate, d.amount
+        FROM comm_details d ORDER BY d.id DESC");
+    foreach ($q->fetchAll() as $r) {
+        $calc = round((float)$r['basis'] * (float)$r['rate'] / 100, 2);
+        $got = round((float)$r['amount'], 2);
+        if (abs($calc - $got) <= 0.01) continue;
+        $out['detail_bad']++;
+        if (count($out['detail_rows']) < $sample) {
+            $out['detail_rows'][] = ['detail_id' => (int)$r['id'], 'settlement_id' => (int)$r['settlement_id'],
+                'period' => (string)$r['period'], 'role' => (string)$r['role'], 'person_name' => (string)$r['person_name'],
+                'kind' => (string)$r['kind'], 'basis' => round((float)$r['basis'], 2), 'rate' => (float)$r['rate'],
+                'stored' => $got, 'calc' => $calc, 'diff' => round($calc - $got, 2)];
+        }
+    }
+    $out['ok'] = $out['open_bad'] === 0 && $out['paid_bad'] === 0 && $out['detail_bad'] === 0;
+    return $out;
+}
+
+/* 修复：只重算未发放（draft/reviewed）的单子，已发放的一律只报不动。
+ * 合计由明细算出——这是第七十四章「合计由构成算出」的同一条口径，所以这里是双向重算，
+ * 不是第七十七章那种"只补不削"：明细是凭据，合计只是它算出来的结果，结果错了就该改成对的。
+ * 已发放的不同：钱已经按那个数发出去了，合计是既成事实，改它会让人以为发错了钱。 */
+function comm_recon_fix(PDO $pdo, bool $dry = true, int $uid = 0, string $uname = 'system'): array {
+    $r = comm_selfcheck($pdo, 500);
+    $fixed = 0; $skip = [];
+    foreach ($r['rows'] as $row) {
+        if ((string)$row['status'] === 'paid') { $skip[] = ['period' => $row['period'], 'why' => '已发放的结算单，合计是既成事实，只报不动']; continue; }
+        if ($dry) { $fixed++; continue; }
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare('UPDATE comm_settlements SET basis_total=?, refund_total=?, amount_total=?, person_cnt=?, detail_cnt=? WHERE id=?')
+                ->execute([$row['calc']['basis'], $row['calc']['refund'], $row['calc']['amount'], $row['calc']['person'], $row['calc']['detail'], (int)$row['settlement_id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+        $fixed++;
+    }
+    return ['dry' => $dry, 'fixed' => $fixed, 'skipped' => count($skip), 'skip_rows' => array_slice($skip, 0, 20),
+            'before' => ['open_bad' => $r['open_bad'], 'paid_bad' => $r['paid_bad'], 'detail_bad' => $r['detail_bad']]];
+}

@@ -111,6 +111,19 @@ $curPeriod = date('Y-m');
   </div>
 
   <div class="card">
+    <h3>🧾 结算单合计核对<span class="sp"></span>
+      <span class="hint" style="font-weight:400">合计必须由明细算出：明细被删改之后合计不会自己跟着变，而合计是发放依据</span></h3>
+    <div class="hint" id="chkSum">加载中…</div>
+    <div class="frow">
+      <button class="btn ghost" onclick="commCheck()">先看要修哪些</button>
+      <?php if ($canEdit): ?>
+      <button class="btn" onclick="commFix(false)">按明细重算合计</button>
+      <?php endif; ?>
+      <span class="hint">只重算未发放的单子；已发放的合计是既成事实，只报不动（钱已经按那个数发出去了）。</span>
+    </div>
+  </div>
+
+  <div class="card">
     <h3>⚙️ 提成规则<span class="sp"></span>
       <span class="hint" style="font-weight:400">同一项目同一角色只有一条规则；配了阶梯则按阶梯取档（按毛额业绩取档）</span></h3>
     <div id="rulesBox"><div class="empty">加载中…</div></div>
@@ -263,9 +276,38 @@ async function loadAll(){
     const sel = document.getElementById('nKind');
     if (sel && !sel.options.length) sel.innerHTML = Object.keys(KINDS).map(k => '<option value="' + k + '">' + KINDS[k] + '</option>').join('');
     renderKpis(); renderList(); renderRules();
+    commCheck();
     /* 深链：comm.php?period=2026-11 直接打开该期间明细（便于分享/核对） */
     const qp = new URLSearchParams(location.search).get('period');
     if (qp) openDetail(qp);
+  } catch (e) { msg(e.message, false); }
+}
+/* 结算单合计核对：合计是明细的汇总结果，明细被删改之后合计不会自己跟着变。
+   为什么放在提成页：合计是发放依据，说错了就是发错钱，而"对不对"只有对着明细逐条加才知道。 */
+async function commCheck(){
+  try {
+    const j = await api('comm_selfcheck');
+    const box = document.getElementById('chkSum');
+    if (!box) return;
+    const bad = (j.open_bad || 0) + (j.paid_bad || 0) + (j.detail_bad || 0);
+    let h = bad ? ('<span style="color:#c0392b">有 ' + bad + ' 项不符</span>') : '<span style="color:#00b578">合计与明细一致</span>';
+    h += ' 结算单 ' + (j.settlements || 0) + ' 张；未发放不符 ' + (j.open_bad || 0) + ' · 已发放不符 ' + (j.paid_bad || 0) + ' · 明细金额错 ' + (j.detail_bad || 0);
+    (j.rows || []).slice(0, 6).forEach(function (x) {
+      h += '<br>' + ESC(x.period) + '（' + ESC(x.status) + '）：明细算出合计 ' + x.calc.amount + ' 元 / 明细 ' + x.calc.detail + ' 条，单上记 '
+        + x.stored.amount + ' 元 / ' + x.stored.detail + ' 条';
+    });
+    (j.detail_rows || []).slice(0, 4).forEach(function (x) {
+      h += '<br>明细 #' + x.detail_id + '（' + ESC(x.person_name) + ' ' + ESC(x.kind) + '）：基数 ' + x.basis + ' × ' + x.rate + '% 应得 ' + x.calc + ' 元，记 ' + x.stored + ' 元';
+    });
+    box.innerHTML = h;
+  } catch (e) { msg(e.message, false); }
+}
+async function commFix(dry){
+  try {
+    if (!dry && !confirm('按明细重算未发放结算单的合计？（已发放的不动，只报数）')) return;
+    const j = await api('comm_recon_fix', { dry: dry ? 1 : 0 });
+    msg((dry ? '将重算 ' : '已重算 ') + (j.fixed || 0) + ' 张结算单合计（已发放的 ' + (j.skipped || 0) + ' 张只报不动）', true);
+    commCheck(); loadAll();
   } catch (e) { msg(e.message, false); }
 }
 loadAll();
