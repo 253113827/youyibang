@@ -1984,5 +1984,45 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 68. 理疗执行次数：计数对留痕，补计数不塞假动作 =="
+# 缺陷形状：`therapy_orders.used_times` 是计数，`therapy_logs` 是逐笔留痕（每条 execute 记了变动后次数、
+# 撤销占同一个 seq）。两者靠写路径维护，绕过留痕改次数不报错——只是剩余次数、按剩余次数算的退费、
+# 卡项负债一起错。同一块还有两个不对称：`therapy_logs.action` 枚举里**没有 adjust**，所以补计数不能
+# 塞一条假 execute（会把次数算多）；以及同一 seq 出现两条 execute（撤销后序号被复用）时净次数虚高，
+# 拿它当依据补计数等于把错抄上去。
+if grep -qF 'function therapy_selfcheck' lib/therapy.php && grep -qF "'cnt_lt_trace'" lib/therapy.php && grep -qF "'cnt_gt_trace'" lib/therapy.php && grep -qF "'seq_bad'" lib/therapy.php; then ok "执行单次数对留痕的预检在位（少记/多记/序号重复 三类）"; else bad "缺理疗次数复算（次数说谎无人知）"; fi
+if grep -qF "l.action='execute'" lib/therapy.php && grep -qF "r.action='revoke' AND r.seq=l.seq" lib/therapy.php; then ok "净次数按留痕算且排除已撤销的（撤销占同一 seq）"; else bad "净次数没排除撤销留痕（撤销过的次数会被算成执行）"; fi
+if grep -qF 'last_after' lib/therapy.php && grep -qF "'snap_diff'" lib/therapy.php; then ok "留痕快照与卡上次数比对（绕过留痕改次数能被揭出来）"; else bad "只比净次数没比快照（改次数又补留痕看不出来）"; fi
+if grep -qF 'function therapy_recon_fix' lib/therapy.php && grep -qF '次数比留痕多（留痕丢了），只报不动' lib/therapy.php; then ok "修复只补不削（留痕少的一侧只报不动）"; else bad "修复会削次数（等于替客户把用掉的次数还回去）"; fi
+# 序号重复的执行单必须跳过：净次数虚高，拿它补计数等于把错抄上去
+if grep -qF '序号重复（撤销后序号被复用），留痕净次数不可信，只报不动' lib/therapy.php && grep -qF 'GROUP BY order_id, seq HAVING COUNT(*)>1' lib/therapy.php; then ok "序号重复的执行单跳过修复（净次数不可信）"; else bad "序号重复时仍拿虚高的净次数补计数"; fi
+# 反向对照：补计数不往凭据里塞假动作——修复段里不许出现 INSERT INTO therapy_logs
+if sed -n '/^function therapy_recon_fix/,/^}/p' lib/therapy.php | grep -q 'INSERT INTO therapy_logs'; then bad "补计数往留痕里塞了假动作（action 枚举没有 adjust）"; else ok "补计数只改计数、不往留痕里塞假动作"; fi
+if grep -qF 'UPDATE therapy_orders SET used_times=?' lib/therapy.php && grep -qF "in_array((string)\$o['status'], ['void', 'expired'], true)" lib/therapy.php; then ok "补记只动次数与状态，不碰已作废/已过期"; else bad "补记会覆盖作废/过期状态"; fi
+if grep -qF "case 'therapy_selfcheck'" api.php && grep -qF "case 'therapy_recon_fix'" api.php && grep -A1 -F "case 'therapy_recon_fix': {" api.php | grep -qF "require_perm('therapy_edit')"; then ok "两个接口在位且修复挂 therapy_edit（改次数要权限）"; else bad "缺接口或修复没挂权限"; fi
+if grep -qF "audit_write('therapy_recon_fix'" api.php; then ok "补记写审计（凭据一个字没动，修正只能靠审计留痕）"; else bad "补记不写审计（次数动了没人知道谁动的）"; fi
+if grep -qF 'id="trcSum"' therapy.php && grep -qF 'function trcCheck' therapy.php && grep -qF 'function trcFix' therapy.php; then ok "理疗页有次数核对卡片与两个按钮"; else bad "理疗页看不到次数是否对得上"; fi
+if grep -qF '补计数不往留痕里塞假动作' therapy.php; then ok "页面写明口径（次数是计数、留痕是凭据）"; else bad "页面没写口径"; fi
+if grep -qF '留痕条数' scripts/t_therapy.php && grep -qF '序号重复' scripts/t_therapy.php && grep -qF '幂等' scripts/t_therapy.php; then ok "行为脚本验留痕条数不变/序号重复只报不动/幂等"; else bad "行为脚本缺反向情形"; fi
+if grep -qF '第八十章' docs/architecture.md && grep -qF '第八十章' docs/api.md && grep -qF '补计数不往凭据里塞假动作' README.md; then ok "架构/接口/清单三处文档都写了本章"; else bad "文档缺本章（架构或接口或清单）"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    TT=$(/www/server/php/82/bin/php /www/wwwroot/youyibang.com/scripts/t_therapy.php 2>/dev/null)
+    case "${TT:-x}" in
+        OK) ok "线上理疗次数行为成立（补到留痕净次数且留痕条数不变、多记不动、序号重复不动、幂等收敛）" ;;
+        *) bad "线上理疗次数行为不成立（${TT:-空}）" ;;
+    esac
+    # 口径齐全即可，不钉数字：线上执行单少，全 0 是合法的
+    TS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=therapy_selfcheck" 2>/dev/null)
+    TV=$(DS="${TS}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d)){ echo "NODATA"; exit; }
+        foreach(["orders","cnt_lt_trace","cnt_gt_trace","snap_diff","seq_bad","rows","seq_rows"] as $x){ if(!array_key_exists($x,$d)){ echo "SHAPE:".$x; exit; } }
+        echo "OK";' 2>/dev/null)
+    case "${TV:-x}" in
+        OK) ok "线上接口口径齐全（少记/多记/快照/序号 四类）" ;;
+        SHAPE:*) bad "线上接口缺字段 ${TV#SHAPE:}" ;;
+        *) bad "线上接口无数据（act 没接上）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

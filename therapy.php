@@ -161,6 +161,12 @@ $today = date('Y-m-d');
       <span class="dim" style="font-size:12px;color:#8a939b">不填关键词 = 看当天有执行/开单的流水</span>
     </div>
     <div id="orderBox"><div class="empty">加载中…</div></div>
+    <div class="hint" id="trcSum" style="margin-top:10px">加载中…</div>
+    <div class="filters" style="margin-top:6px">
+      <button class="btn sm ghost" onclick="trcCheck()">先看要修哪些</button>
+      <?php if ($canEdit): ?><button class="btn sm" onclick="trcFix(false)">按留痕补记次数</button><?php endif; ?>
+      <span class="dim" style="font-size:12px;color:#8a939b">次数是计数、留痕是凭据：只把计数补到留痕净次数，留痕少的一侧只报不动（补计数不往留痕里塞假动作）</span>
+    </div>
   </div>
 
   <div class="card" id="detailCard" style="display:none">
@@ -196,6 +202,36 @@ async function api(action, data) {
   return j;
 }
 const stPill = s => '<span class="pill st-' + esc(s) + '">' + esc(ST[s] || s) + '</span>';
+/* 执行次数对留痕的核对：次数是计数、留痕是凭据（每条 execute 记了变动后次数、撤销占同一个 seq）。
+   为什么放在执行单页：次数错了，剩余次数、卡项负债、按剩余次数算的退费金额一起错，而且不报错。
+   为什么补计数不往留痕里塞假动作：留痕的 action 枚举里没有 adjust，塞 execute 会把次数算多。 */
+async function trcCheck() {
+  const box = document.getElementById('trcSum');
+  if (!box) return;
+  try {
+    const j = await api('therapy_selfcheck');
+    const bad = (j.cnt_lt_trace || 0) + (j.cnt_gt_trace || 0) + (j.snap_diff || 0) + (j.seq_bad || 0);
+    let h = bad ? ('<span style="color:#c0392b">有 ' + bad + ' 项不符</span>') : '<span style="color:#00b578">次数与留痕一致</span>';
+    h += ' 执行单 ' + (j.orders || 0) + ' 张；次数少记 ' + (j.cnt_lt_trace || 0) + '（差 ' + (j.delta || 0) + ' 次）· 次数多记 '
+      + (j.cnt_gt_trace || 0) + ' · 快照不符 ' + (j.snap_diff || 0) + ' · 序号重复 ' + (j.seq_bad || 0);
+    (j.rows || []).slice(0, 6).forEach(x => {
+      h += '<br>执行单 #' + x.order_id + '（' + esc(x.procedure_name) + '）：留痕净次数 ' + x.net_exec + ' / 卡上记 ' + x.times_used + '/' + x.times_total;
+    });
+    (j.seq_rows || []).slice(0, 4).forEach(x => {
+      h += '<br>执行单 #' + x.order_id + ' 第 ' + x.seq + ' 次划扣有 ' + x.n + ' 条留痕（序号被复用，撤销后不该再占同一个号）';
+    });
+    box.innerHTML = h;
+  } catch (e) { box.textContent = '核对失败：' + e.message; }
+}
+async function trcFix(dry) {
+  try {
+    if (!dry && !confirm('按留痕给执行单补记次数？（只补不削，留痕少的一侧只报不动）')) return;
+    const j = await api('therapy_recon_fix', { dry: dry ? 1 : 0 });
+    msg((dry ? '将补记 ' : '已补记 ') + (j.fixed || 0) + ' 张执行单次数 +' + (j.delta || 0) + ' 次（留痕少的一侧 ' + (j.skipped || 0) + ' 张只报不动）', true);
+    trcCheck(); boot();
+  } catch (e) { msg(e.message, false); }
+}
+
 const ostPill = s => '<span class="pill ost-' + esc(s) + '">' + esc(OST[s] || s) + '</span>';
 
 function switchTab(t) {
@@ -591,7 +627,7 @@ if (QS.get('tab') === 'order' || QS.get('order')) switchTab('order');
  * 不必每次都去点日期选择器。日期格式不对就当没传，不把页面搞成空白。 */
 const qd = QS.get('day');
 if (qd && /^\d{4}-\d{2}-\d{2}$/.test(qd)) document.getElementById('day').value = qd;
-boot().then(() => { if (QS.get('order')) openOrderDetail(QS.get('order')); });
+boot().then(() => { trcCheck(); if (QS.get('order')) openOrderDetail(QS.get('order')); });
 </script>
 </body>
 </html>

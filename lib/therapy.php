@@ -386,3 +386,102 @@ function therapy_stats(PDO $pdo, string $date): array {
     $r['due_total'] = $due;
     return $r;
 }
+
+/* 执行次数与留痕的复算（第八十章）。
+ * 缺陷形状：`therapy_orders.used_times` 是「已划扣几次」这个事实的**计数**，而 `therapy_logs` 是
+ * 逐笔留痕（每次 execute 记 used_after、撤销记 revoke 并占用同一个 seq）。两者靠写路径维护，
+ * 任何绕过 `therapy_write_log()` 的动作（历史导入、手工改库、脚本补数、批量修数）都会让它们分叉，
+ * 而且不报错——只是剩余次数、卡项负债、按剩余次数算的退费金额一起错。
+ *
+ * 留痕比次数更可信：它有 seq（撤销后空号不复用）、有 used_after（每一步的变动后次数），
+ * 所以核对按「留痕净次数 − 卡上的次数」算方向，和会员卡项同一条口径（第七十七章）。
+ *
+ * 补记的方向要注意一处不对称：会员流水里可以塞一条 0 元 adjust，理疗留痕的 action 枚举里
+ * **没有 adjust**（create/execute/revoke/void/expire）。硬塞一条 execute 会把次数算多，塞 revoke
+ * 又要配一对，所以补计数时**不往凭据里塞假动作**——留痕是凭据、次数是计数，补的是计数，
+ * 凭据一个字没动。这次修正靠审计留痕（api 层写 audit），不靠 therapy_logs。 */
+function therapy_selfcheck(PDO $pdo, int $sample = 20): array {
+    $out = ['orders' => 0, 'cnt_lt_trace' => 0, 'cnt_gt_trace' => 0, 'snap_diff' => 0, 'seq_bad' => 0,
+            'delta' => 0, 'rows' => [], 'seq_rows' => [], 'ok' => true];
+    $q = $pdo->query("SELECT o.id, o.patient_id, o.procedure_name, o.total_times, o.used_times, o.status,
+            (SELECT COUNT(*) FROM therapy_logs l WHERE l.order_id=o.id AND l.action='execute'
+                AND NOT EXISTS (SELECT 1 FROM therapy_logs r WHERE r.order_id=o.id AND r.action='revoke' AND r.seq=l.seq)) AS net_exec,
+            (SELECT COUNT(*) FROM therapy_logs l WHERE l.order_id=o.id AND l.action='execute') AS all_exec,
+            (SELECT COUNT(*) FROM therapy_logs l WHERE l.order_id=o.id AND l.action='revoke') AS revokes,
+            (SELECT used_after FROM therapy_logs l WHERE l.order_id=o.id ORDER BY l.id DESC LIMIT 1) AS last_after,
+            (SELECT action FROM therapy_logs l WHERE l.order_id=o.id ORDER BY l.id DESC LIMIT 1) AS last_action
+        FROM therapy_orders o");
+    foreach ($q->fetchAll() as $r) {
+        $out['orders']++;
+        $tu = (int)$r['used_times'];
+        $net = (int)$r['net_exec'];
+        $row = ['order_id' => (int)$r['id'], 'patient_id' => (int)$r['patient_id'], 'procedure_name' => (string)$r['procedure_name'],
+                'total_times' => (int)$r['total_times'], 'times_used' => $tu, 'net_exec' => $net,
+                'all_exec' => (int)$r['all_exec'], 'revokes' => (int)$r['revokes'], 'status' => (string)$r['status'],
+                'diff' => $net - $tu];
+        $hit = false;
+        if ($net > $tu) { $out['cnt_lt_trace']++; $out['delta'] += ($net - $tu); $hit = true; }
+        elseif ($net < $tu) { $out['cnt_gt_trace']++; $hit = true; }
+        /* 快照：最后一条留痕的 used_after 必须等于卡上的次数。次数对得上但快照对不上，
+         * 说明有人改了次数又补了留痕（或改了留痕没改次数）——只看净次数看不出来。 */
+        if ((int)$r['last_after'] !== $tu) {
+            $out['snap_diff']++;
+            $hit = true;
+            $row['last_after'] = (int)$r['last_after'];
+            $row['last_action'] = (string)($r['last_action'] ?? '');
+        }
+        if ($hit && count($out['rows']) < $sample) $out['rows'][] = $row;
+    }
+    /* 留痕自身：同一执行单同一 seq 出现两条 execute，说明撤销后序号被复用——留痕会互相覆盖，
+     * 之后按 seq 复算全错。这一类只报不动（改哪条都可能错，要人看）。 */
+    $q = $pdo->query("SELECT order_id, seq, COUNT(*) n FROM therapy_logs WHERE action='execute' GROUP BY order_id, seq HAVING COUNT(*)>1");
+    foreach ($q->fetchAll() as $r) {
+        $out['seq_bad']++;
+        if (count($out['seq_rows']) < $sample) $out['seq_rows'][] = ['order_id' => (int)$r['order_id'], 'seq' => (int)$r['seq'], 'n' => (int)$r['n']];
+    }
+    $out['ok'] = $out['cnt_lt_trace'] === 0 && $out['cnt_gt_trace'] === 0 && $out['snap_diff'] === 0 && $out['seq_bad'] === 0;
+    return $out;
+}
+
+/* 修复：只补不削，与会员卡项同一条口径。
+ * 补的方向是把计数补到留痕净次数；次数比留痕多的（留痕丢了）只报不动——留痕少一条可能是撤销、
+ * 也可能是留痕被删，代码判不了，减次数等于替客户把用掉的次数还回去。
+ * 状态跟着次数走（用满即 used），但不碰已作废（void）与已过期（expired）——那是别的动作定下的事实。 */
+function therapy_recon_fix(PDO $pdo, bool $dry = true, int $uid = 0, string $uname = 'system'): array {
+    $r = therapy_selfcheck($pdo, 500);
+    $fixed = 0; $delta = 0; $skip = [];
+    /* 序号重复的执行单：同一 seq 两条 execute，净次数会多算一条，拿它当依据补计数等于把错抄上去。
+     * 先按全库查出这批 id（不受 sample 限制），一律只报不动。 */
+    $badSeq = [];
+    $q = $pdo->query("SELECT DISTINCT order_id FROM therapy_logs WHERE action='execute' GROUP BY order_id, seq HAVING COUNT(*)>1");
+    foreach ($q->fetchAll() as $x) $badSeq[(int)$x['order_id']] = true;
+    foreach ($r['rows'] as $row) {
+        if (isset($badSeq[(int)$row['order_id']])) {
+            $skip[] = ['order_id' => $row['order_id'], 'why' => '序号重复（撤销后序号被复用），留痕净次数不可信，只报不动'];
+            continue;
+        }
+        if ((int)$row['diff'] <= 0) { $skip[] = ['order_id' => $row['order_id'], 'why' => '次数比留痕多（留痕丢了），只报不动']; continue; }
+        $new = (int)$row['net_exec'];
+        if ($dry) { $fixed++; $delta += (int)$row['diff']; continue; }
+        $pdo->beginTransaction();
+        try {
+            $st = $pdo->prepare('SELECT * FROM therapy_orders WHERE id=? FOR UPDATE');
+            $st->execute([(int)$row['order_id']]);
+            $o = $st->fetch();
+            if (!$o) { $pdo->rollBack(); continue; }
+            $status = $new >= (int)$o['total_times'] ? 'used'
+                : (in_array((string)$o['status'], ['void', 'expired'], true) ? (string)$o['status'] : 'active');
+            $pdo->prepare('UPDATE therapy_orders SET used_times=?, status=? WHERE id=?')
+                ->execute([$new, $status, (int)$row['order_id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+        $fixed++; $delta += (int)$row['diff'];
+    }
+    return ['dry' => $dry, 'fixed' => $fixed, 'delta' => $delta, 'skipped' => count($skip),
+            'skip_rows' => array_slice($skip, 0, 20),
+            'before' => ['cnt_lt_trace' => $r['cnt_lt_trace'], 'cnt_gt_trace' => $r['cnt_gt_trace'],
+                'snap_diff' => $r['snap_diff'], 'seq_bad' => $r['seq_bad']]];
+}

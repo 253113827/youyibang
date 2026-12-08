@@ -6780,6 +6780,24 @@ case 'therapy_order_list': {
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
     ok(['date' => $date, 'rows' => therapy_orders_of_day($pdo, $date)]);
 }
+/* 执行次数对留痕的复算（第八十章）：次数是计数、留痕是凭据，绕过留痕改次数不会报错，只会让剩余次数说谎 */
+case 'therapy_selfcheck': {
+    require_perm('therapy_view');
+    ok(therapy_selfcheck($pdo, (int)($_GET['sample'] ?? $_POST['sample'] ?? 20)));
+}
+/* 修复：只补不削，补的方向是把计数补到留痕净次数；留痕少的那一侧只报不动。
+ * 补计数不往留痕里塞假动作（action 枚举没有 adjust），修正靠审计留痕。 */
+case 'therapy_recon_fix': {
+    require_perm('therapy_edit');
+    $dry = (string)($_POST['dry'] ?? $_GET['dry'] ?? '1') !== '0';
+    $u = current_user();
+    $r = therapy_recon_fix($pdo, $dry, (int)$u['uid'], (string)$u['username']);
+    if (!$dry && $r['fixed'] > 0) {
+        audit_write('therapy_recon_fix', 'therapy', '0', ['summary' => '理疗执行次数补记 ' . $r['fixed'] . ' 张（补到留痕净次数 +' . $r['delta']
+            . ' 次；留痕少的一侧 ' . $r['skipped'] . ' 张只报不动）']);
+    }
+    ok($r);
+}
 case 'therapy_patient_orders': {
     require_perm('therapy_view');
     $pid = (int)($_GET['patient_id'] ?? 0);

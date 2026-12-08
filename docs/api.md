@@ -3472,3 +3472,30 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 自检脚本
 
 `scripts/t_comm.php`：造 `2099-01` 未发放结算单，验合计不符报出、预检不写库、重算收敛、明细金额错单列、已发放只报不动、幂等，输出 `OK`/`FAIL`，造数自清理。
+
+## 第八十章　理疗执行次数对留痕
+
+### `api.php?act=therapy_selfcheck`
+
+预检，只读，挂 `therapy_view`。响应：
+
+- `orders`：执行单总数；
+- `cnt_lt_trace` / `cnt_gt_trace`：次数少于/多于留痕净次数的张数；
+- `snap_diff`：最后一条留痕的 `used_after` 与卡上次数不符的张数（抓「绕过留痕改次数」）；
+- `seq_bad`：同一 `seq` 出现多条 `execute` 的条数（撤销后序号被复用，留痕自身坏了）；
+- `delta`：少记一侧的合计差额（次）；
+- `rows`：逐张差异（`order_id`/`patient_id`/`procedure_name`/`total_times`/`times_used`/`net_exec`/`all_exec`/`revokes`/`status`/`diff`，快照不符时另带 `last_after`/`last_action`）；
+- `seq_rows`：逐条序号重复（`order_id`/`seq`/`n`）；
+- `ok`：四类全 0。
+
+口径：净次数按「`execute` 且同 seq 无 `revoke`」算；差额按「留痕净次数 − 卡上次数」算方向。
+
+### `api.php?act=therapy_recon_fix`
+
+修复，挂 `therapy_edit`，参数 `dry`（默认 `1`）。响应 `fixed`（补记张数）、`delta`（补的次）、`skipped`/`skip_rows`（只报不动的，带理由）、`before`（四类计数）。
+
+口径：**只补不削**——`diff>0` 的补到留痕净次数，`diff<=0` 的只报不动（留痕少的一侧判不了是撤销还是被删）；**序号重复的执行单跳过**（净次数不可信）；补记只改 `used_times` 与状态，状态不覆盖 `void`/`expired`；**不往 `therapy_logs` 里塞假动作**（`action` 枚举没有 `adjust`），修正靠审计留痕。真跑且有补记时写审计 `therapy_recon_fix`。
+
+### 自检脚本
+
+`scripts/t_therapy.php`：造四种情形（次数少记补到留痕净次数且留痕条数不变、次数多记只报不动、序号重复只报不动、幂等收敛），输出 `OK`/`FAIL`，造数在 `finally` 自清理。
