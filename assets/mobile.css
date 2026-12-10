@@ -1,0 +1,62 @@
+/* 有医帮 · 通用移动端兜底层（阶段二第 8 项）
+ * 只在小屏生效，桌面布局零影响。解决四类共性问题：
+ * 1) 宽表格被挤成竖排单字 → 外层横向滚动
+ * 2) 输入框字号 <16px 触发 iOS 聚焦缩放 → 统一 16px
+ * 3) 触控目标过小 → 按钮/链接最小高度
+ * 4) 弹窗在窄屏溢出 → 最大宽高约束 + 可滚动
+ * 页面专属断点（如三栏工作台）另见 mobile-3col.css。
+ */
+@media (max-width: 760px) {
+  html { -webkit-text-size-adjust: 100%; }
+  body { font-size: 15px; }
+
+  /* 输入控件：16px 防 iOS 自动放大；宽屏保持原样 */
+  input, select, textarea { font-size: 16px; }
+
+  /* 宽表格：横向滚动，保留表头可读性 */
+  table.dt, table.items, table.tbl, table.list, table.ptable, table.t, table.difft {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  table.dt > thead, table.items > thead, table.tbl > thead, table.list > thead,
+  table.ptable > thead, table.t > thead, table.difft > thead,
+  table.dt > tbody, table.items > tbody, table.tbl > tbody, table.list > tbody,
+  table.ptable > tbody, table.t > tbody, table.difft > tbody {
+    display: table;
+    width: max-content;
+    min-width: 100%;
+    table-layout: auto;
+  }
+
+  /* 触控目标 */
+  button, .btn, a.btn { min-height: 40px; }
+  .btn.sm, button.sm { min-height: 34px; }
+
+  /* 弹窗：限宽限高，内容可滚，避免溢出屏幕 */
+  .modal, .dialog, .pop, .popup, .mask > .box, .modal-mask > .box {
+    max-width: calc(100vw - 24px) !important;
+    max-height: calc(100vh - 60px) !important;
+    overflow-y: auto;
+  }
+
+  /* 导航：允许横向滚动，避免挤压换行成两行 */
+  .navbar { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .navbar a, .navbar span { white-space: nowrap; }
+
+  /* 卡片内边距收紧，给内容更多宽度 */
+  .card { padding: 12px; }
+
+  /* 页面自带卡片化布局的表格（标记 mtcard）：不套用上面的横向滚动策略，
+     否则 tbody 被改回 table 会破坏行卡片。必须放在通用规则之后以保证同特异性时覆盖。
+     卡片化规则在此完整实现一遍：页面自带规则往往只在 ≤640px 生效，而本层是 ≤760px，
+     若只隐藏表头不改行，641-760px 区间会出现「无表头的横向表格」。 */
+  table.mtcard { overflow-x: visible; }
+  table.mtcard > thead { display: none; }
+  table.mtcard > tbody { display: block; width: auto; min-width: 0; table-layout: auto; }
+  table.mtcard > tbody > tr { display: block; background: #fff; border-radius: 10px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0, 0, 0, .05); padding: 8px 10px; }
+  table.mtcard > tbody > tr > td { display: flex; justify-content: space-between; align-items: baseline; white-space: normal; border: 0; padding: 4px 0; border-bottom: 1px dashed #f2f2f2; }
+  table.mtcard > tbody > tr > td:last-child { border-bottom: 0; }
+  table.mtcard > tbody > tr > td::before { content: attr(data-l); color: #99a1ad; font-size: 12px; flex: none; margin-right: 10px; }
+}

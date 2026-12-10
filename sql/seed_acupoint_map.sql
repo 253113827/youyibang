@@ -1,0 +1,59 @@
+-- 穴位人体示意图坐标种子（55 条标准穴位里可定位的 54 条；阿是穴无固定位置、不画）
+-- 格式 map_pos = 'F:横%,纵%'（正面）或 'B:横%,纵%'（背面），百分比基于 100×100 的人体轮廓示意框（纵向按 1.8 拉伸，成品是 7.5 头身）。
+-- 幂等：坐标属系统数据、不由医生改，复跑直接覆盖（按 name 定位，不新增行）。
+-- 口径：双侧穴（多数四肢/躯干穴）只标一侧示意，图上不画对称点；示意位置按体表分区近似，不追解剖精度。
+
+UPDATE `acupoints` SET `map_pos` = 'F:50,1.4' WHERE `name`='百会';
+UPDATE `acupoints` SET `map_pos` = 'F:56,0.4' WHERE `name`='四神聪';
+UPDATE `acupoints` SET `map_pos` = 'F:50,7.2' WHERE `name`='印堂';
+UPDATE `acupoints` SET `map_pos` = 'F:44.5,7.2' WHERE `name`='太阳';
+UPDATE `acupoints` SET `map_pos` = 'F:52.5,8.2' WHERE `name`='迎香';
+UPDATE `acupoints` SET `map_pos` = 'F:52.5,10.4' WHERE `name`='地仓';
+UPDATE `acupoints` SET `map_pos` = 'F:50,9.7' WHERE `name`='水沟';
+UPDATE `acupoints` SET `map_pos` = 'F:50,15.9' WHERE `name`='膻中';
+UPDATE `acupoints` SET `map_pos` = 'F:57,18.2' WHERE `name`='期门';
+UPDATE `acupoints` SET `map_pos` = 'F:50,20.0' WHERE `name`='中脘';
+UPDATE `acupoints` SET `map_pos` = 'F:54,24.3' WHERE `name`='天枢';
+UPDATE `acupoints` SET `map_pos` = 'F:50,27.7' WHERE `name`='气海';
+UPDATE `acupoints` SET `map_pos` = 'F:50,31.0' WHERE `name`='关元';
+UPDATE `acupoints` SET `map_pos` = 'F:30.5,25.4' WHERE `name`='曲池';
+UPDATE `acupoints` SET `map_pos` = 'F:29,25.4' WHERE `name`='尺泽';
+UPDATE `acupoints` SET `map_pos` = 'F:27,25.4' WHERE `name`='少海';
+UPDATE `acupoints` SET `map_pos` = 'F:29,29.6' WHERE `name`='手三里';
+UPDATE `acupoints` SET `map_pos` = 'F:28,33.8' WHERE `name`='内关';
+UPDATE `acupoints` SET `map_pos` = 'F:28,36.2' WHERE `name`='列缺';
+UPDATE `acupoints` SET `map_pos` = 'F:28.5,38.0' WHERE `name`='太渊';
+UPDATE `acupoints` SET `map_pos` = 'F:27,38.0' WHERE `name`='大陵';
+UPDATE `acupoints` SET `map_pos` = 'F:25.8,38.4' WHERE `name`='神门';
+UPDATE `acupoints` SET `map_pos` = 'F:24,44.0' WHERE `name`='少商';
+UPDATE `acupoints` SET `map_pos` = 'F:39.5,58.2' WHERE `name`='阳陵泉';
+UPDATE `acupoints` SET `map_pos` = 'F:39.5,62.9' WHERE `name`='足三里';
+UPDATE `acupoints` SET `map_pos` = 'F:39.5,68.9' WHERE `name`='丰隆';
+UPDATE `acupoints` SET `map_pos` = 'F:39.5,72.4' WHERE `name`='悬钟';
+UPDATE `acupoints` SET `map_pos` = 'F:43,55.8' WHERE `name`='血海';
+UPDATE `acupoints` SET `map_pos` = 'F:43,59.4' WHERE `name`='阴陵泉';
+UPDATE `acupoints` SET `map_pos` = 'F:43,70.1' WHERE `name`='三阴交';
+UPDATE `acupoints` SET `map_pos` = 'F:43,72.4' WHERE `name`='太溪';
+UPDATE `acupoints` SET `map_pos` = 'F:43,74.8' WHERE `name`='照海';
+UPDATE `acupoints` SET `map_pos` = 'F:42,76.4' WHERE `name`='公孙';
+UPDATE `acupoints` SET `map_pos` = 'F:41,76.8' WHERE `name`='太冲';
+UPDATE `acupoints` SET `map_pos` = 'F:40.5,77.2' WHERE `name`='行间';
+UPDATE `acupoints` SET `map_pos` = 'F:41.5,77.2' WHERE `name`='内庭';
+UPDATE `acupoints` SET `map_pos` = 'F:41,78.0' WHERE `name`='涌泉';
+UPDATE `acupoints` SET `map_pos` = 'B:50,12.4' WHERE `name`='大椎';
+UPDATE `acupoints` SET `map_pos` = 'B:46,13.2' WHERE `name`='天柱';
+UPDATE `acupoints` SET `map_pos` = 'B:45.5,10.4' WHERE `name`='风池';
+UPDATE `acupoints` SET `map_pos` = 'B:44,7.7' WHERE `name`='翳风';
+UPDATE `acupoints` SET `map_pos` = 'B:40,17.7' WHERE `name`='天宗';
+UPDATE `acupoints` SET `map_pos` = 'B:46,17.1' WHERE `name`='肺俞';
+UPDATE `acupoints` SET `map_pos` = 'B:46,18.8' WHERE `name`='心俞';
+UPDATE `acupoints` SET `map_pos` = 'B:46,20.9' WHERE `name`='肝俞';
+UPDATE `acupoints` SET `map_pos` = 'B:46,23.4' WHERE `name`='脾俞';
+UPDATE `acupoints` SET `map_pos` = 'B:46,29.3' WHERE `name`='肾俞';
+UPDATE `acupoints` SET `map_pos` = 'B:50,27.7' WHERE `name`='命门';
+UPDATE `acupoints` SET `map_pos` = 'B:37,44.9' WHERE `name`='环跳';
+UPDATE `acupoints` SET `map_pos` = 'B:41,58.2' WHERE `name`='委中';
+UPDATE `acupoints` SET `map_pos` = 'B:41,66.5' WHERE `name`='承山';
+UPDATE `acupoints` SET `map_pos` = 'B:25,43.2' WHERE `name`='合谷';
+UPDATE `acupoints` SET `map_pos` = 'B:27,42.5' WHERE `name`='后溪';
+UPDATE `acupoints` SET `map_pos` = 'B:28,34.4' WHERE `name`='外关';

@@ -1,0 +1,10 @@
+config.php
+uploads/
+*.log
+.DS_Store
+
+/diag_dict.sql
+.workbuddy/
+.evidence/
+*cookie*.txt
+*.pages.json.tmp

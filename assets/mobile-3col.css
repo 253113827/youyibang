@@ -1,0 +1,63 @@
+/* 有医帮 · 三栏工作台移动端适配（阶段二第 8 项）
+ * 适用：收费台 charge.php、药房 dispense.php（左队列 / 中详情 / 右汇总 三栏同构页）
+ * 桌面三栏布局不动；≤760px 改为单栏 + 底部视图切换，避免三栏在手机上互相挤压。
+ * 注意：基础规则必须在媒体查询之前，否则 display:none 会覆盖窄屏的 display:flex。
+ */
+
+/* 底部视图切换条（基础态：桌面隐藏） */
+.m3bar {
+  display: none;
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  background: #fff;
+  border-top: 1px solid #e3e3e3;
+  z-index: 60;
+  padding: 6px 8px;
+  gap: 6px;
+  box-shadow: 0 -2px 8px rgba(0,0,0,.06);
+}
+.m3bar button {
+  flex: 1 1 0;
+  border: 1px solid #d9d9d9;
+  background: #fff;
+  color: #555;
+  border-radius: 6px;
+  padding: 10px 6px;
+  font-size: 13px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.m3bar button.on {
+  background: #2b7de1;
+  border-color: #2b7de1;
+  color: #fff;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .navbar { padding: 0 8px; gap: 0; overflow-x: auto; }
+  .navbar .clinic, .navbar .mod { display: none; }
+  .navbar a { padding: 5px 7px; font-size: 11px; white-space: nowrap; }
+  .navbar .right .ritem { display: none; }
+
+  .subbar { flex-wrap: wrap; padding: 8px 10px; gap: 8px; position: static; }
+  .subbar .search { margin-left: 0; width: 100%; display: flex; }
+  .subbar .search input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .subbar .tabs { flex-wrap: wrap; }
+  .subbar .tabs span { padding: 6px 10px; }
+
+  .workspace { display: block; height: auto; padding-bottom: 72px; }
+  .col { display: none; overflow: visible; height: auto; border: 0 !important; }
+  .col.mid { padding: 10px 12px 20px; }
+  body[data-view="queue"] .col.left { display: block; }
+  body[data-view="mid"] .col.mid { display: block; }
+  body[data-view="day"] .col.right { display: block; }
+
+  .qitem { padding: 12px; }
+  .paybox { grid-template-columns: 1fr; }
+  .sumline .amt { font-size: 24px; }
+  table.items th, table.items td { padding: 8px 6px; }
+
+  /* 窄屏显示底部切换条 */
+  .m3bar { display: flex; }
+}
