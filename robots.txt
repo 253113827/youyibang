@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://253113827.github.io/youyibang/sitemap.xml
