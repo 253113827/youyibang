@@ -255,3 +255,19 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     ${ssListHtml(SH)}
     <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（夏光明书 p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
 }
+
+function ssListHtml(SH) {
+  const ssList = [];
+  if (SH.tianren && SH.tianren.length) ssList.push('天乙贵人(' + SH.tianren.join('/') + ')');
+  if (SH.yangren) ssList.push('羊刃(' + SH.yangren + ')');
+  if (SH.yima) ssList.push('驿马(' + SH.yima + ')');
+  if (SH.kuigang) ssList.push('魁罡');
+  if (SH.huagai) ssList.push('华盖(' + SH.huagai + ')');
+  if (SH.kongwang && SH.kongwang.length) ssList.push('空亡(' + SH.kongwang.join('/') + ')');
+  return `<div class="card" style="margin-bottom:10px">
+    <h3>神煞</h3>
+    <div class="body" style="font-size:13px;line-height:1.9">
+      ${ssList.length ? ssList.map(s => '<div>· ' + s + '</div>').join('') : '<div class="hint">四柱未见明显神煞</div>'}
+    </div>
+  </div>`;
+}
