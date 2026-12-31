@@ -113,122 +113,117 @@ function wyCalc() {
   const $ = (id) => document.getElementById(id);
   const birth = $('wyBirth') ? $('wyBirth').value : '';
   const cal = $('wyCal') ? $('wyCal').value : 'lunar';
-  const hourIdx = $('wyHour') ? parseInt($('wyHour').value, 10) : NaN;
+  const hourIdx = $('wyHour') ? $('wyHour').value : '';
   const place = ($('wyPlace') && $('wyPlace').value.trim()) || '';
+  const sex = CUR.patient && CUR.patient.gender === '女' ? 'female' : 'male';
   const box = $('wyResult');
-  const now = new Date();
   if (!birth || !box) return;
 
-  /* === 第一步：把用户输入的日期统一转换为公历 === */
-  let y, m, d, lunarDesc = '';
+  /* 农历 → 公历 */
+  let solarDate = birth;
   if (cal === 'lunar') {
     const parts = birth.split('-').map(Number);
-    /* 先按公历解释用户输入，转农历；若用户想按农历输入，直接调 lunar2solar */
     const s = solarLunar.lunar2solar(parts[0], parts[1], parts[2]);
-    if (!s || !s.cYear) { box.innerHTML = '<p class="hint">日期无效，请重新选择</p>'; return; }
-    y = s.cYear; m = s.cMonth; d = s.cDay;
-    const back = solarLunar.solar2lunar(y, m, d);
-    lunarDesc = `农历 ${back.yearCn}年${back.isLeap ? '闰' : ''}${back.monthCn}${back.dayCn}（${back.gzYear}年）→ 公历 ${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-  } else {
-    const parts = birth.split('-').map(Number);
-    y = parts[0]; m = parts[1]; d = parts[2];
-    const back = solarLunar.solar2lunar(y, m, d);
-    if (!back || !back.lYear) { box.innerHTML = '<p class="hint">日期无效</p>'; return; }
-    lunarDesc = `公历 ${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')} = 农历 ${back.yearCn}年${back.isLeap ? '闰' : ''}${back.monthCn}${back.dayCn}（${back.gzYear}年）`;
+    if (!s || !s.cYear) { box.innerHTML = '<p class="hint">日期无效</p>'; return; }
+    solarDate = s.cYear + '-' + String(s.cMonth).padStart(2, '0') + '-' + String(s.cDay).padStart(2, '0');
   }
-  $('wyLunar').textContent = lunarDesc;
-
-  /* === 第二步：按公历年份起大运（岁运） === */
-  const gz = _wyGanzhi(y);
-  const yun = _wyYun[gz.stem];
-  const yy = _wyYY[gz.stem];
-  const sitian = _wySuiqi[gz.branch];
-  const zaiquan = _wyZaiquan[sitian] || '';
-  const zang = _wyZang[yun] || '';
-
-  /* === 第三步：年柱/日柱（solarlunar 提供）+ 真太阳时时柱 === */
-  const solarDay = solarLunar.solar2lunar(y, m, d);
-  const yearGz = solarDay.gzYear;   /* 如 戊辰 */
-  const monthGz = solarDay.gzMonth; /* 如 庚申（农历月干支） */
-  const dayGz = solarDay.gzDay;     /* 如 壬寅 */
-
-  /* 真太阳时校正：出生时辰（时辰序号 0-12）+ 地点经度 */
-  let hourGz = '—';
-  let trueDesc = '真太阳时：未选时辰，无法推时柱';
-  {
-    const tEl0 = $('wyTrue');
-    if (tEl0) tEl0.textContent = trueDesc;
+  /* 时辰序号 → 该时辰中间点的钟表时间（作为排盘基准）
+   * 0=早子(0-1) 1=丑(1-3) ... 6=午(11-13) ... 12=晚子(23-24) */
+  let clockTime = '12:00';
+  if (hourIdx !== '') {
+    const idx = parseInt(hourIdx, 10);
+    const start = idx === 0 ? 0 : idx === 12 ? 23 : idx * 2 - 1;
+    clockTime = String(start).padStart(2, '0') + ':30';
   }
-  if (!isNaN(hourIdx) && $('wyHour').value !== '') {
-    /* 时辰序号：0=早子(0-1点)，1=丑(1-3)…11=亥(21-23)，12=晚子(23-24) */
-    const hourStart = hourIdx === 0 ? 0 : hourIdx === 12 ? 23 : hourIdx * 2 - 1;
-    /* 以北京时间 hourStart 点为基准做真太阳时校正 */
-    const base = new Date(y, m - 1, d, hourStart, 0, 0);
-    const ts = _wyTrueSolar(base, place || '北京');
-    /* 校正后小时 → 时辰 */
-    const h = ts.date.getHours();
-    const zhiIdx = Math.floor(((h + 1) % 24) / 2); /* 23-1 → 子 */
-    const zhi = _wyBranches[zhiIdx === 0 ? (h >= 23 ? 0 : 0) : zhiIdx];
-    /* 日上起时：甲己日子时为甲子时 */
-    const dayStemIdx = _wyStems.indexOf(dayGz[0]);
-    const hourStemIdx = (dayStemIdx * 2 + zhiIdx) % 10;
-    hourGz = _wyStems[hourStemIdx] + zhi;
-    trueDesc = ts.desc + ' → 真太阳时 ' + ts.date.getHours() + ' 点 → ' + zhi + '时';
-    const tEl = $('wyTrue');
-    if (tEl) tEl.textContent = trueDesc;
-  }
+  /* 地点 → 经度 */
+  const lon = _wyLonMap[place] || 120;
 
-  /* === 第四步：今岁客气 + 同气相生提示 === */
-  const gzNow = _wyGanzhi(now.getFullYear());
-  const sitianNow = _wySuiqi[gzNow.branch];
-  const zaiquanNow = _wyZaiquan[sitianNow] || '';
-  const diet = {
-    '少阴君火': '今岁君火当令，宜清淡清润，少辛辣炙煿，午间小憩养心。',
-    '太阴湿土': '今岁湿土当令，少生冷甜腻，健脾祛湿（山药、薏米、陈皮）。',
-    '少阳相火': '今岁相火偏旺，忌熬夜与辛辣炙煿，清润生津（梨、藕、银耳）。',
-    '阳明燥金': '今岁燥金当令，宜润燥养肺（百合、蜂蜜、银耳），少辛辣香燥。',
-    '太阳寒水': '今岁寒水当令，注意保暖防寒，温阳散寒（姜、桂圆），少生冷。',
-    '厥阴风木': '今岁风木当令，少怒防风动，清淡疏肝（芹菜、佛手），忌酒酪。'
-  };
-  const tip = _wyTips[yun] || '';
-  const dietTip = diet[sitianNow] || '';
-  const rel = (yun === '火' && (sitianNow === '少阴君火' || sitianNow === '少阳相火')) ||
-              (yun === '水' && sitianNow === '太阳寒水') ||
-              (yun === '土' && sitianNow === '太阴湿土') ||
-              (yun === '金' && sitianNow === '阳明燥金') ||
-              (yun === '木' && sitianNow === '厥阴风木');
+  box.innerHTML = '<p class="hint">☰ 正在排盘…</p>';
+  /* 调后端排盘 API */
+  const fd = new FormData();
+  fd.append('solar', solarDate);
+  fd.append('time', clockTime);
+  fd.append('lon', lon);
+  fd.append('sex', sex);
+  fetch(A + 'bazi_paipan', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(j => {
+      if (!j.ok) { box.innerHTML = '<p class="hint">' + (j.error || '排盘失败') + '</p>'; return; }
+      box.innerHTML = renderPan(j.pan, birth, cal, place);
+    })
+    .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + e.message + '</p>'; });
+}
 
-  box.innerHTML = `
+function renderPan(p, birth, cal, place) {
+  const P = p.pillars;
+  const SS = p.shi_shen || {};
+  const CG = p.canggan || {};
+  const NY = p.nayin || {};
+  const SH = p.shensha || {};
+  const zhiOf = (gz) => gz ? gz[1] : '';
+  /* 检查四柱五行缺失（八字有缺就写缺） */
+  const WUXING_G = {'甲':'木','乙':'木','丙':'火','丁':'火','戊':'土','己':'土','庚':'金','辛':'金','壬':'水','癸':'水'};
+  const WUXING_Z = {'子':'水','丑':'土','寅':'木','卯':'木','辰':'土','巳':'火','午':'火','未':'土','申':'金','酉':'金','戌':'土','亥':'水'};
+  const allChars = (P.year + P.month + P.day + P.hour).split('');
+  const wxCount = {};
+  allChars.forEach(c => {
+    const w = WUXING_G[c] || WUXING_Z[c];
+    if (w) wxCount[w] = (wxCount[w] || 0) + 1;
+  });
+  const missing = ['木','火','土','金','水'].filter(w => !wxCount[w]);
+
+  /* 藏干行 */
+  const cgRow = (pos) => (CG[pos] || []).join('、') || '—';
+  /* 十神行 */
+  const ssRow = (pos) => SS[pos] || '—';
+  /* 神煞列表 */
+  const ssList = [];
+  if (SH.tianren && SH.tianren.length) ssList.push('天乙贵人(' + SH.tianren.join('/') + ')');
+  if (SH.yangren) ssList.push('羊刃(' + SH.yangren + ')');
+  if (SH.yima) ssList.push('驿马(' + SH.yima + ')');
+  if (SH.kuigang) ssList.push('魁罡');
+  if (SH.huagai) ssList.push('华盖(' + SH.huagai + ')');
+  if (SH.kongwang && SH.kongwang.length) ssList.push('空亡(' + SH.kongwang.join('/') + ')');
+  const missingStr = missing.length ? missing.map(w => w + '缺').join('、') : '五行不缺';
+
+  return `
     <div class="card" style="margin-bottom:10px">
-      <h3>四柱（出生）</h3>
-      <div class="body" style="font-size:13px;line-height:2">
-        <div>年柱：<b>${yearGz}</b>　月柱：<b>${monthGz}</b>　日柱：<b>${dayGz}</b>　时柱：<b>${hourGz}</b></div>
-        <div style="color:#666;font-size:12px">${trueDesc}</div>
+      <h3>八字排盘（${p.sex}命 · ${p.solar} ${p.time} · ${place || '东经120°'}）</h3>
+      <div class="body" style="font-size:13px">
+        <table style="width:100%;border-collapse:collapse;text-align:center;font-size:13px">
+          <tr style="background:var(--bg,#f5f5f5)">
+            <th style="padding:6px">四柱</th><th style="padding:6px">年柱</th><th style="padding:6px">月柱</th><th style="padding:6px">日柱</th><th style="padding:6px">时柱</th>
+          </tr>
+          <tr><td style="padding:6px;font-weight:bold">十神</td><td>${ssRow('year')}</td><td>${ssRow('month')}</td><td>日主</td><td>${ssRow('hour')}</td></tr>
+          <tr style="border-top:1px solid var(--line,#eee)"><td style="padding:6px;font-weight:bold">天干</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.year[0]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.month[0]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.day[0]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.hour[0]}</td></tr>
+          <tr><td style="padding:6px;font-weight:bold">地支</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.year[1]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.month[1]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.day[1]}</td><td style="font-size:18px;font-weight:bold;color:var(--primary)">${P.hour[1]}</td></tr>
+          <tr style="border-top:1px solid var(--line,#eee)"><td style="padding:6px;font-weight:bold">藏干</td><td style="font-size:12px">${cgRow('year')}</td><td style="font-size:12px">${cgRow('month')}</td><td style="font-size:12px">${cgRow('day')}</td><td style="font-size:12px">${cgRow('hour')}</td></tr>
+          <tr style="border-top:1px solid var(--line,#eee)"><td style="padding:6px;font-weight:bold">纳音</td><td style="font-size:12px">${NY.year}</td><td style="font-size:12px">${NY.month}</td><td style="font-size:12px">${NY.day}</td><td style="font-size:12px">${NY.hour}</td></tr>
+        </table>
       </div>
     </div>
     <div class="card" style="margin-bottom:10px">
-      <h3>患者岁运（先天禀赋）</h3>
-      <div class="body" style="font-size:13px;line-height:1.9">
-        <div>出生年份：<b>${y}</b> 年（${gz.stem}${gz.branch}年）</div>
-        <div>岁运：<b style="color:var(--primary)">${yun}运 · ${yy}</b>　　岁气：<b>${sitian}司天，${zaiquan}在泉</b></div>
-        <div style="color:#666;margin-top:4px">${zang}系统偏 ${yun}——${tip}</div>
+      <h3>真太阳时校正</h3>
+      <div class="body" style="font-size:13px;line-height:1.8">
+        <div>北京时间 ${p.time} → 经度差 ${p.lm_min > 0 ? '+' : ''}${p.lm_min} 分、均时差 ${p.eot_min > 0 ? '+' : ''}${p.eot_min} 分 → <b>真太阳时 ${p.zhen}</b>（${p.shichen}）</div>
+        ${p.tight ? '<div style="color:#c62828">⚠ 距时辰边界较近（压线险±25分钟），时柱可能有出入，建议核对出生时刻</div>' : ''}
+        ${hourIdx === '' ? '<div style="color:#c62828">⚠ 未填出生时辰，时柱按 12:00 平射；请尽量补齐时辰</div>' : ''}
+        ${cal === 'lunar' ? '<div>出生日期按农历 ' + birth + ' 换算为公历 ' + solarDate + '</div>' : ''}
       </div>
     </div>
     <div class="card" style="margin-bottom:10px">
-      <h3>今年岁气（${now.getFullYear()} 年，客气）</h3>
+      <h3>五行与缺项</h3>
       <div class="body" style="font-size:13px;line-height:1.9">
-        <div>今年：<b>${gzNow.stem}${gzNow.branch}年</b>，<b>${sitianNow}司天，${zaiquanNow}在泉</b></div>
-        <div style="color:#666;margin-top:4px">${dietTip}</div>
-        ${rel ? '<div style="color:#c62828;margin-top:4px">⚠ 出生岁运与今年岁气同气相应（' + yun + '），该脏腑负担偏重，体检与调养可侧重。</div>' : ''}
+        <div>五行分布：${['木','火','土','金','水'].map(w => w + ' ' + (wxCount[w] || 0)).join('　')}</div>
+        <div style="margin-top:4px;color:${missing.length ? '#c62828' : 'var(--primary)'}"><b>${missingStr}</b>${missing.length ? '——传统认为缺项对应脏腑/性格可留意补养，须四诊合参' : ''}</div>
       </div>
     </div>
-    <div class="card">
-      <h3>养生建议（${yun}运体质 × ${sitianNow}岁气）</h3>
+    <div class="card" style="margin-bottom:10px">
+      <h3>神煞（夏光明书 p67–79 口径）</h3>
       <div class="body" style="font-size:13px;line-height:1.9">
-        <div>① 体质调养：${tip}</div>
-        <div>② 岁气宜忌：${dietTip}</div>
-        <div>③ 起居：顺应四时，避免岁气偏盛之脏再受累；症状变化及时就诊。</div>
+        ${ssList.length ? ssList.map(s => '<div>· ' + s + '</div>').join('') : '<div class="hint">四柱未见明显神煞</div>'}
+        <div style="color:#999;margin-top:6px;font-size:12px">神煞须结合旺衰喜忌，吉神不绝对、凶煞不恐吓 [夏光明 p67]</div>
       </div>
     </div>
-    <p class="hint" style="font-size:11px;color:#999;margin-top:8px">五运六气为中医传统推演方法，须结合当下四诊合参，不作诊断依据。</p>`;
+    <p class="hint" style="font-size:11px;color:#999;margin-top:8px">排盘按真太阳时校正（夏光明书 p18–21），断语须结合四诊合参，传统术数仅供参考，不作诊断依据。</p>`;
 }

@@ -912,6 +912,28 @@ function appt_doctors_key(string $c): string {
 
 switch ($act) {
 
+/* ---------- 八字排盘（夏光明思路：真太阳时+十神+藏干+纳音+神煞） ---------- */
+case 'bazi_paipan': {
+    $solar = trim($_REQUEST['solar'] ?? '');
+    $time = trim($_REQUEST['time'] ?? '');
+    $lon = floatval($_REQUEST['lon'] ?? 120);
+    $sex = ($_REQUEST['sex'] ?? 'male') === 'female' ? 'female' : 'male';
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $solar) || !preg_match('/^\d{2}:\d{2}$/', $time)) {
+        echo json_encode(['ok' => false, 'error' => '日期或时间格式不正确'], JSON_UNESCAPED_UNICODE); exit;
+    }
+    $cmd = sprintf('python3 %s/bazi_json.py %s %s %s %s 2>&1',
+        escapeshellarg(__DIR__ . '/api'),
+        escapeshellarg($solar), escapeshellarg($time),
+        escapeshellarg((string)$lon), escapeshellarg($sex));
+    $raw_lines = @exec($cmd, $out_lines, $ret_code);
+    $raw = implode("\n", $out_lines);
+    $data = json_decode($raw, true);
+    if (!is_array($data) || isset($data['error'])) {
+        echo json_encode(['ok' => false, 'error' => $data['error'] ?? '排盘引擎异常'], JSON_UNESCAPED_UNICODE); exit;
+    }
+    echo json_encode(['ok' => true, 'pan' => $data], JSON_UNESCAPED_UNICODE); exit;
+}
+
 /* ---------- 拉取增量（轮询同步） ---------- */
 case 'poll': {
     $cid = (int)($_GET['case_id'] ?? 0);
