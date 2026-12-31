@@ -81,19 +81,22 @@ function _wyHtml() {
       <h3>出生信息（用于排盘）</h3>
       <div class="body" style="font-size:13px">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <label>出生日期 <input id="wyBirth" type="date" value="${idBirth}" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
-          <label>历法 <select id="wyCal" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生日期 <input id="wyBirth" type="date" value="${idBirth}" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
+          <label>历法 <select id="wyCal" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <option value="lunar" selected>农历</option><option value="solar">公历</option></select></label>
-          <label>出生时辰 <select id="wyHour" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生时辰 <select id="wyHour" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <option value="">未知</option>
             ${['早子(0-1)','丑(1-3)','寅(3-5)','卯(5-7)','辰(7-9)','巳(9-11)','午(11-13)','未(13-15)','申(15-17)','酉(17-19)','戌(19-21)','亥(21-23)','晚子(23-24)'].map((t,i)=>`<option value="${i}">${t}时</option>`).join('')}
           </select></label>
-          <label>出生地点 <input id="wyPlace" placeholder="如：厦门" list="wyCities" oninput="wySuggest();wyRecalc()" style="width:80px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生地点 <input id="wyPlace" placeholder="如：厦门" list="wyCities" oninput="wySuggest()" style="width:80px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <datalist id="wyCities">${Object.keys(_wyLonMap).map(c=>`<option value="${c}">`).join('')}</datalist>
           </label>
         </div>
         <div id="wyTrue" style="color:#666;margin-top:6px;font-size:12px">真太阳时：填写出生地点后按经度估算（每经度差 1° ≈ 4 分钟）</div>
         <div id="wyLunar" style="color:#888;margin-top:2px;font-size:12px"></div>
+        <div style="margin-top:10px;text-align:center">
+          <button class="btn primary" onclick="wyCalc()" style="padding:8px 32px;font-size:14px">☰ 开始测算</button>
+        </div>
       </div>
     </div>
     <div id="wyResult"></div>`;
@@ -104,7 +107,7 @@ function wySuggest() {
   /* 占位：datalist 已提供城市联想 */
 }
 
-function wyRecalc() {
+function wyCalc() {
   const $ = (id) => document.getElementById(id);
   const birth = $('wyBirth') ? $('wyBirth').value : '';
   const cal = $('wyCal') ? $('wyCal').value : 'lunar';
