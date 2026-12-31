@@ -83,6 +83,7 @@ body { background:#f5f6f7; }
 </div>
 
 <script>
+const CLINIC = new URLSearchParams(location.search).get('clinic') === 'pzh' ? 'pzh' : 'fjt';
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -110,7 +111,7 @@ async function saveSlots() {
   load();
 }
 async function load() {
-  const r = await fetch(A + 'appt_admin_list&date=' + $('d').value); const j = await r.json();
+  const r = await fetch(A + 'appt_admin_list&date=' + $('d').value + '&clinic=' + CLINIC); const j = await r.json();
   if (!j.ok) return;
   const list = j.list || [];
   /* 当日到诊条：过去日期才给到诊率——今天的预约还没过完，显示比例会被读成
@@ -178,7 +179,7 @@ function _openAb(pre) {
 /* 按所选医生+日期的出诊配置动态生成时段选项（上午/下午/晚上） */
 async function _syncAbPeriods() {
   const fd = new FormData();
-  fd.append('doctor', $('ab_doctor').value); fd.append('date', $('ab_date').value);
+  fd.append('doctor', $('ab_doctor').value); fd.append('date', $('ab_date').value); fd.append('clinic', CLINIC);
   try {
     const j = await fetch(A + 'appt_slots_view', { method: 'POST', body: fd }).then(r => r.json());
     const sel = $('ab_period'), old = sel.value;
@@ -191,7 +192,7 @@ async function _syncAbPeriods() {
 function _loadAbSlots() {
   _abCtx.doctor = $('ab_doctor').value; _abCtx.period = $('ab_period').value; _abCtx.date = $('ab_date').value;
   const fd = new FormData();
-  fd.append('doctor', _abCtx.doctor); fd.append('date', _abCtx.date); fd.append('period', _abCtx.period);
+  fd.append('doctor', _abCtx.doctor); fd.append('date', _abCtx.date); fd.append('period', _abCtx.period); fd.append('clinic', CLINIC);
   fetch(A + 'appt_slots_view', { method: 'POST', body: fd }).then(r => r.json()).then(j => {
     if (!j.ok) { $('abSlotGrid').innerHTML = '<span style="font-size:12px;color:#c62828">' + esc(j.error || '加载失败') + '</span>'; return; }
     $('abSlotGrid').innerHTML = (j.slots || []).map(s => {
@@ -222,6 +223,7 @@ async function submitAdminBook() {
   fd.append('reg_fee', $('ab_fee').value || 10);
   fd.append('source', $('ab_src').value);
   try {
+    fd.append('clinic', CLINIC);
     const r = await fetch(A + 'appt_admin_book', { method: 'POST', body: fd }); const j = await r.json();
     if (j.ok) { $('mAdmin').classList.remove('show'); $('ab_name').value = $('ab_phone').value = $('ab_age').value = ''; $('ab_slot').value = ''; load(); }
     else alert(j.error || '失败');

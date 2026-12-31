@@ -1,16 +1,23 @@
 <?php
-/* 福俭堂国医馆 - 预约挂号（患者端，公开）
+/* 患者端预约挂号（公开）· 支持多门店：?clinic=pzh 切片仔癀，缺省福俭堂
  * 就诊前：预约 | 就诊中：排号+叫号提醒 | 就诊后：记录
  * 文案要求：以现场叫号顺序为准，预约时间≠就诊时间 */
 header('Content-Type: text/html; charset=utf-8');
 require_once __DIR__ . '/lib/labels.php';
+/* 门店清单与当前门店：与 api.php 的 appt_clinic_code() 同一份白名单 */
+$CLINICS = [
+    'fjt' => ['name' => '福俭堂国医馆'],
+    'pzh' => ['name' => '片仔癀宏仁中医门诊部'],
+];
+$CLINIC = in_array($_GET['clinic'] ?? '', array_keys($CLINICS), true) ? $_GET['clinic'] : 'fjt';
+$CLINIC_NAME = $CLINICS[$CLINIC]['name'];
 ?>
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>预约挂号 - 福俭堂国医馆</title>
+<title>预约挂号 - <?= htmlspecialchars($CLINIC_NAME) ?></title>
 <script src="assets/localdate.js"></script>
 <style>
 /* 颜色变量统一由 assets/design-tokens.css 提供（全站单一主色），不再各页自定义 */
@@ -64,7 +71,7 @@ a.home { color:var(--primary); font-size:12px; text-decoration:none; }
 <body>
 <div class="wrap">
   <header>
-    <a class="logo" href="index.php">福俭堂国医馆</a>
+    <a class="logo" href="index.php"><?= htmlspecialchars($CLINIC_NAME) ?></a>
     <p>预约挂号 · <a class="home" href="index.php">返回首页</a> · <a class="home" href="patient_query.php">就诊记录</a></p>
   </header>
 
@@ -75,6 +82,14 @@ a.home { color:var(--primary); font-size:12px; text-decoration:none; }
 
   <div class="notice">
     📢 <b>温馨提示：</b>就诊以<b>现场叫号顺序为准</b>（紧急特殊情况除外）；门诊情况复杂，<b>预约时间不等于就诊时间</b>，请耐心等待叫号。叫到您的号时，本页面会发出铃声提醒。
+  </div>
+
+  <div style="display:flex;gap:6px;margin-bottom:10px">
+    <?php foreach ($CLINICS as $code => $c): ?>
+    <a href="?clinic=<?= $code ?>" style="flex:1;text-align:center;padding:8px 10px;border-radius:8px;font-size:13px;text-decoration:none;font-weight:600;
+       background:<?= $code === $CLINIC ? 'var(--primary)' : '#fff' ?>;color:<?= $code === $CLINIC ? '#fff' : 'var(--primary)' ?>;border:1.5px solid var(--primary)">
+       <?= htmlspecialchars($c['name']) ?><?= $code === $CLINIC ? ' ✓' : '' ?></a>
+    <?php endforeach; ?>
   </div>
 
   <div class="tabs">
@@ -122,10 +137,11 @@ a.home { color:var(--primary); font-size:12px; text-decoration:none; }
     <div id="mineList"></div>
   </div>
 
-  <p class="hint">福俭堂国医馆 · youyibang.com</p>
+  <p class="hint"><?= htmlspecialchars($CLINIC_NAME) ?> · youyibang.com</p>
 </div>
 
 <script>
+const CLINIC = '<?= $CLINIC ?>';
 const A = 'api.php?act=';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -139,7 +155,7 @@ function switchPane(p) {
 let _doctors = [];
 async function initDoctors() {
   try {
-    const r = await fetch(A + 'appt_doctors'); const j = await r.json();
+    const r = await fetch(A + 'appt_doctors&clinic=' + CLINIC); const j = await r.json();
     if (!j.ok) return;
     _doctors = j.doctors || [];
     const sel = $('b_doctor');
@@ -193,7 +209,7 @@ async function loadSlots() {
   grid.innerHTML = '<span style="font-size:12px;color:#bbb">加载中…</span>';
   try {
     const fd = new FormData();
-    fd.append('doctor', doctor); fd.append('date', date); fd.append('period', period);
+    fd.append('doctor', doctor); fd.append('date', date); fd.append('period', period); fd.append('clinic', CLINIC);
     fd.append('phone', $('b_phone').value.trim());
     const r = await fetch(A + 'appt_slots_view', { method: 'POST', body: fd }); const j = await r.json();
     if (!j.ok) { grid.innerHTML = '<span style="font-size:12px;color:#c62828">' + esc(j.error || '加载失败') + '</span>'; return; }
@@ -249,6 +265,7 @@ async function book() {
     fd.append('doctor', $('b_doctor').value);
     fd.append('date', $('b_date').value); fd.append('period', $('b_period').value);
     fd.append('time_slot', $('b_slot').value);
+    fd.append('clinic', CLINIC);
     fd.append('source', $('b_src').value);
     const r = await fetch(A + 'appt_book', { method: 'POST', body: fd }); const j = await r.json();
     if (j.ok) {

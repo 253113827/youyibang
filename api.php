@@ -899,6 +899,17 @@ function ai_endpoint_probe(array $ep, float $timeout = 30): array {
     return ['ok' => true, 'ms' => $ms, 'sample' => mb_substr(trim($txt), 0, 20)];
 }
 
+/* ===== 预约挂号（复刻 ABC：就诊前/中/后，患者端公开 + 医生端叫号） ===== */
+/* 门店口径：患者端 ?clinic=pzh 切门店，医生配置按门店分键存 appt_settings（doctors=福俭堂 / doctors_pzh=片仔癀），
+ * 号源隔离靠 appointments.clinic 过滤——同医生在不同店出诊互不占号。默认 fjt（福俭堂），老链接不断。 */
+function appt_clinic_code(): string {
+    $c = trim($_POST['clinic'] ?? $_GET['clinic'] ?? '');
+    return in_array($c, ['fjt', 'pzh'], true) ? $c : 'fjt';
+}
+function appt_doctors_key(string $c): string {
+    return $c === 'pzh' ? 'doctors_pzh' : 'doctors';
+}
+
 switch ($act) {
 
 /* ---------- 拉取增量（轮询同步） ---------- */
@@ -2149,9 +2160,9 @@ case 'herb_ledger': {
     ok(herb_ledger_scan($pdo, (int)($_GET['sample'] ?? 5)));
 }
 
-/* ===== 预约挂号（复刻 ABC：就诊前/中/后，患者端公开 + 医生端叫号） ===== */
 case 'appt_doctors': {
-    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='doctors'")->fetchColumn() ?: "[]", true) ?: [];
+    $ck = appt_clinic_code();
+    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='" . appt_doctors_key($ck) . "'")->fetchColumn() ?: "[]", true) ?: [];
     ok(['doctors' => $cfg]);
 }
 case 'appt_slots_view': {
@@ -2159,8 +2170,9 @@ case 'appt_slots_view': {
     $doctor = trim($_POST['doctor'] ?? $_GET['doctor'] ?? '');
     $date = trim($_POST['date'] ?? $_GET['date'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
+    $ck = appt_clinic_code();
     if (!$doctor || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('参数错误');
-    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='doctors'")->fetchColumn() ?: "[]", true) ?: [];
+    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='" . appt_doctors_key($ck) . "'")->fetchColumn() ?: "[]", true) ?: [];
     $doc = null;
     foreach ($cfg as $d0) if (($d0['name'] ?? '') === $doctor) { $doc = $d0; break; }
     if (!$doc) fail('医生不存在');
@@ -2168,8 +2180,8 @@ case 'appt_slots_view': {
     $daySessions = $doc['week'][(string)$wd] ?? [];
     if (!$daySessions) { ok(['slots' => [], 'sessions' => [], 'noweek' => true, 'wd' => $wd]); }
     $reserve = (int)($pdo->query("SELECT v FROM appt_settings WHERE k='reserve_slots'")->fetchColumn() ?: 0);
-    $qAll = $pdo->prepare("SELECT time_period, time_slot, name, phone FROM appointments WHERE doctor=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
-    $qAll->execute([$doctor, $date]);
+    $qAll = $pdo->prepare("SELECT time_period, time_slot, name, phone FROM appointments WHERE clinic=? AND doctor=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
+    $qAll->execute([$ck, $doctor, $date]);
     $rowsAll = $qAll->fetchAll();
     $out = []; $sessions = [];
     foreach ($daySessions as $ses) {
@@ -2218,13 +2230,13 @@ case 'appt_book': {
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
     if ($date < date('Y-m-d') || $date > date('Y-m-d', strtotime('+14 days'))) fail('仅可预约今明起 14 天内');
     if ($date === date('Y-m-d') && $slot <= date('H:i')) fail('该时间段已过，请选择更晚的时间');
-    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='doctors'")->fetchColumn() ?: "[]", true) ?: [];
+    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='" . appt_doctors_key(appt_clinic_code()) . "'")->fetchColumn() ?: "[]", true) ?: [];
     $doc = null;
     foreach ($cfg as $d0) if (($d0['name'] ?? '') === $doctor) { $doc = $d0; break; }
     if (!$doc) fail('医生不存在');
     $wd = (int)date('w', strtotime($date));
     $daySessions = $doc['week'][(string)$wd] ?? [];
-    if (!$daySessions) { $wcn = ['日','一','二','三','四','五','六'][$wd]; fail('施宣赫医生周' . $wcn . '无门诊（出诊：周五下午/晚上、周日全天），请选择出诊日期'); }
+    if (!$daySessions) { $wcn = ['日','一','二','三','四','五','六'][$wd]; fail(($doc['name'] ?? '该医生') . '周' . $wcn . '无门诊，请选择出诊日期'); }
     $ses = null;
     foreach ($daySessions as $s0) if (($s0['p'] ?? '') === $period) { $ses = $s0; break; }
     if (!$ses) fail('请选择该医生当日的门诊时段');
@@ -2244,16 +2256,16 @@ case 'appt_book': {
     /* 同人同日去重：加密后必须按盲索引比对——密文等值永不命中（AES-GCM 每次 IV 不同），
      * 拿 name=? AND phone=? 去比会让"同一个人当天能约 N 次"而且不报错。 */
     $nf = name_fields($name); $pf = phone_fields($phone);
-    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=? AND status NOT IN ('cancelled','noshow')");
-    $st->execute([$nf['name_h'], $pf['phone_h'], $date]);
+    $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE name_h=? AND phone_h=? AND visit_date=? AND clinic=? AND status NOT IN ('cancelled','noshow')");
+    $st->execute([$nf['name_h'], $pf['phone_h'], $date, $ck]);
     if ((int)$st->fetchColumn()) fail('您当天已有预约，请先取消后再改约');
     /* 排号 */
     $st = $pdo->prepare("SELECT COUNT(*) FROM appointments WHERE doctor=? AND visit_date=? AND time_period=? AND status NOT IN ('cancelled','noshow')");
     $st->execute([$doctor, $date, $period]);
     $queue = (int)$st->fetchColumn() + 1;
     $idf = id_fields((string)$idc);
-    $st = $pdo->prepare("INSERT INTO appointments (name, name_h, gender, age, phone, phone_h, id_card, id_h, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-    $st->execute([$nf['name'], $nf['name_h'], ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], ($doc['dept'] ?? '中医科'), $doctor, $date, $period, $slot, $queue, trim($_POST['source'] ?? '网上')]);
+    $st = $pdo->prepare("INSERT INTO appointments (clinic, name, name_h, gender, age, phone, phone_h, id_card, id_h, dept, doctor, visit_date, time_period, time_slot, queue_no, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    $st->execute([$ck, $nf['name'], $nf['name_h'], ($_POST['gender'] ?? '未知') ?: '未知', trim($_POST['age'] ?? ''), $pf['phone'], $pf['phone_h'], $idf['id_card'], $idf['id_h'], ($doc['dept'] ?? '中医科'), $doctor, $date, $period, $slot, $queue, trim($_POST['source'] ?? '网上')]);
     $aid = (int)$pdo->lastInsertId();
     webhook_emit_safe($pdo, 'appt.changed', ['appt_id' => $aid, 'action' => 'create', 'queue_no' => $queue,
         'visit_date' => $date, 'period' => $period, 'doctor' => $doctor, 'source' => trim($_POST['source'] ?? '网上')]);
@@ -2265,7 +2277,7 @@ case 'appt_mine': {
     if ($name === '' || $phone === '') fail('请填写姓名和电话');
     appt_expire_lazy($pdo);   /* 患者端翻前几天的预约时，没来的显示"过号"而不是一直"待诊" */
     $nf = name_fields($name); $pf = phone_fields($phone);
-    $st = $pdo->prepare("SELECT id, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name_h=? AND phone_h=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
+    $st = $pdo->prepare("SELECT id, clinic, visit_date, time_period, time_slot, queue_no, status, dept, doctor, called_at, finished_at FROM appointments WHERE name_h=? AND phone_h=? AND status != 'cancelled' AND visit_date >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) ORDER BY visit_date DESC, id DESC LIMIT 20");
     $st->execute([$nf['name_h'], $pf['phone_h']]);
     $rows = $st->fetchAll();
     /* 脱敏统一走 queue_mask_name，不再另写一套（原实现用 *，与叫号台 ● 口径不一） */
@@ -2347,7 +2359,7 @@ case 'appt_import_commit': {
     $list = json_decode($_POST['list'] ?? '[]', true);
     if (!$doctor || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !is_array($list) || !$list) fail('参数错误');
     /* 读医生出诊配置：校验时段合法性（非法/超出时段的行跳过并提示） */
-    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='doctors'")->fetchColumn() ?: "[]", true) ?: [];
+    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='" . appt_doctors_key(appt_clinic_code()) . "'")->fetchColumn() ?: "[]", true) ?: [];
     $docSes = [];
     foreach ($cfg as $d0) if (($d0['name'] ?? '') === $doctor) {
         $wd = (int)date('w', strtotime($date));
@@ -2463,7 +2475,7 @@ case 'appt_admin_book': {
     if ($name === '' || $phone === '' || !$doctor || $slot === '') fail('缺少必要信息');
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) fail('日期格式错误');
     /* 容量校验：与患者端 appt_slots_view 规则一致（时段总容量 + 单格容量，预留格可占） */
-    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='doctors'")->fetchColumn() ?: "[]", true) ?: [];
+    $cfg = json_decode((string)$pdo->query("SELECT v FROM appt_settings WHERE k='" . appt_doctors_key(appt_clinic_code()) . "'")->fetchColumn() ?: "[]", true) ?: [];
     $doc = null;
     foreach ($cfg as $d0) if (($d0['name'] ?? '') === $doctor) { $doc = $d0; break; }
     if (!$doc) fail('医生不存在');
@@ -2510,13 +2522,14 @@ case 'appt_admin_book': {
  */
 case 'appt_admin_list': {
     $d = $_GET['date'] ?? date('Y-m-d');
+    $ck = appt_clinic_code();   /* 管理端也按门店看（?clinic=），缺省福俭堂 */
     appt_expire_lazy($pdo);   /* 翻到昨天的排期时，没来的必须已显示为过号 */
     /* 挂起就诊惰性收口：跨天 ≥14 天的，有病历/处方的补完成、三样全空的作废。原先这类只在
      * 联动自检里报一个数字、没有任何入口去处理，未结算挂号费就一直挂着（线上 22 条、1540 元）。
      * 收口是事实修正，不写审计；写审计的是人工的 visit_close_stale / visit_void。 */
     $sweep = visit_stale_sweep($pdo);
-    $st = $pdo->prepare("SELECT * FROM appointments WHERE visit_date=? ORDER BY " . queue_rank());
-    $st->execute([$d]);
+    $st = $pdo->prepare("SELECT * FROM appointments WHERE clinic=? AND visit_date=? ORDER BY " . queue_rank());
+    $st->execute([$ck, $d]);
     $rows = array_map('queue_row_ext', $st->fetchAll());
     /* 当日到诊口径：到诊=真的来了（就诊中/完成），爽约=没来（过号）。
      * 取消不进分母——提前说过的取消与"约了不来"是两件事，混在一起会让到诊率失真。
@@ -2525,8 +2538,8 @@ case 'appt_admin_list': {
         IFNULL(SUM(status='pending'),0) pending, IFNULL(SUM(status='called'),0) called,
         IFNULL(SUM(status='in_visit'),0) in_visit, IFNULL(SUM(status='done'),0) done,
         IFNULL(SUM(status='noshow'),0) noshow, IFNULL(SUM(status='cancelled'),0) cancelled
-        FROM appointments WHERE visit_date=?");
-    $stc->execute([$d]);
+        FROM appointments WHERE clinic=? AND visit_date=?");
+    $stc->execute([$ck, $d]);
     $ds = $stc->fetch() ?: [];
     foreach ($ds as $k => $v) $ds[$k] = (int)$v;
     $arrived = $ds['in_visit'] + $ds['done'];
