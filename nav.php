@@ -52,6 +52,7 @@ $navItems = [
        三单核销与它自己的守卫一致（日结或报表任一即可），账号管理只有管理员。 */
     ['print.php',     '打印中心', null],
     ['reconcile.php', '三单核销', ['cashier_close', 'report_view']],
+    ['appointment_admin.php', '预约管理', 'queue_manage'],
     ['users.php',     '账号管理', 'user_manage'],
     ['ai_config.php', 'AI配置',   'user_manage'],
 ];
