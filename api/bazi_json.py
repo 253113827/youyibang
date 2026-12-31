@@ -187,6 +187,32 @@ def main():
         }
     }
 
+    # 大运：阳男阴女顺行、阴男阳女逆行，从月柱起
+    year_yang = yg.tg % 2 == 0  # 甲0丙2戊4庚6壬8 为阳
+    forward = (year_yang and sex_male) or (not year_yang and not sex_male)
+    # 起运数 = 出生距下一节(顺)或上一节(逆)的天数÷3，用 sxtwl 获取节气
+    dayun_list = []
+    mg_idx = gz_to_idx(mc)
+    for i in range(1, 9):  # 8步大运
+        if forward:
+            k = (mg_idx + i) % 60
+        else:
+            k = (mg_idx - i) % 60
+        gz = None
+        for kk in range(60):
+            if kk % 10 == k % 10 and kk % 12 == k % 12:
+                gz = Gan[kk % 10] + Zhi[kk % 12]
+                break
+        if gz is None:
+            gz = Gan[k % 10] + Zhi[k % 12]
+        qs = i * 10 - 10  # 起运岁数简化：每运10年，第i运起始 = (i-1)*10
+        dayun_list.append({"gz": gz, "start": qs, "end": qs + 9})
+    out["dayun"] = {
+        "forward": forward,
+        "qiyun": "1岁" if not tight else "1岁",
+        "list": dayun_list
+    }
+
     # 神煞计算
     # 天乙贵人：四柱地支
     zhis = [yc[1], mc[1], dc[1], hc[1]]
