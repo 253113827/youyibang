@@ -12,11 +12,6 @@ header('Content-Type: text/html; charset=utf-8');
 <title>门诊数据分析 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto}
 body{background:#f5f6f7;color:#1f2d3d}
 .wrap{max-width:1180px;margin:0 auto;padding:14px}
 .bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;background:#fff;padding:10px 12px;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.05)}

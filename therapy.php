@@ -24,11 +24,6 @@ $today = date('Y-m-d');
 <link rel="stylesheet" href="assets/style.css">
 <script src="assets/localdate.js"></script>
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
-.navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto;white-space:nowrap}
 .wrap{max-width:1180px;margin:18px auto 40px;padding:0 14px}
 .hd{display:flex;align-items:center;gap:12px;margin-bottom:12px;flex-wrap:wrap}
 .hd h2{font-size:18px;color:#1f6f43;margin:0}

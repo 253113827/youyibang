@@ -21,11 +21,6 @@ $ROLE_CN = labels_role_map();
 <title>我的账号 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto}
 .wrap{max-width:560px;margin:26px auto;padding:0 14px}
 .card{background:#fff;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.05);padding:20px}
 h2{font-size:17px;color:#1f6f43;margin:0 0 4px}

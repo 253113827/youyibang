@@ -23,11 +23,6 @@ $mStart = date('Y-m-01');
 <title>数据导出 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto}
 .wrap{max-width:980px;margin:20px auto;padding:0 14px}
 .hd{display:flex;align-items:center;gap:12px;margin-bottom:6px}
 .hd h2{font-size:18px;color:#1f6f43;margin:0}
@@ -44,8 +39,6 @@ $mStart = date('Y-m-01');
 .range .hint{font-size:12px;color:#99a1ad}
 .note{font-size:12px;color:#99a1ad;margin-top:14px;line-height:1.8}
 @media (max-width:760px){
-  .navbar{overflow-x:auto}
-  .navbar .logo,.navbar a,.navbar .right{white-space:nowrap;flex:none}
   .wrap{padding:0 10px}
   .grid{grid-template-columns:1fr}
   .range input{width:100%;max-width:150px}

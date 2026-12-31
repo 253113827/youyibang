@@ -45,12 +45,7 @@ if ($editId) foreach ($rows as $r) if ($r['id'] == $editId) $editRow = $r;
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>有医帮 - 医案列表</title>
 <link rel="stylesheet" href="assets/style.css">
-<style>.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px;overflow-x:auto;-webkit-overflow-scrolling:touch}
-.navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
-.navbar a,.navbar span.mod{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .mod{opacity:.45;cursor:not-allowed}
-.navbar .right{margin-left:auto;white-space:nowrap}
+<style>
 .case-item{display:flex;align-items:center;gap:10px}
 .case-item .ops{margin-left:auto;display:flex;gap:4px;align-items:center}
 .case-item .ops a{text-decoration:none;font-size:14px}

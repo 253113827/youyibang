@@ -17,11 +17,6 @@ $meUid = (int)($_SESSION['uid'] ?? 1);
 <title>账号管理 - 有医帮</title>
 <link rel="stylesheet" href="assets/style.css">
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto}
 .wrap{max-width:980px;margin:20px auto;padding:0 14px}
 .hd{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 .hd h2{font-size:18px;color:#1f6f43;margin:0}
@@ -53,8 +48,6 @@ $meUid = (int)($_SESSION['uid'] ?? 1);
 /* 移动端：表格转卡片。横向滚动会把「操作」列挤出视口，编辑入口看不见；
  * 卡片化后每行自带字段标签，操作按钮始终在首屏内。 */
 @media (max-width:760px){
-  .navbar{overflow-x:auto}
-  .navbar .logo,.navbar a,.navbar .right{white-space:nowrap;flex:none}
   .wrap{padding:0 10px}
   .hd{flex-wrap:wrap}
   .hd .sp{display:none}

@@ -15,11 +15,6 @@ header('Content-Type: text/html; charset=utf-8');
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>预约管理 - 福俭堂国医馆</title>
 <style>
-.navbar{display:flex;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:0 12px;height:44px}
-.navbar .logo{font-weight:700;margin-right:14px}
-.navbar a,.navbar span.mod{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px}
-.navbar a.act{background:#2e9159;color:#fff}
-.navbar .right{margin-left:auto}
 body { background:#f5f6f7; }
 .awrap { max-width:1100px; margin:0 auto; padding:14px; }
 .atop { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
