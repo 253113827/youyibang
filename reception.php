@@ -2436,7 +2436,7 @@ function wyRecalc() {
   }
   const el = $('wyTrue');
   if (el) el.textContent = trueStr;
-}}
+}
 async function openPtImages() {
   if (!CUR.visit) return alert('请先选择患者');
   const r = await fetch(A + 'visit_images&visit_id=' + CUR.visit); const j = await r.json();
