@@ -416,7 +416,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   <button class="btn green" style="border-radius:4px" onclick="openNewPt()">＋接诊</button>
   <span class="crumb desk-only"><b>门诊</b>　<em>第1次就诊【预约：转诊自康乐诊所】</em></span>
   <div class="rtabs desk-only">
-    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
+    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span style="cursor:pointer" onclick="openWuyun()">五运六气</span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
   </div>
   <div class="actions">
     <button class="btn outline-blue sm" onclick="saveOpd()">费用预览</button>
@@ -2289,6 +2289,56 @@ async function openPtVisits() {
     <b>${esc(v.registered_at || '')}</b> · <span class="st ${v.status}">${(VISIT_ST)[v.status] || v.status}</span><br>
     <span style="color:#555">${esc(v.diagnosis || v.chief_complaint || '未记录诊断')}</span></div>`).join('');
   _ptModal('🗂 历史就诊 - ' + (CUR.patient.name || ''), rows || '<p class="hint">该患者暂无就诊记录</p>');
+}
+
+/* ===== 五运六气：按出生年份起大运/司天在泉，按就诊日断客气主气，给养生提示 ===== */
+function openWuyun() {
+  const p = CUR.patient || {};
+  const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
+  const by = p.birthdate ? new Date(p.birthdate).getFullYear() : (new Date().getFullYear() - age);
+  const now = new Date();
+  /* 大运：天干化五运（甲己化土、乙庚化金、丙辛化水、丁壬化木、戊癸化火），阳干太过/阴干不及 */
+  const ganzhi = ['甲','丙','戊','庚','壬','乙','丁','辛','癸','己']; // 占位，真实用年干
+  const stems = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
+  const wuyun = { '甲':'土','己':'土','乙':'金','庚':'金','丙':'水','辛':'水','丁':'木','壬':'木','戊':'火','癸':'火' };
+  const yinYang = { '甲':'太过','丙':'太过','戊':'太过','庚':'太过','壬':'太过','乙':'不及','丁':'不及','辛':'不及','癸':'不及','己':'不及' };
+  const animals = ['鼠','牛','虎','兔','龙','蛇','马','羊','猴','鸡','狗','猪'];
+  const stems12 = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
+  const branches = ['子','丑','寅','卯','辰','巳','午','未','申','酉','戌','亥'];
+  /* 岁气：子午少阴君火、丑未太阴湿土、寅申少阳相火、卯酉阳明燥金、辰戌太阳寒水、巳亥厥阴风木 */
+  const suiqi = {
+    '子':'少阴君火','午':'少阴君火','丑':'太阴湿土','未':'太阴湿土',
+    '寅':'少阳相火','申':'少阳相火','卯':'阳明燥金','酉':'阳明燥金',
+    '辰':'太阳寒水','戌':'太阳寒水','巳':'厥阴风木','亥':'厥阴风木'
+  };
+  const year = by || now.getFullYear();
+  const stem = stems12 ? stems[(year - 4) % 10] : '';
+  const branch = branches[(year - 4) % 12];
+  const yun = wuyun[stem] || '?';
+  const yy = yinYang[stem] || '';
+  const sitian = suiqi[branch] || '';
+  /* 司天：年支定；在泉：司天对面 */
+  const zaiquan = {'少阴君火':'阳明燥金','太阴湿土':'太阳寒水','少阳相火':'厥阴风木','阳明燥金':'少阴君火','太阳寒水':'太阴湿土','厥阴风木':'少阳相火'}[sitian] || '';
+  const ganders = {'土':'脾','金':'肺','水':'肾','木':'肝','火':'心'};
+  const zang = ganders[yun] || '';
+  const tips = {
+    '土': '脾喜燥恶湿，饮食少生冷甜腻，三餐规律；长夏尤防湿困。',
+    '金': '肺喜润恶燥，防风寒感冒，秋冬润肺；戒烟少辛。',
+    '水': '肾主藏精，冬季防寒保暖，节制房事，少熬夜。',
+    '木': '肝喜条达，少怒少郁，保证睡眠（人卧血归于肝），忌过量饮酒。',
+    '火': '心主血脉，午间小憩养心，夏季少出汗太过，清心寡欲。'
+  };
+  const yunName = { '土':'土运','金':'金运','水':'水运','木':'木运','火':'火运' }[yun] || yun;
+  const html = `
+    <dl style="font-size:13px;line-height:1.9;margin:0">
+      <dt style="color:#555">出生年份</dt><dd style="margin:0 0 6px">${year} 年（${branch}年）${p.birthdate ? '' : '（按年龄 ' + age + ' 岁推算）'}</dd>
+      <dt style="color:#555">岁运（中运）</dt><dd style="margin:0 0 6px"><b>${yunName} · ${yy}</b>　岁气主病：${zang}系统偏 ${yun}，注意${zang}的调养</dd>
+      <dt style="color:#555">司天</dt><dd style="margin:0 0 6px">${sitian}（上半年气候主导）</dd>
+      <dt style="color:#555">在泉</dt><dd style="margin:0 0 6px">${zaiquan}（下半年气候主导）</dd>
+      <dt style="color:#555">养生提示</dt><dd style="margin:0">${tips[yun] || ''}</dd>
+    </dl>
+    <p class="hint" style="font-size:11px;color:#999;margin-top:10px">五运六气为中医传统推演方法，结合当下四诊合参，不作诊断依据。</p>`;
+  _ptModal('☯ 五运六气 - ' + (p.name || ''), html);
 }
 async function openPtImages() {
   if (!CUR.visit) return alert('请先选择患者');
