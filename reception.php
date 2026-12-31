@@ -33,19 +33,6 @@ button { font-family: inherit; }
 textarea { resize: vertical; }
 
 /* ===== 顶部导航栏（深蓝） ===== */
-.navbar { display:flex; gap:2px; align-items:center; background:var(--nav-blue); color:#fff; padding:0 14px; height:46px; position:sticky; top:0; z-index:50; box-shadow:0 1px 4px rgba(0,0,0,.15); }
-.navbar .logo { display:inline-flex; align-items:center; justify-content:center; min-width:34px; height:26px; background:#fff; color:var(--nav-blue); border-radius:6px; font-weight:800; font-size:13px; margin-right:10px; letter-spacing:.5px; white-space:nowrap; padding:0 6px; }
-.navbar .clinic { font-weight:700; font-size:14px; margin-right:18px; }
-.navbar .clinic::after { content:' ▾'; font-size:10px; opacity:.7; }
-.navbar a, .navbar span.mod { color:#c9d8ef; text-decoration:none; padding:5px 11px; border-radius:4px; font-size:13px; position:relative; cursor:pointer; }
-.navbar a:hover { color:#fff; }
-.navbar a.act { background:rgba(255,255,255,.18); color:#fff; font-weight:600; }
-.navbar .mod sup { background:#ff4d4f; color:#fff; font-size:9px; border-radius:8px; padding:0 4px; margin-left:2px; }
-.navbar .mod.dis { opacity:.55; }
-.navbar .right { margin-left:auto; display:flex; align-items:center; gap:10px; }
-.navbar .right .ritem { color:#c9d8ef; font-size:12px; cursor:pointer; }
-.navbar .right .ritem:hover { color:#fff; }
-.navbar .avatar-mini { width:26px; height:26px; border-radius:50%; background:#5b8bd0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; }
 
 /* ===== 次级工具条 ===== */
 .subbar { display:flex; align-items:center; gap:8px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:var(--navh,46px); z-index:40; }
@@ -378,9 +365,6 @@ table.rx .rowdel:hover { color:var(--danger); }
    * 写死会让切换条压在导航上（顶部入口点不到）。改为随内容流排布。 */
   .mview { display:flex; position:static; }
   /* 导航栏精简 */
-  .navbar { padding:0 10px; height:44px; }
-  .navbar .clinic { margin-right:6px; font-size:13px; }
-  .navbar a { padding:5px 8px; }
   .subbar { position:static; flex-wrap:wrap; padding:6px 8px; }
   .subbar .search { flex:1; min-width:150px; }
   .subbar .search input { width:100%; }

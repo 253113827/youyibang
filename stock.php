@@ -20,16 +20,6 @@ if (!(can('stock_edit') || can('drug_master'))) { header('Location: index.php');
 * { box-sizing:border-box; }
 body { margin:0; font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#eef1f6; color:#333; }
 button { font-family:inherit; }
-.navbar { display:flex; gap:2px; align-items:center; background:var(--nav-blue); color:#fff; padding:0 14px; height:46px; position:sticky; top:0; z-index:50; box-shadow:0 1px 4px rgba(0,0,0,.15); }
-.navbar .logo { display:inline-flex; align-items:center; justify-content:center; min-width:34px; height:26px; background:#fff; color:var(--nav-blue); border-radius:6px; font-weight:800; font-size:13px; margin-right:10px; padding:0 6px; }
-.navbar .clinic { font-weight:700; font-size:14px; margin-right:18px; }
-.navbar a, .navbar span.mod { color:#c9d8ef; text-decoration:none; padding:5px 11px; border-radius:4px; font-size:13px; }
-.navbar a:hover { color:#fff; }
-.navbar a.act { background:rgba(255,255,255,.18); color:#fff; font-weight:600; }
-.navbar .mod.dis { opacity:.55; }
-.navbar .right { margin-left:auto; display:flex; align-items:center; gap:10px; }
-.navbar .right .ritem { color:#c9d8ef; font-size:12px; cursor:pointer; }
-.navbar .avatar-mini { width:26px; height:26px; border-radius:50%; background:#5b8bd0; display:inline-flex; align-items:center; justify-content:center; font-size:12px; }
 .subbar { display:flex; align-items:center; gap:10px; background:#fff; padding:8px 14px; border-bottom:1px solid var(--line); position:sticky; top:var(--navh,46px); z-index:40; }
 .subbar .search { display:flex; }
 .subbar .search input { width:240px; padding:6px 10px; border:1px solid #d9d9d9; border-radius:4px 0 0 4px; font:inherit; outline:none; }
