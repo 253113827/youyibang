@@ -168,6 +168,7 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     '甲':'食神','乙':'伤官','丙':'偏财','丁':'正财','戊':'七杀',
     '己':'正官','庚':'偏印','辛':'正印','壬':'比肩','癸':'劫财'
   };
+  const dayGanIdx = '甲乙丙丁戊己庚辛壬癸'.indexOf(P.day[0]);
   /* 藏干十神按日主算 */
   function css(cang) {
     const G = '甲乙丙丁戊己庚辛壬癸';
