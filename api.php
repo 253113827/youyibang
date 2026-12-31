@@ -884,8 +884,8 @@ function ai_endpoint_probe(array $ep, float $timeout = 30): array {
         CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Authorization: Bearer ' . ($ep['api_key'] ?? $ep['key'])],
         CURLOPT_POSTFIELDS => json_encode([
             'model' => $ep['model'],
-            'messages' => [['role' => 'user', 'content' => '回复"通"']],
-            'stream' => false, 'max_tokens' => 5,
+            'messages' => [['role' => 'user', 'content' => '只回复一个字：通']],
+            'stream' => false, 'max_tokens' => 200, /* 思考型模型（qwen3.6 等）思考链也占 token，5 个不够吐出正文 */
         ], JSON_UNESCAPED_UNICODE),
     ]);
     $res = curl_exec($ch);
