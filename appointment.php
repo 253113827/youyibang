@@ -58,6 +58,7 @@ button.go:disabled { opacity:.6; }
 .hint { text-align:center; color:var(--sub); font-size:12px; margin-top:16px; }
 a.home { color:var(--primary); font-size:12px; text-decoration:none; }
 </style>
+<link rel="stylesheet" href="assets/design-tokens.css?v=2">
 <link rel="stylesheet" href="assets/mobile.css?v=2">
 </head>
 <body>
