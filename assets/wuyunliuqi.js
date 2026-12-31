@@ -206,9 +206,10 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
       <div style="font-size:16px;font-weight:bold;color:var(--primary)">${d.gz[0]}</div>
       <div style="font-size:16px;font-weight:bold;color:var(--primary)">${d.gz[1]}</div>
     </td>`).join('');
-  /* 流年：今年干支 */
+  /* 流年：以立春为界（约2月4日），立春前用上一年干支 */
   const now = new Date();
-  const nowYear = now.getFullYear();
+  let nowYear = now.getFullYear();
+  if (now.getMonth() === 0 || (now.getMonth() === 1 && now.getDate() < 4)) nowYear -= 1;
   const nowGz = _wyGanzhi(nowYear);
   const th = 'style="padding:6px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap"';
   const td = 'style="padding:6px 4px;text-align:center;border-top:1px solid var(--line,#eee)"';

@@ -402,7 +402,7 @@ table.rx .rowdel:hover { color:var(--danger); }
 </style>
 <link rel="stylesheet" href="assets/mobile.css?v=2">
 <script src="assets/solarlunar.min.js?v=2"></script>
-<script src="assets/wuyunliuqi.js?v=9"></script>
+<script src="assets/wuyunliuqi.js?v=10"></script>
 </head>
 <body data-view="mid">
 <?php $NAV_CURRENT='reception.php'; include __DIR__.'/nav.php'; ?>
