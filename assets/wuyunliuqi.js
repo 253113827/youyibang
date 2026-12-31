@@ -1,5 +1,7 @@
 /* ===== 五运六气模块 v2（真太阳时 + 农历 + 日柱时柱）===== */
 /* 依赖：assets/solarlunar.min.js（农历/干支/时辰） */
+/* UMD 兼容：浏览器 global 挂载时实际对象在 .default 里 */
+if (typeof solarLunar !== 'undefined' && solarLunar && solarLunar.default && !solarLunar.solar2lunar) { solarLunar = solarLunar.default; }
 const _wyStems = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
 const _wyBranches = ['子','丑','寅','卯','辰','巳','午','未','申','酉','戌','亥'];
 const _wyYun = { '甲':'土','己':'土','乙':'金','庚':'金','丙':'水','辛':'水','丁':'木','壬':'木','戊':'火','癸':'火' };
