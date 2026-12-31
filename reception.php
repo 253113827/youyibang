@@ -416,7 +416,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   <button class="btn green" style="border-radius:4px" onclick="openNewPt()">＋接诊</button>
   <span class="crumb desk-only"><b>门诊</b>　<em>第1次就诊【预约：转诊自康乐诊所】</em></span>
   <div class="rtabs desk-only">
-    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
+    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span style="cursor:pointer" onclick="openWuyun()">五运六气</span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
   </div>
   <div class="actions">
     <button class="btn outline-blue sm" onclick="saveOpd()">费用预览</button>
@@ -620,7 +620,6 @@ table.rx .rowdel:hover { color:var(--danger); }
     <button class="on" data-rtab="dx" onclick="rTab(this)">智能诊断</button>
     <button data-rtab="hist" onclick="rTab(this)">患者历史</button>
     <button data-rtab="rec" onclick="rTab(this);loadRecordings()">录音档案</button>
-    <button data-rtab="wy" onclick="rTab(this)">五运六气</button>
   </div>
   <div id="rtab-dx">
     <div style="display:flex;gap:6px;margin:8px 0;align-items:center;flex-wrap:wrap">
@@ -639,7 +638,6 @@ table.rx .rowdel:hover { color:var(--danger); }
     <div class="hint" style="margin:6px 0">问诊录音归档（医疗留档）：录音结束自动上传；逐字稿可修正；行首标注 [医]/[患] 区分说话人</div>
     <div id="recList">（先选择患者）</div>
   </div>
-  <div id="rtab-wy" style="display:none"><div id="wyBody" style="padding:4px 2px"><p class="hint">（先选择患者）</p></div></div>
 </div>
 </div>
 
@@ -2126,10 +2124,11 @@ async function aiRxReview() {
 }
 function rTab(btn) {
   document.querySelectorAll('.col.right .tabs button').forEach(b => b.classList.toggle('on', b === btn));
-  ['dx','hist','rec','wy'].forEach(k => { const el = $('rtab-' + k); if (el) el.style.display = btn.dataset.rtab === k ? 'block' : 'none'; });
+  $('rtab-dx').style.display = btn.dataset.rtab === 'dx' ? 'block' : 'none';
+  $('rtab-hist').style.display = btn.dataset.rtab === 'hist' ? 'block' : 'none';
+  $('rtab-rec').style.display = btn.dataset.rtab === 'rec' ? 'block' : 'none';
   if (btn.dataset.rtab === 'rec' && CUR.visit) loadRecordings();
   if (btn.dataset.rtab === 'hist') loadPtHist();
-  if (btn.dataset.rtab === 'wy') renderWuyun();
 }
 
 /* ---------- 患者历史（右栏 tab）----------
@@ -2322,10 +2321,20 @@ function _wyKeqiOf(date, sitian) {
   /* 简化：客气按年支同一六步，取司天所在气位。精确到节气需当年冬至计时，此处给临床常用的「司天-在泉」框架 */
   return sitian;
 }
-function renderWuyun() {
-  const box = $('wyBody');
-  if (!CUR.patient) { box.innerHTML = '<p class="hint">（先选择患者）</p>'; return; }
+function openWuyun() {
+  if (!CUR.patient) { _ptModal('☯ 五运六气', '<p class="hint">请先选择患者</p>'); return; }
+  const html = _wyHtml();
+  _ptModal('☯ 五运六气 - ' + (CUR.patient.name || ''), html);
+}
+function _wyHtml() {
+  if (!CUR.patient) return '<p class="hint">请先选择患者</p>';
   const p = CUR.patient;
+  /* 出生信息：身份证 7-14 位提取出生日期（默认按公历显示，用户可改选农历）；
+   * 时辰/地点用于真太阳时校正（每经度差 1° = 4 分钟） */
+  let idBirth = '';
+  const idc = String(p.id_card || '').replace(/\D/g, '');
+  if (idc.length === 18) idBirth = idc.slice(6, 10) + '-' + idc.slice(10, 12) + '-' + idc.slice(12, 14);
+  if (!idBirth && p.birthdate) idBirth = String(p.birthdate).slice(0, 10);
   const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
   const now = new Date();
   const by = p.birthdate ? new Date(p.birthdate).getFullYear() : (now.getFullYear() - age);
@@ -2357,9 +2366,25 @@ function renderWuyun() {
               (yun === '木' && sitianNow === '厥阴风木');
   const html = `
     <div class="card" style="margin-bottom:10px">
+      <h3>出生信息（用于排盘）</h3>
+      <div class="body" style="font-size:13px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <label>出生日期 <input id="wyBirth" type="date" value="${idBirth}" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
+          <label>历法 <select id="wyCal" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+            <option value="lunar" selected>农历</option><option value="solar">公历</option></select></label>
+          <label>出生时辰 <select id="wyHour" onchange="wyRecalc()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+            <option value="">未知</option>
+            ${['早子(0-1)','丑(1-3)','寅(3-5)','卯(5-7)','辰(7-9)','巳(9-11)','午(11-13)','未(13-15)','申(15-17)','酉(17-19)','戌(19-21)','亥(21-23)','晚子(23-24)'].map((t,i)=>`<option value="${i}">${t}时</option>`).join('')}
+          </select></label>
+          <label>出生地点 <input id="wyPlace" placeholder="如：厦门" oninput="wyRecalc()" style="width:80px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
+        </div>
+        <div id="wyTrue" style="color:#666;margin-top:6px;font-size:12px">真太阳时：填写出生地点后按经度估算（每经度差 1° ≈ 4 分钟）</div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:10px">
       <h3>患者岁运（先天禀赋）</h3>
       <div class="body" style="font-size:13px;line-height:1.9">
-        <div>出生年份：<b>${by}</b> 年（${gz.stem}${gz.branch}年）${p.birthdate ? '' : '<span style="color:#999">（按年龄 ' + age + ' 岁推算）</span>'}</div>
+        <div>出生年份：<b>${by}</b> 年（${gz.stem}${gz.branch}年）${idBirth ? '' : '<span style="color:#999">（按年龄 ' + age + ' 岁推算）</span>'}</div>
         <div>岁运：<b style="color:var(--primary)">${yun}运 · ${yy}</b>　　岁气：<b>${sitian}司天，${zaiquan}在泉</b></div>
         <div style="color:#666;margin-top:4px">${zang}系统偏 ${yun}——${tip}</div>
       </div>
@@ -2381,7 +2406,36 @@ function renderWuyun() {
       </div>
     </div>
     <p class="hint" style="font-size:11px;color:#999;margin-top:8px">五运六气为中医传统推演方法，须结合当下四诊合参，不作诊断依据。</p>`;
-  box.innerHTML = html;
+  return html;
+}
+
+/* 重算：读出生信息卡，刷新排盘区（简化：刷新页面弹窗内容） */
+function wyRecalc() {
+  const place = ($('wyPlace') && $('wyPlace').value.trim()) || '';
+  const hour = $('wyHour') ? $('wyHour').value : '';
+  const cal = $('wyCal') ? $('wyCal').value : 'lunar';
+  const birth = $('wyBirth') ? $('wyBirth').value : '';
+  /* 真太阳时校正：按东经 120° 为基准，每差 1° = 4 分钟；中国主要城市经度简化表 */
+  const lonMap = { '北京':116.4,'上海':121.5,'广州':113.3,'深圳':114.1,'厦门':118.1,'福州':119.3,'杭州':120.2,'南京':118.8,
+    '成都':104.1,'重庆':106.6,'西安':108.9,'武汉':114.3,'长沙':113.0,'郑州':113.6,'济南':117.0,'青岛':120.4,
+    '苏州':120.6,'天津':117.2,'沈阳':123.4,'哈尔滨':126.5,'昆明':102.7,'贵阳':106.7,'南宁':108.4,'海口':110.3,
+    '兰州':103.8,'乌鲁木齐':87.6,'拉萨':91.1,'银川':106.3,'西宁':101.8,'呼和浩特':111.7,'太原':112.5,'石家庄':114.5,'合肥':117.3,'南昌':115.9 };
+  let trueStr = '真太阳时：填写出生地点后按经度估算（每经度差 1° ≈ 4 分钟）';
+  if (place && hour !== '') {
+    let correction = 0;
+    if (lonMap[place]) {
+      correction = Math.round((lonMap[place] - 120) * 4); /* 分钟 */
+      trueStr = `${place}（东经 ${lonMap[place]}°）：北京时间 ± ${Math.abs(correction)} 分钟 → 真太阳时`;
+      trueStr = correction >= 0 ? trueStr.replace('±', '+') : trueStr.replace('±', '-');
+    } else {
+      trueStr = `未收录「${place}」经度，可在常见城市中选择或忽略校正（每经度差 1° ≈ 4 分钟）`;
+    }
+    trueStr += '；出生时辰按 ' + (cal === 'lunar' ? '农历' : '公历') + ' 记录';
+  } else if (hour === '' && place) {
+    trueStr = '请选择出生时辰以计算真太阳时';
+  }
+  const el = $('wyTrue');
+  if (el) el.textContent = trueStr;
 }}
 async function openPtImages() {
   if (!CUR.visit) return alert('请先选择患者');
