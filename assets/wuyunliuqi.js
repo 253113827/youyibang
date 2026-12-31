@@ -149,6 +149,7 @@ function wyCalc() {
   /* === 第三步：年柱/日柱（solarlunar 提供）+ 真太阳时时柱 === */
   const solarDay = solarLunar.solar2lunar(y, m, d);
   const yearGz = solarDay.gzYear;   /* 如 戊辰 */
+  const monthGz = solarDay.gzMonth; /* 如 庚申（农历月干支） */
   const dayGz = solarDay.gzDay;     /* 如 壬寅 */
 
   /* 真太阳时校正：出生时辰（时辰序号 0-12）+ 地点经度 */
@@ -201,7 +202,7 @@ function wyCalc() {
     <div class="card" style="margin-bottom:10px">
       <h3>四柱（出生）</h3>
       <div class="body" style="font-size:13px;line-height:2">
-        <div>年柱：<b>${yearGz}</b>　日柱：<b>${dayGz}</b>　时柱：<b>${hourGz}</b></div>
+        <div>年柱：<b>${yearGz}</b>　月柱：<b>${monthGz}</b>　日柱：<b>${dayGz}</b>　时柱：<b>${hourGz}</b></div>
         <div style="color:#666;font-size:12px">${trueDesc}</div>
       </div>
     </div>
