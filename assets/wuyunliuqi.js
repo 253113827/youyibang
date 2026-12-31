@@ -149,12 +149,12 @@ function wyCalc() {
     .then(r => r.json())
     .then(j => {
       if (!j.ok) { box.innerHTML = '<p class="hint">' + (j.error || '排盘失败') + '</p>'; return; }
-      box.innerHTML = renderPan(j.pan, birth, cal, place);
+      box.innerHTML = renderPan(j.pan, birth, cal, place, hourIdx);
     })
     .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + e.message + '</p>'; });
 }
 
-function renderPan(p, birth, cal, place) {
+function renderPan(p, birth, cal, place, hourIdx) {
   const P = p.pillars;
   const SS = p.shi_shen || {};
   const CG = p.canggan || {};
