@@ -416,7 +416,7 @@ table.rx .rowdel:hover { color:var(--danger); }
   <button class="btn green" style="border-radius:4px" onclick="openNewPt()">＋接诊</button>
   <span class="crumb desk-only"><b>门诊</b>　<em>第1次就诊【预约：转诊自康乐诊所】</em></span>
   <div class="rtabs desk-only">
-    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span style="cursor:pointer" onclick="openWuyun()">五运六气</span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
+    <span style="cursor:pointer" onclick="openPtChat()">💬 会话</span><span style="cursor:pointer" onclick="openPtVisits()">历史 <sup id="tabHistN">0</sup></span><span style="cursor:pointer" onclick="openPtImages()">影像 <sup id="tabImgN">0</sup></span><span class="on" style="cursor:pointer" onclick="const el=document.getElementById('aiResult'); if(el) el.scrollIntoView({behavior:'smooth'})">AI诊断</span>
   </div>
   <div class="actions">
     <button class="btn outline-blue sm" onclick="saveOpd()">费用预览</button>
@@ -620,6 +620,7 @@ table.rx .rowdel:hover { color:var(--danger); }
     <button class="on" data-rtab="dx" onclick="rTab(this)">智能诊断</button>
     <button data-rtab="hist" onclick="rTab(this)">患者历史</button>
     <button data-rtab="rec" onclick="rTab(this);loadRecordings()">录音档案</button>
+    <button data-rtab="wy" onclick="rTab(this)">五运六气</button>
   </div>
   <div id="rtab-dx">
     <div style="display:flex;gap:6px;margin:8px 0;align-items:center;flex-wrap:wrap">
@@ -638,6 +639,7 @@ table.rx .rowdel:hover { color:var(--danger); }
     <div class="hint" style="margin:6px 0">问诊录音归档（医疗留档）：录音结束自动上传；逐字稿可修正；行首标注 [医]/[患] 区分说话人</div>
     <div id="recList">（先选择患者）</div>
   </div>
+  <div id="rtab-wy" style="display:none"><div id="wyBody" style="padding:4px 2px"><p class="hint">（先选择患者）</p></div></div>
 </div>
 </div>
 
@@ -2124,11 +2126,10 @@ async function aiRxReview() {
 }
 function rTab(btn) {
   document.querySelectorAll('.col.right .tabs button').forEach(b => b.classList.toggle('on', b === btn));
-  $('rtab-dx').style.display = btn.dataset.rtab === 'dx' ? 'block' : 'none';
-  $('rtab-hist').style.display = btn.dataset.rtab === 'hist' ? 'block' : 'none';
-  $('rtab-rec').style.display = btn.dataset.rtab === 'rec' ? 'block' : 'none';
+  ['dx','hist','rec','wy'].forEach(k => { const el = $('rtab-' + k); if (el) el.style.display = btn.dataset.rtab === k ? 'block' : 'none'; });
   if (btn.dataset.rtab === 'rec' && CUR.visit) loadRecordings();
   if (btn.dataset.rtab === 'hist') loadPtHist();
+  if (btn.dataset.rtab === 'wy') renderWuyun();
 }
 
 /* ---------- 患者历史（右栏 tab）----------
@@ -2291,55 +2292,97 @@ async function openPtVisits() {
   _ptModal('🗂 历史就诊 - ' + (CUR.patient.name || ''), rows || '<p class="hint">该患者暂无就诊记录</p>');
 }
 
-/* ===== 五运六气：按出生年份起大运/司天在泉，按就诊日断客气主气，给养生提示 ===== */
-function openWuyun() {
-  const p = CUR.patient || {};
-  const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
-  const by = p.birthdate ? new Date(p.birthdate).getFullYear() : (new Date().getFullYear() - age);
-  const now = new Date();
-  /* 大运：天干化五运（甲己化土、乙庚化金、丙辛化水、丁壬化木、戊癸化火），阳干太过/阴干不及 */
-  const ganzhi = ['甲','丙','戊','庚','壬','乙','丁','辛','癸','己']; // 占位，真实用年干
-  const stems = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
-  const wuyun = { '甲':'土','己':'土','乙':'金','庚':'金','丙':'水','辛':'水','丁':'木','壬':'木','戊':'火','癸':'火' };
-  const yinYang = { '甲':'太过','丙':'太过','戊':'太过','庚':'太过','壬':'太过','乙':'不及','丁':'不及','辛':'不及','癸':'不及','己':'不及' };
-  const animals = ['鼠','牛','虎','兔','龙','蛇','马','羊','猴','鸡','狗','猪'];
-  const stems12 = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
-  const branches = ['子','丑','寅','卯','辰','巳','午','未','申','酉','戌','亥'];
-  /* 岁气：子午少阴君火、丑未太阴湿土、寅申少阳相火、卯酉阳明燥金、辰戌太阳寒水、巳亥厥阴风木 */
-  const suiqi = {
-    '子':'少阴君火','午':'少阴君火','丑':'太阴湿土','未':'太阴湿土',
-    '寅':'少阳相火','申':'少阳相火','卯':'阳明燥金','酉':'阳明燥金',
-    '辰':'太阳寒水','戌':'太阳寒水','巳':'厥阴风木','亥':'厥阴风木'
-  };
-  const year = by || now.getFullYear();
-  const stem = stems12 ? stems[(year - 4) % 10] : '';
-  const branch = branches[(year - 4) % 12];
-  const yun = wuyun[stem] || '?';
-  const yy = yinYang[stem] || '';
-  const sitian = suiqi[branch] || '';
-  /* 司天：年支定；在泉：司天对面 */
-  const zaiquan = {'少阴君火':'阳明燥金','太阴湿土':'太阳寒水','少阳相火':'厥阴风木','阳明燥金':'少阴君火','太阳寒水':'太阴湿土','厥阴风木':'少阳相火'}[sitian] || '';
-  const ganders = {'土':'脾','金':'肺','水':'肾','木':'肝','火':'心'};
-  const zang = ganders[yun] || '';
-  const tips = {
-    '土': '脾喜燥恶湿，饮食少生冷甜腻，三餐规律；长夏尤防湿困。',
-    '金': '肺喜润恶燥，防风寒感冒，秋冬润肺；戒烟少辛。',
-    '水': '肾主藏精，冬季防寒保暖，节制房事，少熬夜。',
-    '木': '肝喜条达，少怒少郁，保证睡眠（人卧血归于肝），忌过量饮酒。',
-    '火': '心主血脉，午间小憩养心，夏季少出汗太过，清心寡欲。'
-  };
-  const yunName = { '土':'土运','金':'金运','水':'水运','木':'木运','火':'火运' }[yun] || yun;
-  const html = `
-    <dl style="font-size:13px;line-height:1.9;margin:0">
-      <dt style="color:#555">出生年份</dt><dd style="margin:0 0 6px">${year} 年（${branch}年）${p.birthdate ? '' : '（按年龄 ' + age + ' 岁推算）'}</dd>
-      <dt style="color:#555">岁运（中运）</dt><dd style="margin:0 0 6px"><b>${yunName} · ${yy}</b>　岁气主病：${zang}系统偏 ${yun}，注意${zang}的调养</dd>
-      <dt style="color:#555">司天</dt><dd style="margin:0 0 6px">${sitian}（上半年气候主导）</dd>
-      <dt style="color:#555">在泉</dt><dd style="margin:0 0 6px">${zaiquan}（下半年气候主导）</dd>
-      <dt style="color:#555">养生提示</dt><dd style="margin:0">${tips[yun] || ''}</dd>
-    </dl>
-    <p class="hint" style="font-size:11px;color:#999;margin-top:10px">五运六气为中医传统推演方法，结合当下四诊合参，不作诊断依据。</p>`;
-  _ptModal('☯ 五运六气 - ' + (p.name || ''), html);
+/* ===== 五运六气：按出生年份起大运/司天在泉，结合就诊日客气主气推演 ===== */
+/* 干支纪年：(年-4)%10 取干、%12 取支（公元 4 年为甲子）。抽查 1984=甲子、2024=甲辰正确 */
+const _wyStems = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸'];
+const _wyBranches = ['子','丑','寅','卯','辰','巳','午','未','申','酉','戌','亥'];
+const _wyYun = { '甲':'土','己':'土','乙':'金','庚':'金','丙':'水','辛':'水','丁':'木','壬':'木','戊':'火','癸':'火' };
+const _wyYY = { '甲':'太过','丙':'太过','戊':'太过','庚':'太过','壬':'太过','乙':'不及','丁':'不及','辛':'不及','癸':'不及','己':'不及' };
+const _wySuiqi = { '子':'少阴君火','午':'少阴君火','丑':'太阴湿土','未':'太阴湿土',
+  '寅':'少阳相火','申':'少阳相火','卯':'阳明燥金','酉':'阳明燥金',
+  '辰':'太阳寒水','戌':'太阳寒水','巳':'厥阴风木','亥':'厥阴风木' };
+const _wyZaiquan = { '少阴君火':'阳明燥金','太阴湿土':'太阳寒水','少阳相火':'厥阴风木',
+  '阳明燥金':'少阴君火','太阳寒水':'太阴湿土','厥阴风木':'少阳相火' };
+const _wyZang = { '土':'脾','金':'肺','水':'肾','木':'肝','火':'心' };
+const _wyTips = {
+  '土': '脾喜燥恶湿，饮食少生冷甜腻，三餐规律；长夏尤防湿困。',
+  '金': '肺喜润恶燥，防风寒感冒，秋冬润肺；戒烟少辛。',
+  '水': '肾主藏精，冬季防寒保暖，节制房事，少熬夜。',
+  '木': '肝喜条达，少怒少郁，保证睡眠（人卧血归于肝），忌过量饮酒。',
+  '火': '心主血脉，午间小憩养心，夏季少出汗太过，清心寡欲。'
+};
+const _wyKeqi = ['厥阴风木','少阴君火','太阴湿土','少阳相火','阳明燥金','太阳寒水']; /* 客气六步循环 */
+const _wyZhuqi = ['厥阴风木','少阴君火','少阳相火','太阴湿土','阳明燥金','太阳寒水']; /* 主气六步常年不变 */
+
+function _wyGanzhi(year) {
+  return { stem: _wyStems[(year - 4) % 10], branch: _wyBranches[(year - 4) % 12] };
 }
+/* 就诊日的客气：主气按节气恒定，客气按司天推一步（司天为三之气），简化取司天当作客气的三气 */
+function _wyKeqiOf(date, sitian) {
+  /* 简化：客气按年支同一六步，取司天所在气位。精确到节气需当年冬至计时，此处给临床常用的「司天-在泉」框架 */
+  return sitian;
+}
+function renderWuyun() {
+  const box = $('wyBody');
+  if (!CUR.patient) { box.innerHTML = '<p class="hint">（先选择患者）</p>'; return; }
+  const p = CUR.patient;
+  const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
+  const now = new Date();
+  const by = p.birthdate ? new Date(p.birthdate).getFullYear() : (now.getFullYear() - age);
+  const gz = _wyGanzhi(by);
+  const yun = _wyYun[gz.stem];
+  const yy = _wyYY[gz.stem];
+  const sitian = _wySuiqi[gz.branch];
+  const zaiquan = _wyZaiquan[sitian] || '';
+  const zang = _wyZang[yun] || '';
+  /* 就诊当年（今岁）的司天在泉：大运看出生年，客气看当下年 */
+  const gzNow = _wyGanzhi(now.getFullYear());
+  const sitianNow = _wySuiqi[gzNow.branch];
+  const zaiquanNow = _wyZaiquan[sitianNow] || '';
+  /* 六气五行归味（饮食宜忌）：风木温散、君火清润、相火清降、湿土燥湿、燥金润肺、寒水温阳 */
+  const diet = {
+    '少阴君火': '今岁君火当令，宜清淡清润，少辛辣炙煿，午间小憩养心。',
+    '太阴湿土': '今岁湿土当令，少生冷甜腻，健脾祛湿（山药、薏米、陈皮）。',
+    '少阳相火': '今岁相火偏旺，忌熬夜与辛辣炙煿，清润生津（梨、藕、银耳）。',
+    '阳明燥金': '今岁燥金当令，宜润燥养肺（百合、蜂蜜、银耳），少辛辣香燥。',
+    '太阳寒水': '今岁寒水当令，注意保暖防寒，温阳散寒（姜、桂圆），少生冷。',
+    '厥阴风木': '今岁风木当令，少怒防风动，清淡疏肝（芹菜、佛手），忌酒酪。'
+  };
+  const tip = _wyTips[yun] || '';
+  const dietTip = diet[sitianNow] || '';
+  const rel = (yun === '火' && (sitianNow === '少阴君火' || sitianNow === '少阳相火')) ||
+              (yun === '水' && sitianNow === '太阳寒水') ||
+              (yun === '土' && sitianNow === '太阴湿土') ||
+              (yun === '金' && sitianNow === '阳明燥金') ||
+              (yun === '木' && sitianNow === '厥阴风木');
+  const html = `
+    <div class="card" style="margin-bottom:10px">
+      <h3>患者岁运（先天禀赋）</h3>
+      <div class="body" style="font-size:13px;line-height:1.9">
+        <div>出生年份：<b>${by}</b> 年（${gz.stem}${gz.branch}年）${p.birthdate ? '' : '<span style="color:#999">（按年龄 ' + age + ' 岁推算）</span>'}</div>
+        <div>岁运：<b style="color:var(--primary)">${yun}运 · ${yy}</b>　　岁气：<b>${sitian}司天，${zaiquan}在泉</b></div>
+        <div style="color:#666;margin-top:4px">${zang}系统偏 ${yun}——${tip}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:10px">
+      <h3>今年岁气（${now.getFullYear()} 年，客气）</h3>
+      <div class="body" style="font-size:13px;line-height:1.9">
+        <div>今年：<b>${gzNow.stem}${gzNow.branch}年</b>，<b>${sitianNow}司天，${zaiquanNow}在泉</b></div>
+        <div style="color:#666;margin-top:4px">${dietTip}</div>
+        ${rel ? '<div style="color:#c62828;margin-top:4px">⚠ 出生岁运与今年岁气同气相应（' + yun + '），该脏腑负担偏重，体检与调养可侧重。</div>' : ''}
+      </div>
+    </div>
+    <div class="card">
+      <h3>养生建议（${yun}运体质 × ${sitianNow}岁气）</h3>
+      <div class="body" style="font-size:13px;line-height:1.9">
+        <div>① 体质调养：${tip}</div>
+        <div>② 岁气宜忌：${dietTip}</div>
+        <div>③ 起居：顺应四时，避免岁气偏盛之脏再受累；症状变化及时就诊。</div>
+      </div>
+    </div>
+    <p class="hint" style="font-size:11px;color:#999;margin-top:8px">五运六气为中医传统推演方法，须结合当下四诊合参，不作诊断依据。</p>`;
+  box.innerHTML = html;
+}}
 async function openPtImages() {
   if (!CUR.visit) return alert('请先选择患者');
   const r = await fetch(A + 'visit_images&visit_id=' + CUR.visit); const j = await r.json();
