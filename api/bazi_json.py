@@ -27,23 +27,21 @@ CANGGAN = {
     "申": ["庚","壬","戊"], "酉": ["辛"], "戌": ["戊","辛","丁"], "亥": ["壬","甲"]
 }
 
-# 十神
+# 十神（按五行生克：比/食(我生)/财(我克)/官(克我)/印(生我)，同性偏、异性正）
 def shi_shen(day_gan_idx, other_gan_idx):
-    dw, gw = day_gan_idx % 5, other_gan_idx % 5
-    same = day_gan_idx % 2 == other_gan_idx % 2
-    d = (other_gan_idx - day_gan_idx) % 5
-    if d == 0: rel = "比"
-    elif d == 1: rel = "伤" if False else "食"  # 我生
-    elif d == 2: rel = "财"  # 我克
-    elif d == 3: rel = "官"  # 克我
-    elif d == 4: rel = "印"  # 生我
-    else: rel = "比"
-    # 修正：d = (other - day) % 5 → 0比 1食(我生) 2财(我克) 3官(克我) 4印(生我)
+    day_wx, other_wx = day_gan_idx // 2, other_gan_idx // 2
+    day_yang = day_gan_idx % 2 == 0
+    other_yang = other_gan_idx % 2 == 0
+    if other_wx == day_wx: rel = "比"
+    elif other_wx == (day_wx + 1) % 5: rel = "食"   # 我生
+    elif other_wx == (day_wx - 1) % 5: rel = "印"   # 生我
+    elif other_wx == (day_wx + 2) % 5: rel = "财"   # 我克
+    else: rel = "官"                                 # 克我
     names = {
         "比": ["比肩","劫财"], "食": ["食神","伤官"],
         "财": ["偏财","正财"], "官": ["七杀","正官"], "印": ["偏印","正印"]
     }
-    return names[rel][0 if same else 1]
+    return names[rel][0 if day_yang == other_yang else 1]
 
 # 纳音（六十甲子，按旬推）—— 直接查表
 NAYIN = ["海中金","炉中火","大林木","路旁土","剑锋金","山头火","涧下水","城头土","白蜡金","杨柳木",
