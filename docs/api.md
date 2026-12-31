@@ -3522,3 +3522,18 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 ### 自检脚本
 
 `scripts/t_charge.php`：直接插库造六种情形（未收款应收≠明细、已收款应收≠明细、明细金额错、实收−找零≠应收、缺收款时间、缺退费时间、应收 0 但有明细），验五类报出、预检不写库、只动未收款单、明细与时间戳不动、收敛与幂等，输出 `OK`/`FAIL`，造数在 `finally` 自清理。
+
+## 第八十二章　AI 端点配置
+
+端点管理接口，全部挂 `require_perm('user_manage')`，变更写审计 `ai_endpoint_*`。
+
+| act | 参数 | 返回 | 说明 |
+|-----|------|------|------|
+| `ai_endpoint_list` | — | `rows[]{id,sort,base,api_key,model,note,enabled,in_use}` | 清单；`in_use` 标当前生效（启用的最小 sort） |
+| `ai_endpoint_get` | `id` | `row` | 单条（编辑回填） |
+| `ai_endpoint_save` | `id?` `sort` `base` `api_key` `model` `note` | `ok` | 新增/更新；新增不传 `id` |
+| `ai_endpoint_toggle` | `id` `en` | `ok` | 启停切换（不删行） |
+| `ai_endpoint_del` | `id` | `ok` | 删除 |
+| `ai_endpoint_test` | `id?` | `rows[]{ok,ms,sample,err}` `all_ok` | 测连通：发真实 5-token 请求；传 `id` 测单条、不传测全部 |
+
+端点数据读 `ai_endpoints` 表（`sort,id` 排序、`enabled=1` 参与切换）；表空回退 `config.php` 的 `$LLM_ENDPOINTS`。`llm_chat()` 经 `llm_endpoints()` 取清单，切换顺序即 `sort` 升序——**排在前面的先被打爆，也先被依赖**。

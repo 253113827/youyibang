@@ -3758,3 +3758,34 @@ $taken = stock_take_batches($it['drug_id'], $it['qty']);          /* 扣减：�
 - **明细金额错不在修复范围**：要人判断改单价、改数量还是改金额；
 - **缺时间戳只报不动**：时间只能人去查（审计链、纸质单据、支付渠道流水）；
 - **只管单张单据内部自洽**，不管「这张单该不该存在」——就诊有没有收费、收费该收多少，那是 `fee_selfcheck` 的活。
+
+## 第八十二章　AI 端点配置：从写死到可视化管理
+
+模型端点原先写死在 `config.php` 的 `$LLM_ENDPOINTS`，换模型/换 key 要登服务器改文件。现在进 `ai_endpoints` 表（`sort` 决定切换顺序、`enabled` 停用不删行），管理员在 `ai_config.php` 页面增删改、一键测连通。
+
+### 数据流
+
+```
+ai_config.php（管理页，user_manage）
+    ↓ ai_endpoint_list / save / toggle / del / test
+api.php（五接口，require_perm('user_manage') + audit_write）
+    ↓
+ai_endpoints 表 ←—— ai_endpoint_test 发真实 5-token 请求
+    ↓
+llm_endpoints()（config.php）—— 表优先，表空回退 $LLM_ENDPOINTS
+    ↓
+llm_chat() —— 按 sort 顺序故障切换
+```
+
+### 口径
+
+- **表优先、配置兜底**：`ai_endpoints` 表有数据时以表为准（含启停位），表空或查询失败（未建表）回退 `config.php` 的 `$LLM_ENDPOINTS`——升级零断档，不改配置行为与从前完全一致。
+- **启停不删行**：停用的端点保留配置，`enabled=0` 只是不参与切换，换回来不用重填。
+- **测连通发真实请求**：`ai_endpoint_probe()` 向端点发 `max_tokens=5` 的 chat 请求，返回 `ok/ms/样例文/错误`——配置页的价值是把「换了模型为什么不生效」从翻日志变成点一下按钮。
+- **key 脱敏**：清单接口返回 `api_key` 原值但页面只显示配没配（模型与 key 是钱袋子，管理挂 `user_manage`）。
+
+### 踩坑：switch case 之间的函数声明
+
+PHP 的函数声明在 `switch` 的 case 块之间时，**只有执行流经过声明处才生效**：helper 函数放在 `case 'ai_endpoint_list'` 前面、`case 'report_export'` 后面，当请求直接命中 `ai_endpoint_list` 时声明还没被解析，报 `Call to undefined function`。`php -l` 语法全绿、行为脚本也测不出来，只有真实请求才炸。修法是把函数挪到 `switch` 之前——函数声明要么在文件顶层，要么保证在调用点之前被执行到。
+
+verify.sh 第 70 组：接口在位、权限门、审计、走表与兜底、导航入口、线上清单口径与测连通可达。

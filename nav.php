@@ -53,6 +53,7 @@ $navItems = [
     ['print.php',     '打印中心', null],
     ['reconcile.php', '三单核销', ['cashier_close', 'report_view']],
     ['users.php',     '账号管理', 'user_manage'],
+    ['ai_config.php', 'AI配置',   'user_manage'],
 ];
 ?>
 <!-- 设计令牌：全站颜色/字号/间距唯一来源（Apple HIG 基准），换主题只改这一个文件 -->

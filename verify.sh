@@ -2064,5 +2064,33 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     esac
 fi
 
+echo "== 70. AI 端点配置：可视化管理 + 表优先/配置兜底 + 权限门 =="
+# 端点原先写死在 config.php 的 $LLM_ENDPOINTS，换模型/换 key 要登服务器改文件。
+# 本章把它变成 ai_endpoints 表（sort 决定切换顺序、enabled 停用不删行），
+# 管理员在 ai_config.php 增删改、一键测连通；表空回退 config.php（升级零断档）。
+if grep -qF "case 'ai_endpoint_list'" api.php && grep -qF "case 'ai_endpoint_save'" api.php && grep -qF "case 'ai_endpoint_toggle'" api.php && grep -qF "case 'ai_endpoint_del'" api.php && grep -qF "case 'ai_endpoint_test'" api.php; then ok "五个接口在位（列表/保存/启停/删除/测连通）"; else bad "接口缺斤少两"; fi
+if [ "$(awk '/case .ai_endpoint_list/,/case .ai_endpoint_test/' api.php | grep -c "require_perm('user_manage')")" -ge 5 ]; then ok "端点管理挂在 user_manage（模型与 key 是钱袋子）"; else bad "端点接口没挂 user_manage 权限"; fi
+if grep -qF "audit_write('ai_endpoint" api.php || grep -qF 'audit_write(' api.php | grep -qF 'ai_endpoint'; then ok "端点变更写审计"; else bad "端点增删不写审计"; fi
+if grep -qF "function llm_endpoints" config.example.php && grep -qF "FROM ai_endpoints WHERE enabled=1 ORDER BY sort" config.example.php; then ok "llm_chat 走表（sort 决定切换顺序、enabled 过滤）"; else bad "llm_chat 没走表"; fi
+if grep -qF "global \$LLM_ENDPOINTS" config.example.php && grep -qF '$rows = $LLM_ENDPOINTS;' config.example.php; then ok "表空回退 config.php（升级零断档）"; else bad "兜底断了：表空就没有端点可用"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ] && [ -f /www/wwwroot/youyibang.com/config.php ]; then
+    if grep -qF "function llm_endpoints" /www/wwwroot/youyibang.com/config.php && grep -qF "FROM ai_endpoints WHERE enabled=1 ORDER BY sort" /www/wwwroot/youyibang.com/config.php; then ok "线上 config.php 的 llm_chat 走表"; else bad "线上 config.php 还是老写法（llm_chat 直读 \$LLM_ENDPOINTS）"; fi
+fi
+if grep -qF "ai_config.php" nav.php; then ok "导航有 AI配置 入口（挂在账号管理旁）"; else bad "AI 配置页没有导航入口"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    LC=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=ai_endpoint_list" 2>/dev/null)
+    LV=$(DS="${LC}" /www/server/php/82/bin/php -r '$d=json_decode((string)getenv("DS"),true);
+        if(!is_array($d)||!isset($d["rows"])){ echo "NODATA"; exit; }
+        foreach($d["rows"] as $r){ foreach(["id","sort","base","api_key","model","enabled"] as $x){ if(!array_key_exists($x,$r)){ echo "SHAPE:".$x; exit; } } }
+        echo "OK";' 2>/dev/null)
+    case "${LV:-x}" in
+        OK) ok "线上端点清单口径齐全（sort/base/key/model/enabled）" ;;
+        SHAPE:*) bad "线上清单缺字段 ${LV#SHAPE:}" ;;
+        *) bad "线上清单拿不到（act 没接上或没登录）" ;;
+    esac
+    TS=$(curl -s -b /tmp/yyb_verify_ck.txt --resolve youyibang.com:443:127.0.0.1 "https://youyibang.com/api.php?act=ai_endpoint_test&id=1" 2>/dev/null | head -c 1)
+    if [ "$TS" = "{" ]; then ok "线上测连通接口可达（端点通不通由网络决定，接口在就行）"; else bad "线上测连通接口无响应"; fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

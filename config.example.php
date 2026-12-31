@@ -144,10 +144,21 @@ function session_revalidate(): void {
  * 缺这段就是 undefined function，AI 功能整条链路 500。 */
 require_once __DIR__ . '/lib/aicache.php';
 
+/* 端点清单：优先读 ai_endpoints 表（AI 配置页可视化维护，sort 小者先行）；
+ * 表为空或查询失败（如未建表）回退到 config 里的 $LLM_ENDPOINTS，保证升级零停机 */
+function llm_endpoints(): array {
+    static $rows = null;
+    if ($rows !== null) return $rows;
+    try {
+        $rows = db()->query('SELECT base, api_key AS "key", model FROM ai_endpoints WHERE enabled=1 ORDER BY sort, id')->fetchAll();
+    } catch (Throwable $e) { $rows = []; }
+    if (!$rows) { global $LLM_ENDPOINTS; $rows = $LLM_ENDPOINTS; }
+    return $rows;
+}
+
 /* 调用大模型（非流式），自动故障切换；失败返回 null */
 function llm_chat(array $messages, float $timeout = 120): ?string {
-    global $LLM_ENDPOINTS;
-    foreach ($LLM_ENDPOINTS as $ep) {
+    foreach (llm_endpoints() as $ep) {
         $ch = curl_init(rtrim($ep['base'], '/') . '/chat/completions');
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -174,7 +185,7 @@ function llm_chat(array $messages, float $timeout = 120): ?string {
             return $j['choices'][0]['message']['content'];
         }
     }
-    error_log("LLM fail: $err");
+    error_log('LLM fail: ' . ($err ?? 'no endpoint reachable'));
     return null;
 }
 

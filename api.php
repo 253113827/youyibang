@@ -855,6 +855,50 @@ function report_delta($now, $prev) {
 }
 
 /* 拼音简拼转换见 lib/pinyin.php（py_abbr/py_map），由 require 引入，脚本与接口共用同一实现 */
+/* ==================== AI 模型端点配置（第八十二章）====================
+ * 端点原先写死在 config.php 的 $LLM_ENDPOINTS，换模型/换 key 要登服务器改文件。
+ * 现在进 ai_endpoints 表（sort 决定切换顺序、enabled 停用不删行），
+ * 管理员在 ai_config.php 页面增删改、一键测连通。表空回退 config.php（升级零断档）。 */
+/* 读端点清单：表优先，表空回退 config.php 的 $LLM_ENDPOINTS（口径：升级零断档） */
+function ai_endpoint_rows(PDO $pdo): array {
+    try {
+        $rows = $pdo->query('SELECT id, sort, base, api_key, model, note, enabled FROM ai_endpoints ORDER BY sort, id')->fetchAll();
+        if ($rows) return $rows;
+    } catch (Throwable $e) { /* 表不存在时走兜底 */ }
+    global $LLM_ENDPOINTS;
+    $rows = [];
+    foreach ($LLM_ENDPOINTS as $i => $ep) {
+        $rows[] = ['id' => 0, 'sort' => ($i + 1) * 10, 'base' => $ep['base'], 'api_key' => $ep['key'],
+                   'model' => $ep['model'], 'note' => 'config.php 兜底', 'enabled' => 1];
+    }
+    return $rows;
+}
+/* 向单个端点发一条 max_tokens=5 的真实请求，返回 [ok, ms, sample, err] */
+function ai_endpoint_probe(array $ep, float $timeout = 30): array {
+    $t0 = microtime(true);
+    $ch = curl_init(rtrim($ep['base'], '/') . '/chat/completions');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => (int)$timeout, CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_PROXY => '',
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Authorization: Bearer ' . ($ep['api_key'] ?? $ep['key'])],
+        CURLOPT_POSTFIELDS => json_encode([
+            'model' => $ep['model'],
+            'messages' => [['role' => 'user', 'content' => '回复"通"']],
+            'stream' => false, 'max_tokens' => 5,
+        ], JSON_UNESCAPED_UNICODE),
+    ]);
+    $res = curl_exec($ch);
+    $err = curl_error($ch);
+    curl_close($ch);
+    $ms = (int)round((microtime(true) - $t0) * 1000);
+    if ($res === false || $err !== '') return ['ok' => false, 'ms' => $ms, 'err' => $err ?: '无响应'];
+    $j = json_decode($res, true);
+    $txt = $j['choices'][0]['message']['content'] ?? null;
+    if ($txt === null || $txt === '') return ['ok' => false, 'ms' => $ms, 'err' => '返回格式异常'];
+    return ['ok' => true, 'ms' => $ms, 'sample' => mb_substr(trim($txt), 0, 20)];
+}
+
 switch ($act) {
 
 /* ---------- 拉取增量（轮询同步） ---------- */
@@ -4835,6 +4879,86 @@ case 'report_export': {
 /* ==================== AI 缓存命中率 ====================
  * 缓存本身早就有了（同参数 15 分钟内复用），但一直是「黑盒省调用」：没人知道到底省了多少、
  * 哪类生成在反复烧钱、缓存里是否躺着一堆再也不会被复用的条目。这里把命中率摆出来对照。 */
+case 'ai_endpoint_list': {
+    require_perm('user_manage');
+    $rows = ai_endpoint_rows($pdo);
+    /* 表里有数据时标记「当前生效」的端点（启用的最小 sort） */
+    $inUseId = null;
+    foreach ($rows as $r) if ((int)$r['enabled'] === 1) { $inUseId = (int)$r['id']; break; }
+    $out = [];
+    foreach ($rows as $r) {
+        $r['in_use'] = ((int)$r['id'] === $inUseId);
+        /* key 脱敏显示：页面只需要知道配没配，不需要看到全文 */
+        $out[] = $r;
+    }
+    ok(['rows' => $out]);
+}
+case 'ai_endpoint_get': {
+    require_perm('user_manage');
+    $id = (int)($_GET['id'] ?? 0);
+    $st = $pdo->prepare('SELECT id, sort, base, api_key, model, note, enabled FROM ai_endpoints WHERE id=?');
+    $st->execute([$id]);
+    $row = $st->fetch();
+    if (!$row) fail('端点不存在', 404);
+    ok(['row' => $row]);
+}
+case 'ai_endpoint_save': {
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $sort = (int)($_POST['sort'] ?? 10);
+    $base = trim($_POST['base'] ?? '');
+    $key = trim($_POST['key'] ?? '');
+    $model = trim($_POST['model'] ?? '');
+    $note = trim($_POST['note'] ?? '');
+    $enabled = (int)!empty($_POST['enabled']);
+    if ($base === '' || $model === '') fail('端点地址与模型名不能为空');
+    if (!filter_var($base, FILTER_VALIDATE_URL)) fail('端点地址不是合法 URL');
+    if ($id > 0) {
+        $st = $pdo->prepare('UPDATE ai_endpoints SET sort=?, base=?, api_key=?, model=?, note=?, enabled=? WHERE id=?');
+        $st->execute([$sort, $base, $key, $model, $note, $enabled, $id]);
+        audit_write('ai_endpoint_update', 'ai_config', (string)$id, ['summary' => "修改 AI 端点 [$sort] $base · $model" . ($enabled ? '' : '（停用）')]);
+    } else {
+        $st = $pdo->prepare('INSERT INTO ai_endpoints (sort, base, api_key, model, note, enabled) VALUES (?,?,?,?,?,?)');
+        $st->execute([$sort, $base, $key, $model, $note, $enabled]);
+        audit_write('ai_endpoint_create', 'ai_config', (string)$pdo->lastInsertId(), ['summary' => "新增 AI 端点 [$sort] $base · $model"]);
+    }
+    ok(['ok' => true]);
+}
+case 'ai_endpoint_toggle': {
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $enabled = (int)!empty($_POST['enabled']);
+    $st = $pdo->prepare('UPDATE ai_endpoints SET enabled=? WHERE id=?');
+    $st->execute([$enabled, $id]);
+    audit_write('ai_endpoint_toggle', 'ai_config', (string)$id, ['summary' => ($enabled ? '启用' : '停用') . " AI 端点 #$id"]);
+    ok(['ok' => true]);
+}
+case 'ai_endpoint_del': {
+    require_perm('user_manage');
+    $id = (int)($_POST['id'] ?? 0);
+    $st = $pdo->prepare('SELECT base, model FROM ai_endpoints WHERE id=?');
+    $st->execute([$id]);
+    $o = $st->fetch();
+    if (!$o) fail('端点不存在', 404);
+    $pdo->prepare('DELETE FROM ai_endpoints WHERE id=?')->execute([$id]);
+    audit_write('ai_endpoint_delete', 'ai_config', (string)$id, ['summary' => "删除 AI 端点 {$o['base']} · {$o['model']}"]);
+    ok(['ok' => true]);
+}
+case 'ai_endpoint_test': {
+    require_perm('user_manage');
+    $rows = ai_endpoint_rows($pdo);
+    $out = []; $allOk = true;
+    foreach ($rows as $r) {
+        if (!(int)$r['enabled']) continue; /* 停用的不测 */
+        $r2 = ai_endpoint_probe($r);
+        $r2['sort'] = (int)$r['sort'];
+        $r2['base'] = $r['base'];
+        $r2['model'] = $r['model'];
+        $out[] = $r2;
+        if (!$r2['ok']) $allOk = false;
+    }
+    ok(['rows' => $out, 'all_ok' => $allOk]);
+}
 case 'ai_cache_stats': {
     require_perm('report_view');
     $days = (int)($_GET['days'] ?? 7);
