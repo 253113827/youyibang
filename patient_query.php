@@ -9,7 +9,7 @@ header('Content-Type: text/html; charset=utf-8');
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>就诊记录查询 - 福俭堂国医馆</title>
 <style>
-:root { --primary:#00b578; --bg:#f5f6f7; --card:#fff; --line:#eee; --txt:#26303a; --sub:#99a1ad; }
+/* 颜色变量统一由 assets/design-tokens.css 提供（全站单一主色），不再各页自定义 */
 * { box-sizing:border-box; margin:0; padding:0; }
 body { font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif; background:var(--bg); color:var(--txt); min-height:100vh; }
 .wrap { max-width:480px; margin:0 auto; padding:16px 14px 40px; }

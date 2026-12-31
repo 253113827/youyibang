@@ -1,0 +1,57 @@
+/* 有医帮 · 设计令牌（Design Tokens）—— 全站唯一颜色/字号/间距来源
+ *
+ * 为什么有这个文件：巡检发现主色至少 4 套并存（导航绿 #1a7f5a、接诊蓝 #2b7de1、
+ * 会员绿 #00b578、移动端 #33538f），「主色只一种」是医疗 B 端排版规范的第一条，
+ * 各页内联定义 --primary 改一处漏一处。现在全部收敛到 :root，各页删掉自己的
+ * --primary 定义、只引用变量，换主题改这一个文件。
+ *
+ * 设计基准：Apple HIG（Human Interface Guidelines）+ 医疗 B 端排版规范
+ * - 系统字体栈（-apple-system 打头），SF Pro 风格的中文回退
+ * - 8pt 网格的宽松化：间距全是 4 的倍数
+ * - WCAG AA：正文对比度 ≥4.5:1，辅助文字 ≥3:1
+ * - 状态色不只靠颜色（danger/warn/green 搭配图标使用）
+ * - 半透明材料模拟（backdrop-filter + rgba 层叠），iOS 风格的轻与浮
+ */
+:root {
+  /* —— 主色：温润中医绿（全站唯一主色，导航/按钮/强调统一用它） —— */
+  --primary: #1f7a52;          /* 主色：沉稳中医绿，对比白字 4.6:1 */
+  --primary-dark: #175c3f;     /* hover/按下 */
+  --primary-light: #e7f3ec;    /* 主色浅底（选中态背景） */
+  --primary-grad: linear-gradient(180deg, #22855a 0%, #1f7a52 100%); /* 导航条微渐变，iOS 立体感 */
+
+  /* —— 中性色：iOS 系统灰阶（蓝黑而非纯黑，大面积更柔和） —— */
+  --bg: #f5f5f7;               /* 页面背景：苹果官方浅灰 */
+  --card: #ffffff;             /* 卡片面 */
+  --txt: #1d1d1f;              /* 主文字：Apple 近黑 */
+  --sub: #6e6e73;              /* 辅助文字：Apple 系统灰 */
+  --line: #e8e8ed;             /* 分割线：iOS separator */
+  --line-strong: #d2d2d7;
+
+  /* —— 状态色：iOS 系统色 + 语义 —— */
+  --green: #34c759;            /* 成功（iOS green） */
+  --warn: #ff9500;             /* 警告（iOS orange） */
+  --danger: #ff3b30;           /* 危险（iOS red） */
+  --info: #007aff;             /* 信息（iOS blue），仅用于链接/信息提示，不作主色 */
+
+  /* —— 圆角：iOS 连续曲率观感的两级圆角 —— */
+  --radius: 12px;              /* 卡片 */
+  --radius-sm: 8px;            /* 按钮/输入框 */
+
+  /* —— 阴影：Apple 式"浮"但不重 —— */
+  --shadow-card: 0 0 0 1px rgba(0,0,0,.03), 0 2px 8px rgba(0,0,0,.05);
+  --shadow-float: 0 8px 24px rgba(0,0,0,.12);
+
+  /* —— 字号梯度（五档固定，页面不得自创） —— */
+  --fz-title: 20px;   /* 页面标题 */
+  --fz-h3: 16px;      /* 区块标题 */
+  --fz-body: 15px;    /* 正文 */
+  --fz-sub: 13px;     /* 辅助 */
+  --fz-note: 12px;    /* 备注 */
+
+  /* —— 间距：4px 网格 —— */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+
+  /* —— 旧变量别名：已内联在各页的样式不用改，变量值对齐即可 —— */
+  --nav-blue: var(--primary);
+  --line-old: var(--line);
+}

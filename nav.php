@@ -55,16 +55,18 @@ $navItems = [
     ['users.php',     '账号管理', 'user_manage'],
 ];
 ?>
+<!-- 设计令牌：全站颜色/字号/间距唯一来源（Apple HIG 基准），换主题只改这一个文件 -->
+<link rel="stylesheet" href="assets/design-tokens.css">
 <style>
 /* 基础样式也放在这里：组件自带样式，页面不必再各写一份。
  * 历史坑：新增页面只 include 了 nav.php 却没抄 .navbar 样式，导航渲染成一排默认蓝色链接。
  * 各页原先自带的 .navbar 规则与此等价，重复定义不影响；此处位于文档靠后，窄屏规则优先。
  * 桌面宽屏也换行：全部入口在 1400px 下装不满，原先是横向滚动——鼠标滚轮不横滚，
  * 右侧「审方台账/卫健监管/导出」等于看不见（只有拖动滚动条才发现）。换行铺开，入口全可见。 */
-.navbar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:#1f6f43;color:#fff;padding:6px 12px;height:auto;min-height:44px;overflow:visible}
+.navbar{display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:var(--primary-grad,#1f7a52);color:#fff;padding:6px 12px;height:auto;min-height:44px;overflow:visible;backdrop-filter:saturate(1.4);-webkit-backdrop-filter:saturate(1.4)}
 .navbar .logo{font-weight:700;margin-right:14px;white-space:nowrap}
-.navbar a{color:#d6efe0;text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap}
-.navbar a.act{background:#2e9159;color:#fff}
+.navbar a{color:rgba(255,255,255,.85);text-decoration:none;padding:6px 10px;border-radius:6px;font-size:13px;white-space:nowrap;transition:background .15s ease,color .15s ease}
+.navbar a.act{background:rgba(255,255,255,.18);color:#fff;font-weight:600}
 .navbar .right{margin-left:auto;white-space:nowrap}
 /* 工具条（.subbar）通用修正：各页把日期/搜索框交给全局 input 规则后会被撑成整行，
  * 把同一行的筛选按钮挤成竖排单字（收费页"待收费/已收费"变成一列字，点起来都认不出）。
@@ -78,7 +80,7 @@ $navItems = [
   .navbar{height:auto!important;min-height:44px;flex-wrap:wrap;padding:6px 8px!important;overflow:visible!important}
   .navbar .logo{margin-right:8px}
   .navbar a{padding:5px 8px!important;font-size:12px!important}
-  .navbar .right{margin-left:0!important;flex-basis:100%;display:flex;gap:4px;padding-top:5px;border-top:1px solid rgba(255,255,255,.15)}
+  .navbar .right{margin-left:0!important;flex-basis:100%;display:flex;gap:4px;padding-top:5px;border-top:1px solid rgba(255,255,255,.2)}
 }
 </style>
 <nav class="navbar">

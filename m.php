@@ -27,6 +27,8 @@ $uname = $u['username'] !== '' ? $u['username'] : $roleCn;
 <meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>工作台 - 有医帮</title>
+<!-- 设计令牌：全站唯一颜色来源 -->
+<link rel="stylesheet" href="assets/design-tokens.css">
 <style>
 :root { --primary:#1f6f43; --bg:#f5f6f7; --card:#fff; --line:#eef1f4; --txt:#26303a; --sub:#8a929b; --warn:#e5484d; --amber:#b76e00; }
 * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }

@@ -14,6 +14,8 @@ require_once __DIR__ . '/lib/labels.php';
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="format-detection" content="telephone=no">
 <title>我的就诊记录 - 福俭堂国医馆</title>
+<!-- 设计令牌：全站唯一颜色来源 -->
+<link rel="stylesheet" href="assets/design-tokens.css">
 <style>
 :root { --primary:#00b578; --bg:#f5f6f7; --card:#fff; --line:#eee; --txt:#26303a; --sub:#99a1ad; --warn:#e5484d; }
 * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }

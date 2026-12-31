@@ -13,7 +13,7 @@ require_once __DIR__ . '/lib/labels.php';
 <title>预约挂号 - 福俭堂国医馆</title>
 <script src="assets/localdate.js"></script>
 <style>
-:root { --primary:#00b578; --bg:#f5f6f7; --card:#fff; --line:#eee; --txt:#26303a; --sub:#99a1ad; --warn:#ef6c00; }
+/* 颜色变量统一由 assets/design-tokens.css 提供（全站单一主色），不再各页自定义 */
 * { box-sizing:border-box; margin:0; padding:0; }
 body { font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; background:var(--bg); color:var(--txt); min-height:100vh; }
 .wrap { max-width:480px; margin:0 auto; padding:0 14px 40px; }

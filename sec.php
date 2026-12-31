@@ -20,7 +20,7 @@ $exp = sec_pw_expired(db(), (int)$me['uid']);
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>有医帮 - 安全中心</title>
 <style>
-:root { --nav-blue:#33538f; --primary:#2b7de1; --green:#00b578; --warn:#d48806; --danger:#c0392b; --line:#e8e8e8; }
+/* 颜色变量统一由 assets/design-tokens.css 提供（全站单一主色），不再各页自定义 */
 * { box-sizing:border-box; }
 body { margin:0; font:13px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#eef1f6; color:#333; }
 button { font-family:inherit; }
