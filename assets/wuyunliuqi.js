@@ -275,10 +275,6 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
           <td ${th}>农历</td>
           ${nyYearHtml}
         </tr>
-        </table>
-        </div>
-        <div style="overflow-x:auto;margin-top:-1px">
-        <table style="width:100%;border-collapse:collapse;font-size:13px">
         <tr style="background:var(--bg,#f7f7f7)">
           <td ${th} colspan="${(LJ[0] ? LJ[0].list.length : 10) + 1}" style="text-align:left;font-size:12px">流年（每大运10年）</td>
         </tr>
