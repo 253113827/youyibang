@@ -285,7 +285,7 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     </div>
     ${yunqiHtml(p.yunqi)}
     ${ssListHtml(SH)}
-    <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（夏光明书 p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
+    <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（施宣赫【太素八部】p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
 }
 
 function wyWxC(ch) {
@@ -634,7 +634,7 @@ function wySaveRecord(rec) {
     .catch(() => {});
 }
 
-/* ===== 五运六气详细测算（夏光明「天龙八部」· 一甲子逐年白话披露） ===== */
+/* ===== 五运六气详细测算（施宣赫【太素八部】· 一甲子逐年白话披露） ===== */
 function _wyResolve() {
   const $ = id => document.getElementById(id);
   const birth = $('wyBirth') ? $('wyBirth').value : '';
@@ -667,7 +667,7 @@ function wyDetail() {
   const r = _wyResolve();
   if (!r || r.error) { if (box) box.innerHTML = '<p class="hint">' + _wyEsc((r && r.error) || '请先填写出生信息') + '</p>'; return; }
   if (!box) return;
-  box.innerHTML = '<div class="card"><div class="body" style="font-size:13px;color:#666">正在按夏光明「天龙八部」做详细测算（含一甲子 60 年逐年披露，约需 1–2 秒）…</div></div>';
+  box.innerHTML = '<div class="card"><div class="body" style="font-size:13px;color:#666">正在按施宣赫【太素八部】做详细测算（含一甲子 60 年逐年披露，约需 1–2 秒）…</div></div>';
   const fd = new FormData();
   fd.append('solar', r.solarDate); fd.append('time', r.clockTime);
   fd.append('lon', r.lon); fd.append('sex', r.sex);
@@ -785,7 +785,7 @@ function renderXiaming(d, r) {
 
   return `
     <div class="card" style="margin-bottom:10px">
-      <h3 style="font-size:15px;padding:10px 10px 0">五运六气详细测算 · 夏光明「天龙八部」</h3>
+      <h3 style="font-size:15px;padding:10px 10px 0">五运六气详细测算 · 施宣赫【太素八部】</h3>
       <div style="padding:4px 10px 10px;font-size:12px;color:#555;line-height:1.8">
         <div>${E(CUR.patient && CUR.patient.name || '')} ${E(base.sex === '女' ? '坤造（女命）' : '乾造（男命）')} · 公历 ${E(r.solarDate)} ${E(r.clockTime)} · 真太阳时 ${E(base.zhen || '')}（${E(base.shichen || '')}）${r.place ? ' · ' + E(r.place) : ''}</div>
         <div style="margin-top:5px">${pillarTable}</div>
@@ -793,7 +793,7 @@ function renderXiaming(d, r) {
     </div>
 
     <div class="card" style="margin-bottom:10px">
-      <h3 style="font-size:14px;padding:8px 10px 0">天龙八部 · 逐部白话</h3>
+      <h3 style="font-size:14px;padding:8px 10px 0">太素八部 · 逐部白话</h3>
       <div style="padding:2px 10px 10px">${eight}</div>
     </div>
 

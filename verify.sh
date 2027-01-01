@@ -2184,8 +2184,8 @@ print("OK")
     esac
 fi
 
-echo "== 73. 五运六气详细测算（夏光明天龙八部 + 一甲子逐年白话）=="
-# 需求：开始测算旁加「五运六气详细测算」按钮；按夏光明《真传八字基础核心教程》天龙八部推演；
+echo "== 73. 五运六气详细测算（施宣赫【太素八部】+ 一甲子逐年白话）=="
+# 需求：开始测算旁加「五运六气详细测算」按钮；按施宣赫【太素八部】推演；
 # 一甲子 60 年逐年披露，全部大白话，标关键年与事件，重点健康与家人。
 if [ -f api/xiaming_json.py ] && grep -qF 'def build_all' api/xiaming_json.py && grep -qF 'def compute_wangshuai' api/xiaming_json.py && grep -qF 'def compute_yongshen' api/xiaming_json.py && grep -qF 'def build_liuqin' api/xiaming_json.py && grep -qF 'def make_year' api/xiaming_json.py; then ok "详细测算引擎模块在位（旺衰数值法/用神/六亲/逐年）"; else bad "缺 api/xiaming_json.py 或其核心函数"; fi
 if grep -qF 'range(60)' api/xiaming_json.py && grep -qF 'YOUTH_SS' api/xiaming_json.py && grep -qF 'if age == 0' api/xiaming_json.py; then ok "一甲子 60 年逐年 + 分龄口吻（幼年/读书/成年/出生当年）"; else bad "缺 60 年逐年或分龄口吻"; fi
@@ -2194,6 +2194,8 @@ if grep -qF "case 'xiaming_detail'" api.php && grep -qF 'xiaming_json.py' api.ph
 if grep -A22 "case 'xiaming_detail'" api.php | grep -qF "xiaming_detail" && ! grep -A22 "case 'xiaming_detail'" api.php | grep -qE 'INSERT|UPDATE|DELETE'; then ok "详细测算只读不落库（保留历史只存排盘快照的口径）"; else bad "xiaming_detail 出现写库或缺失"; fi
 if grep -qF 'function wyDetail' assets/wuyunliuqi.js && grep -qF 'function renderXiaming' assets/wuyunliuqi.js && grep -qF 'function _wyResolve' assets/wuyunliuqi.js; then ok "前端详细测算/渲染/共用入参解析在位"; else bad "前端详细测算函数缺失"; fi
 if grep -qF '五运六气详细测算' assets/wuyunliuqi.js && grep -qF 'id="wyDetail"' assets/wuyunliuqi.js && grep -qF '☰ 开始测算' assets/wuyunliuqi.js; then ok "按钮与容器在位（开始测算旁）"; else bad "缺按钮或详细结果容器"; fi
+if grep -qF '施宣赫【太素八部】' assets/wuyunliuqi.js && grep -qF '太素八部 · 逐部白话' assets/wuyunliuqi.js && ! grep -qE '夏光明|天龙八部' assets/wuyunliuqi.js; then ok "前端文案统一为施宣赫【太素八部】（无旧名残留）"; else bad "前端仍含旧名或缺施宣赫【太素八部】"; fi
+if grep -qF '施宣赫【太素八部】' api/xiaming_json.py && grep -qF '"ref": "太素八部 p' api/xiaming_json.py && ! grep -qE '夏光明|天龙八部' api/xiaming_json.py; then ok "详细测算输出（八部/出处/免责声明）统一为施宣赫【太素八部】"; else bad "后端输出仍含旧名或缺新名"; fi
 if grep -qF '关键</span>' assets/wuyunliuqi.js && grep -qF '关键年份（' assets/wuyunliuqi.js && grep -qF '事件：' assets/wuyunliuqi.js && grep -qF '健康：' assets/wuyunliuqi.js && grep -qF '家人：' assets/wuyunliuqi.js; then ok "逐年行标注关键年/事件/健康/家人"; else bad "逐年行缺标注项"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ ! -f /tmp/yyb_verify_ck.txt ]; then

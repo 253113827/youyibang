@@ -912,7 +912,7 @@ function appt_doctors_key(string $c): string {
 
 switch ($act) {
 
-/* ---------- 八字排盘（夏光明思路：真太阳时+十神+藏干+纳音+神煞） ---------- */
+/* ---------- 八字排盘（施宣赫【太素八部】思路：真太阳时+十神+藏干+纳音+神煞） ---------- */
 case 'bazi_paipan': {
     $solar = trim($_REQUEST['solar'] ?? '');
     $time = trim($_REQUEST['time'] ?? '');
@@ -935,7 +935,7 @@ case 'bazi_paipan': {
 }
 
 case 'xiaming_detail': {
-    /* 夏光明「天龙八部」详细测算：一甲子逐年白话披露（含健康/家人），只读不落库 */
+    /* 施宣赫【太素八部】详细测算：一甲子逐年白话披露（含健康/家人），只读不落库 */
     $solar = trim($_REQUEST['solar'] ?? '');
     $time = trim($_REQUEST['time'] ?? '');
     $lon = floatval($_REQUEST['lon'] ?? 120);
