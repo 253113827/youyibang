@@ -183,7 +183,8 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   /* 日柱纳音后空亡标注 */
   const nyDay = NY.day + (kw && (SH.kongwang || []).includes(P.day[1]) ? ' (空亡)' : '');
   const lunarStr = cal === 'lunar' ? '农历 ' + birth : '公历 ' + solarDate;
-  const topLine = (CUR.patient && CUR.patient.name ? CUR.patient.name + ' ' : '') + p.sex + '命 · ' + lunarStr + ' ' + p.time;
+  const gzLabel = p.sex === '男' ? '乾造' : '坤造';
+  const topLine = (CUR.patient && CUR.patient.name ? CUR.patient.name + ' ' : '') + gzLabel + ' · ' + lunarStr + ' ' + p.time;
 
   const cols = [
     { label: '年柱', gan: P.year[0], zhi: P.year[1], ss: SS.year, cg: CG.year, ny: NY.year },
@@ -195,7 +196,7 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   const now = new Date();
   const nowYearRef = now.getFullYear();
   const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
-  const tdC = 'style="padding:5px 4px;text-align:center"';
+  const tdC = 'style="padding:5px 4px;text-align:center;min-width:56px"';
   const dyCols = DY.list || [];
   const birthYear = parseInt(p.solar.slice(0, 4), 10);
   /* 大运行：干支（下带对应农历年起始年） */
