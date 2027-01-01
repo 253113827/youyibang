@@ -192,6 +192,8 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     { label: '时柱', gan: P.hour[0], zhi: P.hour[1], ss: SS.hour, cg: CG.hour, ny: NY.hour }
   ];
 
+  const now = new Date();
+  const nowYearRef = now.getFullYear();
   const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
   const tdC = 'style="padding:5px 4px;text-align:center"';
   const dyCols = DY.list || [];
@@ -219,7 +221,6 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   const lnYearHead = LJ.map(L =>
     `<td style="padding:2px 4px;text-align:center;font-size:10px;color:#999">${L.start_year}</td>`).join('');
 
-  const now = new Date();
 
   return `
     <div class="card" style="margin-bottom:10px">
