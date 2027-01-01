@@ -3797,3 +3797,4 @@ verify.sh 第 70 组：接口在位、权限门、审计、走表与兜底、导
 ## 第八十四章　五运六气测算记录（保存 / 自动读取 / 历史）
 
 `wuyun_records` 存整份排盘快照（`pan_json`），不做重算：流年/岁运随年份变化，重算会让历史记录变成另一份结论；快照回放才能保证「上次测算的内容」原样可见。写入走 `api.php` 的 `wuyun_save`（`patient_edit` 权限），读走 `wuyun_list`（轻量元数据，列表最多 60 条）与 `wuyun_get`（单条完整快照，带 `patient_id` 归属校验）。前端 `assets/wuyunliuqi.js`：`openWuyun()` → `wyLoadHist(true)` 自动读取最近一条并回填 `wyFillForm`；`wyCalc()` 成功后 `wySaveRecord()` 新增记录；历史卡片 `wyOpenHist(id)` 回看。安全注意：`renderPan` 用 innerHTML 拼 HTML，而快照来自库内，故 `wuyun_save` 递归拒绝含尖括号的字符串。verify.sh 第 72 组。
+- 历史维护（v=23）：`wuyun_del` 按 `id + patient_id` 删除（带 `patient_edit` 闸）；前端 `wyDelHist` 二次确认，删除当前记录后自动回看剩余最新一条；`wyPickCmp` 最多勾选 2 条，`wyDoCompare` 并行 `wuyun_get` 后由 `_wyCmpRows` 生成对比表并高亮差异；列表 >5 条折叠（`WY_HIST_OPEN`）。坑：全局样式 `input{width:100%}` 会把历史行复选框撑成整行宽、把文字挤到 0 宽，必须 `width:14px;height:14px;min-width:0`。

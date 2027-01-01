@@ -996,6 +996,16 @@ case 'wuyun_save': {
     ok(['id' => (int)$pdo->lastInsertId()]);
 }
 
+case 'wuyun_del': {
+    require_perm('patient_edit');
+    $id = (int)($_POST['id'] ?? $_GET['id'] ?? 0);
+    $pid = (int)($_POST['patient_id'] ?? $_GET['patient_id'] ?? 0);
+    if ($id <= 0 || $pid <= 0) fail('缺少记录 ID');
+    $st = $pdo->prepare('DELETE FROM wuyun_records WHERE id=? AND patient_id=?');
+    $st->execute([$id, $pid]);
+    if (!$st->rowCount()) fail('记录不存在或无权删除', 404);
+    ok(['id' => $id]);
+}
 /* ---------- 拉取增量（轮询同步） ---------- */
 case 'poll': {
     $cid = (int)($_GET['case_id'] ?? 0);

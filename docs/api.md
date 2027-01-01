@@ -3555,3 +3555,5 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - `act=wuyun_list&patient_id=`：返回该患者测算记录元数据（按 id 倒序，最多 60 条），不含 `pan` 大字段（`id,birth,cal,hour_idx,place,solar,clock,lon,sex,uid,uname,created_at`）。
 - `act=wuyun_get&id=&patient_id=`：返回 `record`（同列表字段）与 `pan`（入库快照，原样回渲染，不重算——流年盘以测算当日为准）。
 - 前端：点击「开始测算」成功后 `wySaveRecord()` 落库并刷新历史；`openWuyun()` 打开即 `wyLoadHist(true)`，有历史则自动回填出生信息并渲染最近一条；历史卡片点击 `wyOpenHist(id)` 回看旧记录（未绑定患者 id 时不保存）。
+- `act=wuyun_del`（POST，`require_perm('patient_edit')`）：入参 `patient_id`、`id`；按 `id AND patient_id` 删除单条历史（不能跨患者删），返回 `{ok:true,id}`；不存在或非本人患者返回 404。前端 ✕ 按钮二次确认后调用；删除的是当前查看记录时自动打开剩余最新一条，删空则提示重新测算。
+- 历史卡片交互：超过 5 条折叠为「展开全部（N 条）/收起」；每行勾选框最多选 2 条，「对比所选（n/2）」点亮后可对比，`wyDoCompare()` 并行取两条快照，`_wyCmpRows()` 抽出 15 个关键项（记录时间/测算人/出生信息/公历排盘/性别/四柱/十神/先天岁运/司天在泉/病性/六气扶抑/流年岁运/司天在泉/病性/重点脏腑）并排展示，差异项黄色高亮。注意勾选框必须显式定宽（全局 `input{width:100%}` 会把复选框撑满整行）。

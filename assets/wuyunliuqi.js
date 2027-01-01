@@ -60,7 +60,7 @@ function _wyTrueSolar(d, place) {
 
 function openWuyun() {
   if (!CUR.patient) { _ptModal('☯ 五运六气', '<p class="hint">请先选择患者</p>'); return; }
-  WY_HIST = []; WY_CUR_ID = 0;
+  WY_HIST = []; WY_CUR_ID = 0; WY_CMP_SEL = []; WY_HIST_OPEN = false;
   const html = _wyHtml();
   _ptModal('☯ 五运六气 - ' + (CUR.patient.name || ''), html);
   wyPreview();
@@ -106,6 +106,7 @@ function _wyHtml() {
       </div>
     </div>
     <div id="wyHist"></div>
+    <div id="wyCmp"></div>
     <div id="wyResult"></div>`;
   return html;
 }
@@ -460,21 +461,149 @@ function wyLoadHist(autoRender) {
     .catch(() => {});
 }
 
+var WY_CMP_SEL = [];    /* 勾选待对比的纪录 id（最多 2 条） */
+var WY_HIST_OPEN = false; /* 历史超过 5 条是否展开全部 */
+
 function wyRenderHist() {
   const box = document.getElementById('wyHist');
   if (!box) return;
   if (!WY_HIST.length) { box.innerHTML = ''; return; }
-  const rows = WY_HIST.map(r => {
-    const act = Number(r.id) === Number(WY_CUR_ID);
+  /* 旧的勾选可能含已删记录，清掉无效 id，保持顺序稳定 */
+  WY_CMP_SEL = WY_CMP_SEL.filter(id => WY_HIST.some(r => Number(r.id) === Number(id)));
+  const showN = WY_HIST_OPEN ? WY_HIST.length : 5;
+  const rows = WY_HIST.slice(0, showN).map(r => {
+    const rid = Number(r.id);
+    const act = rid === Number(WY_CUR_ID);
+    const sel = WY_CMP_SEL.indexOf(rid) >= 0;
     const calTxt = (r.cal === 'solar' ? '公历 ' : '农历 ') + r.birth;
     const meta = [calTxt, _wyHourText(r.hour_idx), r.place || ''].filter(Boolean).join(' · ');
-    return `<div onclick="wyOpenHist(${Number(r.id)})" title="点击查看这次测算" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;margin:3px 0;border:1px solid ${act ? '#2e7d32' : '#e6e6e6'};background:${act ? '#f2f8f2' : '#fff'};font-size:12px">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${_wyEsc(String(r.created_at || '').slice(0, 16))}</b> · ${_wyEsc(meta)}${r.uname ? ' · ' + _wyEsc(r.uname) : ''}</span>
-      <span style="flex:none;color:${act ? '#2e7d32' : '#888'};font-weight:${act ? 700 : 400}">${act ? '当前' : '查看'}</span></div>`;
+    return `<div onclick="wyOpenHist(${rid})" title="点击查看这次测算" style="display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;cursor:pointer;margin:3px 0;border:1px solid ${act ? '#2e7d32' : '#e6e6e6'};background:${act ? '#f2f8f2' : '#fff'};font-size:12px">
+      <input type="checkbox" ${sel ? 'checked' : ''} onclick="event.stopPropagation()" onchange="wyPickCmp(${rid}, this.checked)" title="勾选两条用于对比" style="flex:none;width:14px;height:14px;min-width:0;margin:0;padding:0;cursor:pointer">
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${_wyEsc(String(r.created_at || '').slice(0, 16))}</b> · ${_wyEsc(meta)}${r.uname ? ' · ' + _wyEsc(r.uname) : ''}</span>
+      <span style="flex:none;color:${act ? '#2e7d32' : '#888'};font-weight:${act ? 700 : 400}">${act ? '当前' : '查看'}</span>
+      <span onclick="wyDelHist(${rid}, event)" title="删除这条记录" style="flex:none;color:#bbb;padding:0 2px;font-size:14px;line-height:1">✕</span></div>`;
   }).join('');
+  const more = WY_HIST.length > 5
+    ? `<button class="btn gray sm" style="padding:1px 8px;font-size:11px" onclick="WY_HIST_OPEN=!WY_HIST_OPEN;wyRenderHist()">${WY_HIST_OPEN ? '收起' : '展开全部（' + WY_HIST.length + ' 条）'}</button>`
+    : '';
+  const cmpBtn = `<button class="btn sm ${WY_CMP_SEL.length === 2 ? 'primary' : 'gray'}" style="padding:1px 8px;font-size:11px;${WY_CMP_SEL.length === 2 ? '' : 'opacity:.55'}" ${WY_CMP_SEL.length === 2 ? '' : 'disabled'} onclick="wyDoCompare()">对比所选（${WY_CMP_SEL.length}/2）</button>`;
+  const clearBtn = WY_CMP_SEL.length
+    ? `<button class="btn gray sm" style="padding:1px 8px;font-size:11px" onclick="WY_CMP_SEL=[];wyRenderHist()">清空勾选</button>` : '';
   box.innerHTML = `<div class="card" style="margin-bottom:10px">
-    <h3 style="font-size:14px;padding:8px 10px 0">测算历史 <span style="font-weight:400;font-size:11px;color:#999">共 ${WY_HIST.length} 次 · 点击回看，重新测算会新增一条</span></h3>
-    <div style="padding:6px 10px 10px;max-height:140px;overflow:auto">${rows}</div></div>`;
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px 0">
+      <div style="font-size:14px;font-weight:700">测算历史 <span style="font-weight:400;font-size:11px;color:#999">共 ${WY_HIST.length} 次 · 点击回看，重新测算会新增一条；勾选两条可对比</span></div>
+      <div style="display:flex;align-items:center;gap:6px">${clearBtn}${cmpBtn}${more}</div>
+    </div>
+    <div style="padding:6px 10px 10px;max-height:${WY_HIST_OPEN ? 'none' : '160px'};overflow:auto">${rows}</div></div>`;
+}
+
+function wyPickCmp(id, on) {
+  id = Number(id);
+  if (on) {
+    if (WY_CMP_SEL.indexOf(id) < 0) WY_CMP_SEL.push(id);
+    if (WY_CMP_SEL.length > 2) WY_CMP_SEL.shift(); /* 最多两条：再勾新的挤掉最早勾的 */
+  } else {
+    WY_CMP_SEL = WY_CMP_SEL.filter(x => x !== id);
+  }
+  wyRenderHist();
+}
+
+function wyCloseCmp() {
+  const box = document.getElementById('wyCmp');
+  if (box) box.innerHTML = '';
+}
+
+/* 删除一条历史记录（确认后删除；删的是当前查看的且还有别的 → 自动打开最新一条） */
+function wyDelHist(id, ev) {
+  if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+  const r = WY_HIST.find(x => Number(x.id) === Number(id));
+  if (!r) return;
+  const label = String(r.created_at || '').slice(0, 16) + ' ' + (r.cal === 'solar' ? '公历 ' : '农历 ') + r.birth;
+  if (!confirm('删除这条测算记录？\n' + label + '\n删除后不可恢复。')) return;
+  const pid = _wyPid();
+  const fd = new FormData();
+  fd.append('patient_id', pid);
+  fd.append('id', id);
+  fetch(A + 'wuyun_del', { method: 'POST', body: fd })
+    .then(res => res.json())
+    .then(j => {
+      if (!j || !j.ok) { alert((j && j.error) || '删除失败'); return; }
+      WY_CMP_SEL = WY_CMP_SEL.filter(x => Number(x) !== Number(id));
+      WY_HIST = WY_HIST.filter(x => Number(x.id) !== Number(id));
+      if (WY_CMP_SEL.length < 2) wyCloseCmp();
+      if (Number(id) === Number(WY_CUR_ID)) {
+        WY_CUR_ID = 0;
+        if (WY_HIST.length) { wyRenderHist(); wyOpenHist(WY_HIST[0].id, true); }
+        else {
+          const res = document.getElementById('wyResult');
+          if (res) res.innerHTML = '<p class="hint">该患者暂无测算记录，填写出生信息后点击「开始测算」。</p>';
+          wyRenderHist();
+        }
+      } else {
+        wyRenderHist();
+      }
+    })
+    .catch(() => alert('网络异常，删除失败'));
+}
+
+/* 取一条记录的关键字段做对比行 */
+function _wyCmpRows(rec, pan) {
+  const P = pan.pillars || {}, SS = pan.shi_shen || {}, YQ = pan.yunqi || {};
+  const b = YQ.birth || {}, c = YQ.current || {};
+  const calTxt = (rec.cal === 'solar' ? '公历 ' : '农历 ') + rec.birth;
+  const pil = k => P[k] || '—';
+  return [
+    ['记录时间', String(rec.created_at || '').slice(0, 16)],
+    ['测算人', rec.uname || '—'],
+    ['出生信息', calTxt + ' ' + _wyHourText(rec.hour_idx) + (rec.place ? ' · ' + rec.place : '')],
+    ['公历 / 排盘', (rec.solar || '—') + ' ' + (rec.clock || '')],
+    ['性别', rec.sex === 'female' ? '女（坤造）' : '男（乾造）'],
+    ['四柱', [pil('year'), pil('month'), pil('day'), pil('hour')].join(' ')],
+    ['十神', [SS.year || '—', SS.month || '—', '日干', SS.hour || '—'].join(' ')],
+    ['先天岁运', b.suiyun ? (b.suiyun.label + '（' + b.suiyun.type + '）') : '—'],
+    ['先天司天 / 在泉', (b.sitian && b.zaiquan) ? (b.sitian.qi + ' / ' + b.zaiquan.qi) : '—'],
+    ['先天病性', b.bixing || '—'],
+    ['六气扶抑', (b.balance && b.balance.level) || '—'],
+    ['流年岁运', c.gz ? (c.gz + ' ' + (c.suiyun ? c.suiyun.label : '')) : '—'],
+    ['流年司天 / 在泉', (c.sitian && c.zaiquan) ? (c.sitian.qi + ' / ' + c.zaiquan.qi) : '—'],
+    ['流年病性', c.bixing || '—'],
+    ['流年重点脏腑', (c.focus_org || []).join('、') || '—']
+  ];
+}
+
+/* 对比勾选的两条排盘：逐项并排，差异项黄色高亮 */
+function wyDoCompare() {
+  if (WY_CMP_SEL.length !== 2) return;
+  const ids = WY_CMP_SEL.slice();
+  const pid = _wyPid();
+  const get = id => fetch(A + 'wuyun_get&id=' + id + '&patient_id=' + pid).then(r => r.json());
+  Promise.all([get(ids[0]), get(ids[1])]).then(([ja, jb]) => {
+    const box = document.getElementById('wyCmp');
+    if (!box) return;
+    if (!ja || !ja.ok || !jb || !jb.ok) { alert('读取记录失败'); return; }
+    const A1 = ja.record, B1 = jb.record;
+    const ra = _wyCmpRows(A1, ja.pan), rb = _wyCmpRows(B1, jb.pan);
+    const rows = ra.map((x, i) => {
+      const l = x[1], r = rb[i] ? rb[i][1] : '';
+      const diff = l !== r;
+      const td = (v, key) => `<td style="padding:3px 6px;border:1px solid #eee;${diff ? 'background:#fff3c4;font-weight:600' : ''}">${_wyEsc(v)}</td>`;
+      return `<tr><td style="padding:3px 6px;border:1px solid #eee;color:#777;white-space:nowrap;background:#fafafa">${_wyEsc(x[0])}</td>${td(l, true)}${td(r, true)}</tr>`;
+    }).join('');
+    const th = (rec, tag) => `<th style="padding:4px 6px;border:1px solid #eee;background:#f6f8f5;text-align:left;font-size:12px">${tag} · ${_wyEsc(String(rec.created_at || '').slice(0, 16))}</th>`;
+    box.innerHTML = `<div class="card" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px 0">
+        <div style="font-size:14px;font-weight:700">两次排盘对比 <span style="font-weight:400;font-size:11px;color:#999">黄色为差异项</span></div>
+        <button class="btn gray sm" style="padding:1px 8px;font-size:11px" onclick="wyCloseCmp()">关闭对比</button>
+      </div>
+      <div style="padding:6px 10px 10px;overflow:auto">
+        <table style="border-collapse:collapse;width:100%;font-size:12px">
+          <tr><th style="padding:4px 6px;border:1px solid #eee;background:#f6f8f5;text-align:left;width:92px">项目</th>${th(A1, 'A')}${th(B1, 'B')}</tr>
+          ${rows}
+        </table>
+        <div class="hint" style="font-size:11px;color:#999;margin-top:4px">左右顺序按勾选先后；仅对比关键项（出生信息 / 四柱 / 十神 / 五运六气 / 流年重点），完整排盘请点对应记录查看。</div>
+      </div></div>`;
+    if (box.scrollIntoView) box.scrollIntoView({ block: 'nearest' });
+  }).catch(() => alert('网络异常，读取记录失败'));
 }
 
 /* 把记录里的出生信息回填到表单 */

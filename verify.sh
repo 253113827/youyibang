@@ -2145,24 +2145,33 @@ if grep -qF "strpos(\$v, '<') !== false" api.php && grep -qF '排盘数据含非
 if grep -qF 'function wyLoadHist' assets/wuyunliuqi.js && grep -qF 'function wyOpenHist' assets/wuyunliuqi.js && grep -qF 'function wySaveRecord' assets/wuyunliuqi.js && grep -qF 'function wyRenderHist' assets/wuyunliuqi.js; then ok "前端历史读写/回填/渲染函数齐备"; else bad "前端测算记录函数缺失"; fi
 if grep -qF 'wyLoadHist(true);' assets/wuyunliuqi.js && grep -qF 'wySaveRecord({ birth, cal, hourIdx, place, solarDate, clockTime, lon, sex, pan: j.pan })' assets/wuyunliuqi.js; then ok "弹窗打开自动读最近一条、点击测算自动保存"; else bad "自动读取或自动保存未接线"; fi
 if grep -qF 'id="wyHist"' assets/wuyunliuqi.js && grep -qF "onclick=\"wyOpenHist(" assets/wuyunliuqi.js; then ok "历史列表可点击回看"; else bad "缺历史列表容器或回看入口"; fi
+if grep -qF "case 'wuyun_del'" api.php && grep -A4 "case 'wuyun_del'" api.php | grep -qF "require_perm('patient_edit')" && grep -qF 'DELETE FROM wuyun_records WHERE id=? AND patient_id=?' api.php; then ok "删除接口在位且按患者归属限定 + 有角色闸"; else bad "wuyun_del 缺失或未限定 patient_id"; fi
+if grep -qF 'function wyDelHist' assets/wuyunliuqi.js && grep -qF 'function wyDoCompare' assets/wuyunliuqi.js && grep -qF 'function wyPickCmp' assets/wuyunliuqi.js && grep -qF 'function _wyCmpRows' assets/wuyunliuqi.js; then ok "前端删除/勾选/对比函数齐备"; else bad "前端删除或对比函数缺失"; fi
+if grep -qF 'WY_HIST.length > 5' assets/wuyunliuqi.js && grep -qF "展开全部（" assets/wuyunliuqi.js; then ok "历史超过 5 条折叠，可展开全部"; else bad "历史列表缺折叠"; fi
+if grep -qF 'width:14px;height:14px;min-width:0' assets/wuyunliuqi.js; then ok "历史勾选框定宽（全局 input{width:100%} 会把它撑满整行）"; else bad "勾选框未定宽（会被全局 input 样式撑坏）"; fi
 if [ "${YYB_REMOTE:-0}" = "1" ]; then
     WY=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
         "https://youyibang.com/api.php?act=wuyun_list&patient_id=51" 2>/dev/null | python3 -c '
 import json,sys
 try: j=json.load(sys.stdin)
 except Exception: print("BAD:not-json"); raise SystemExit
-rs=j.get("records") or []
-if not j.get("ok") or len(rs) < 1: print("BAD:list"); raise SystemExit
-r=rs[0]
-for k in ("id","birth","cal","hour_idx","place","solar","clock","created_at"):
-    if k not in r: print("BAD:meta-"+k); raise SystemExit
-print("OK:%s:%s" % (r["id"], r["birth"]))
+rs=j.get("records")
+if not j.get("ok") or not isinstance(rs, list): print("BAD:list"); raise SystemExit
+print("OK:%d" % (len(rs)))
 ' 2>/dev/null)
     case "$WY" in
+        OK:0) ok "线上测算记录接口可用（当前无记录，返回空列表）" ;;
         OK:*)
-            RID=${WY#OK:}; RID=${RID%%:*}
+            WY2=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+                "https://youyibang.com/api.php?act=wuyun_list&patient_id=51" 2>/dev/null | python3 -c '
+import json,sys
+j=json.load(sys.stdin); r=(j.get("records") or [])[0]
+for k in ("id","birth","cal","hour_idx","place","solar","clock","created_at"):
+    if k not in r: print("BAD:meta-"+k); raise SystemExit
+print(r["id"])
+' 2>/dev/null)
             WYG=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
-                "https://youyibang.com/api.php?act=wuyun_get&id=${RID}&patient_id=51" 2>/dev/null | python3 -c '
+                "https://youyibang.com/api.php?act=wuyun_get&id=${WY2}&patient_id=51" 2>/dev/null | python3 -c '
 import json,sys
 try: j=json.load(sys.stdin)
 except Exception: print("BAD:not-json"); raise SystemExit
@@ -2170,7 +2179,7 @@ p=j.get("pan") or {}
 if not j.get("ok") or not p.get("pillars") or not p.get("yunqi"): print("BAD:pan"); raise SystemExit
 print("OK")
 ' 2>/dev/null)
-            case "$WYG" in OK) ok "线上测算记录可读（列表 + 快照含四柱与五运六气）" ;; *) bad "线上测算记录读取不符（${WYG:-空}）" ;; esac ;;
+            case "$WYG" in OK) ok "线上测算记录可读（列表元数据 + 快照含四柱与五运六气）" ;; *) bad "线上测算记录读取不符（${WYG:-空}）" ;; esac ;;
         *) bad "线上测算记录列表异常（${WY:-空}）" ;;
     esac
 fi
