@@ -211,16 +211,8 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   /* 农历年行 */
   const nyYearHtml = dyCols.map(d =>
     `<td style="padding:3px 6px;text-align:center;font-size:11px;color:#666">${d.year || (birthYear + d.start)}</td>`).join('');
-  /* 流年网格：每行一个大运，标注序号 + 10个流年干支 */
+  /* 流年数据 */
   const LJ = p.liunian || [];
-  const lnGrid = LJ.map((L, idx) =>
-    `<tr>
-      <td ${th} style="font-size:10px">${idx + 1}</td>
-      ${L.list.map(g => `<td style="padding:2px 4px;text-align:center;font-size:11px">${g}</td>`).join('')}
-    </tr>`).join('');
-  /* 流年表头（起止年份） */
-  const lnYearHead = LJ.map(L =>
-    `<td style="padding:2px 4px;text-align:center;font-size:10px;color:#999">${L.start_year}</td>`).join('');
 
 
   return `
@@ -275,17 +267,31 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
           <td ${th}>农历</td>
           ${nyYearHtml}
         </tr>
-        <tr style="background:var(--bg,#f7f7f7)">
-          <td ${th} colspan="${(LJ[0] ? LJ[0].list.length : 10) + 1}" style="text-align:left;font-size:12px">流年（每大运10年）</td>
-        </tr>
-        <tr>
-          <td ${th} style="font-size:10px">#</td>
-          ${lnYearHead}
-        </tr>
-        ${lnGrid}` : ''}
+      ` : ''}
       </table>
       </div>
     </div>
+    ${LJ.length ? `
+    <div class="card" style="margin-bottom:10px">
+      <h3>流年（每大运10年）</h3>
+      <div style="overflow-x:auto">
+      <table style="border-collapse:collapse;font-size:12px;min-width:100%">
+        <tr>
+          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">#</td>
+          ${LJ.map((L, i) => `<td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666;text-align:center">${i + 1}</td>`).join('')}
+        </tr>
+        <tr>
+          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">起年</td>
+          ${LJ.map(L => `<td style="padding:4px 8px;font-size:11px;color:#999;text-align:center">${L.start_year}</td>`).join('')}
+        </tr>
+        ${LJ.map((L, idx) => `
+        <tr>
+          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">运${idx + 1}<br><span style="color:var(--primary);font-size:10px">${L.yun}</span></td>
+          ${L.list.map(g => `<td style="padding:4px 8px;text-align:center;font-size:12px">${g}</td>`).join('')}
+        </tr>`).join('')}
+      </table>
+      </div>
+    </div>` : ''}
     ${ssListHtml(SH)}
     <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（夏光明书 p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
 }
