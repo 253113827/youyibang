@@ -74,7 +74,7 @@ function _wyHtml() {
   if (!idBirth && p.birthdate) idBirth = String(p.birthdate).slice(0, 10);
   const age = parseInt(String(p.age || '').replace(/\D/g, ''), 10) || 0;
   const now = new Date();
-  if (!idBirth) {
+  if (!idBirth && age > 0 && age < 120) {
     const y = now.getFullYear() - age;
     idBirth = y + '-01-01'; /* 年龄推算默认 1 月 1 日，页面可改 */
   }
@@ -193,17 +193,29 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   ];
 
   const dyCols = DY.list || [];
-  /* 大运每柱：上方起运岁数区间，下方干支 */
-  const nowYearRef = new Date().getFullYear();
-  const dyHtml = dyCols.map(d =>
-    `<td style="padding:4px 6px;text-align:center;min-width:52px">
-      <div style="color:#999;font-size:10px">${d.start}~${d.end}岁</div>
-      <div style="font-size:17px;font-weight:bold;color:var(--primary)">${d.gz}</div>
-    </td>`).join('');
-  /* 流年：每柱下方对应年份区间（基于出生年 + 起运岁数） */
   const birthYear = parseInt(p.solar.slice(0, 4), 10);
-  const lnHtml = dyCols.map(d =>
-    `<td style="padding:4px 6px;text-align:center;font-size:11px;color:#888">${birthYear + d.start}~${birthYear + d.end}</td>`).join('');
+  /* 大运行：干支（下带对应农历年起始年） */
+  const dyHtml = dyCols.map(d =>
+    `<td style="padding:4px 6px;text-align:center;min-width:56px">
+      <div style="font-size:16px;font-weight:bold;color:var(--primary)">${d.gz}</div>
+      <div style="color:#999;font-size:10px">${d.year || (birthYear + d.start)}</div>
+    </td>`).join('');
+  /* 实岁行 */
+  const suiHtml = dyCols.map(d =>
+    `<td style="padding:3px 6px;text-align:center;font-size:11px;color:#666">${d.start + 1}</td>`).join('');
+  /* 农历年行 */
+  const nyYearHtml = dyCols.map(d =>
+    `<td style="padding:3px 6px;text-align:center;font-size:11px;color:#666">${d.year || (birthYear + d.start)}</td>`).join('');
+  /* 流年网格：每行一个大运，标注序号 + 10个流年干支 */
+  const LJ = p.liunian || [];
+  const lnGrid = LJ.map((L, idx) =>
+    `<tr>
+      <td ${th} style="font-size:10px">${idx + 1}</td>
+      ${L.list.map(g => `<td style="padding:2px 4px;text-align:center;font-size:11px">${g}</td>`).join('')}
+    </tr>`).join('');
+  /* 流年表头（起止年份） */
+  const lnYearHead = LJ.map(L =>
+    `<td style="padding:2px 4px;text-align:center;font-size:10px;color:#999">${L.start_year}</td>`).join('');
 
   const now = new Date();
   const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
@@ -237,18 +249,42 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
           <td ${th}>纳音</td>
           ${cols.map((c, i) => `<td ${tdC} style="font-size:11px">${i === 2 ? nyDay : c.ny}</td>`).join('')}
         </tr>
+        <tr>
+          <td ${th}>长生</td>
+          ${['year','month','day','hour'].map(k => `<td ${tdC} style="font-size:12px">${(p.changsheng || {})[k] || '—'}</td>`).join('')}
+        </tr>
+        <tr>
+          <td ${th}>空亡</td>
+          ${['year','month','day','hour'].map(k => `<td ${tdC} style="font-size:11px;color:#999">${((p.kongwang_each || {})[k] || []).join('')}</td>`).join('')}
+        </tr>
         ${dyCols.length ? `
         <tr style="background:var(--bg,#f7f7f7)">
-          <td ${th} colspan="5" style="text-align:left;font-size:12px">大运（${DY.forward ? '顺' : '逆'}行）</td>
+          <td ${th} colspan="${dyCols.length + 1}" style="text-align:left;font-size:12px">大运（${DY.forward ? '顺' : '逆'}行）</td>
         </tr>
         <tr>
           <td ${th}>大运</td>
           ${dyHtml}
         </tr>
         <tr>
-          <td ${th}>流年</td>
-          ${lnHtml}
-        </tr>` : ''}
+          <td ${th}>实岁</td>
+          ${suiHtml}
+        </tr>
+        <tr>
+          <td ${th}>农历</td>
+          ${nyYearHtml}
+        </tr>
+        </table>
+        </div>
+        <div style="overflow-x:auto;margin-top:-1px">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <tr style="background:var(--bg,#f7f7f7)">
+          <td ${th} colspan="${(LJ[0] ? LJ[0].list.length : 10) + 1}" style="text-align:left;font-size:12px">流年（每大运10年）</td>
+        </tr>
+        <tr>
+          <td ${th} style="font-size:10px">#</td>
+          ${lnYearHead}
+        </tr>
+        ${lnGrid}` : ''}
       </table>
       </div>
     </div>

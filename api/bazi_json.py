@@ -51,6 +51,29 @@ NAYIN = ["海中金","炉中火","大林木","路旁土","剑锋金","山头火"
 def nayin(yz_idx):
     return NAYIN[yz_idx % 30]
 
+
+# 长生十二宫：日干 → {地支: 阶段}
+CS_STAGES = ["长生","沐浴","冠带","临官","帝旺","衰","病","死","墓","绝","胎","养"]
+def chang_sheng_table():
+    tbl = {}
+    # 阳干：长生位 甲亥 丙寅 戊寅 庚巳 壬申，顺行
+    yang_start = {"甲":9, "丙":2, "戊":2, "庚":5, "壬":10}  # 地支索引
+    # 阴干：长生位 乙午 丁酉 己酉 辛子 癸卯，逆行
+    yin_start = {"乙":6, "丁":9, "己":9, "辛":1, "癸":3}
+    for g in Gan:
+        stages = {}
+        if g in yang_start:
+            idx = yang_start[g]
+            for k in range(12):
+                stages[Zhi[(idx + k) % 12]] = CS_STAGES[k]
+        else:
+            idx = yin_start[g]
+            for k in range(12):
+                stages[Zhi[(idx - k) % 12]] = CS_STAGES[k]
+        tbl[g] = stages
+    return tbl
+CS_TABLE = chang_sheng_table()
+
 # 神煞：天乙贵人
 TIANREN = {
     "甲": ["丑","未"], "乙": ["子","申"], "丙": ["亥","酉"], "丁": ["亥","酉"],
@@ -207,11 +230,37 @@ def main():
             gz = Gan[k % 10] + Zhi[k % 12]
         qs = i * 10 - 10  # 起运岁数简化：每运10年，第i运起始 = (i-1)*10
         dayun_list.append({"gz": gz, "start": qs, "end": qs + 9})
+    # 大运对应农历起始年份（第i运起始年 = 出生年 + 起运岁数）
+    birth_year = y
+    for i, d in enumerate(dayun_list):
+        d["year"] = birth_year + d["start"]
     out["dayun"] = {
         "forward": forward,
-        "qiyun": "1岁" if not tight else "1岁",
+        "qiyun_shi": 1,
         "list": dayun_list
     }
+    # 长生十二宫：四柱地支对日干的阶段
+    cs_day = CS_TABLE[Gan[dg.tg]]
+    out["changsheng"] = {
+        "year": cs_day.get(yc[1], ""), "month": cs_day.get(mc[1], ""),
+        "day": cs_day.get(dc[1], ""), "hour": cs_day.get(hc[1], "")
+    }
+    # 每柱空亡（以该柱干支定旬）
+    out["kongwang_each"] = {
+        "year": xunkong(gz_to_idx(yc)), "month": xunkong(gz_to_idx(mc)),
+        "day": xunkong(dc_idx), "hour": xunkong(gz_to_idx(hc))
+    }
+    # 流年网格：每个大运对应10个流年干支
+    def liunian_list(start_year, yun_gz):
+        """从大运干支起始，返回10个流年干支（流年天干从大运天干起）"""
+        arr = []
+        g0 = GI[yun_gz[0]]
+        z0 = ZI[yun_gz[1]]
+        for i in range(10):
+            arr.append(Gan[(g0 + i) % 10] + Zhi[(z0 + i) % 12])
+        return arr
+    out["liunian"] = [{"yun": d["gz"], "start_year": birth_year + d["start"],
+                       "list": liunian_list(birth_year + d["start"], d["gz"])} for d in dayun_list]
 
     # 神煞计算
     # 天乙贵人：四柱地支
