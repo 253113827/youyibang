@@ -161,7 +161,6 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   const NY = p.nayin || {};
   const SH = p.shensha || {};
   const DY = p.dayun || { list: [] };
-  const SX = {'子':'鼠','丑':'牛','寅':'虎','卯':'兔','辰':'龙','巳':'蛇','午':'马','未':'羊','申':'猴','酉':'鸡','戌':'狗','亥':'猪'};
 
   const dayGanIdx = '甲乙丙丁戊己庚辛壬癸'.indexOf(P.day[0]);
   function css(cang) {
@@ -180,7 +179,6 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   }
 
   const kw = (SH.kongwang || []).join('/');
-  /* 日柱纳音后空亡标注 */
   const nyDay = NY.day + (kw && (SH.kongwang || []).includes(P.day[1]) ? ' (空亡)' : '');
   const lunarStr = cal === 'lunar' ? '农历 ' + birth : '公历 ' + solarDate;
   const gzLabel = p.sex === '男' ? '乾造' : '坤造';
@@ -189,31 +187,81 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
   const cols = [
     { label: '年柱', gan: P.year[0], zhi: P.year[1], ss: SS.year, cg: CG.year, ny: NY.year },
     { label: '月柱', gan: P.month[0], zhi: P.month[1], ss: SS.month, cg: CG.month, ny: NY.month },
-    { label: '日柱', gan: P.day[0], zhi: P.day[1], ss: '日主', cg: CG.day, ny: nyDay, isDay: true },
+    { label: '日柱', gan: P.day[0], zhi: P.day[1], ss: '日干', cg: CG.day, ny: nyDay, isDay: true },
     { label: '时柱', gan: P.hour[0], zhi: P.hour[1], ss: SS.hour, cg: CG.hour, ny: NY.hour }
   ];
 
   const now = new Date();
   const nowYearRef = now.getFullYear();
-  const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
-  const tdC = 'style="padding:5px 4px;text-align:center;min-width:56px"';
   const dyCols = DY.list || [];
   const birthYear = parseInt(p.solar.slice(0, 4), 10);
-  /* 大运行：干支（下带对应农历年起始年） */
-  const dyHtml = dyCols.map(d =>
-    `<td style="padding:4px 6px;text-align:center;min-width:56px">
-      <div style="font-size:16px;font-weight:bold;color:var(--primary)">${d.gz}</div>
-      <div style="color:#999;font-size:10px">${d.year || (birthYear + d.start)}</div>
-    </td>`).join('');
-  /* 实岁行 */
-  const suiHtml = dyCols.map(d =>
-    `<td style="padding:3px 6px;text-align:center;font-size:11px;color:#666">${d.start + 1}</td>`).join('');
-  /* 农历年行 */
-  const nyYearHtml = dyCols.map(d =>
-    `<td style="padding:3px 6px;text-align:center;font-size:11px;color:#666">${d.year || (birthYear + d.start)}</td>`).join('');
-  /* 流年数据 */
   const LJ = p.liunian || [];
 
+  /* 统一 8 列网格：左标签列 + 8 个等宽列。四柱每柱跨 2 列，大运每柱 1 列，流年每运 1 列 → 上下同宽对齐 */
+  const N = 8;
+  const rowG = `display:grid;grid-template-columns:52px repeat(${N},minmax(0,1fr));align-items:center;width:100%;box-sizing:border-box`;
+  const lab = 'color:#666;font-weight:bold;font-size:12px;white-space:nowrap;padding:2px 0';
+  const cell = 'text-align:center;min-width:0;padding:1px 2px;overflow:hidden';
+  const wxC = ch => {
+    if ('甲乙寅卯'.indexOf(ch) >= 0) return '#2e7d32';
+    if ('丙丁巳午'.indexOf(ch) >= 0) return '#c62828';
+    if ('庚辛申酉'.indexOf(ch) >= 0) return '#1e5aa8';
+    if ('壬癸亥子'.indexOf(ch) >= 0) return '#222222';
+    return '#8d6e3a';
+  };
+  const ssC = s => {
+    if (/官|杀/.test(s)) return '#8d6e3a';
+    if (/财/.test(s)) return '#c62828';
+    if (/食|伤/.test(s)) return '#2e7d32';
+    if (/印/.test(s)) return '#6a1b9a';
+    return '#1e5aa8';
+  };
+
+  const rows = [];
+
+  /* 1. 乾造/坤造 + 四柱纳音 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}">${gzLabel}：</div>
+    ${cols.map(c => `<div style="${cell};grid-column:span 2;font-size:12px;color:#8d6e3a;font-weight:600">${c.ny}</div>`).join('')}
+  </div>`);
+
+  /* 2. 十神 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}"></div>
+    ${cols.map(c => `<div style="${cell};grid-column:span 2;font-size:13px;color:#333;font-weight:600;padding:2px 0">${c.ss}</div>`).join('')}
+  </div>`);
+
+  /* 3. 天干大字 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}"></div>
+    ${cols.map(c => `<div style="${cell};grid-column:span 2;font-size:30px;font-weight:700;line-height:1.15;color:${wxC(c.gan)}">${c.gan}</div>`).join('')}
+  </div>`);
+
+  /* 4. 地支大字 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}"></div>
+    ${cols.map(c => `<div style="${cell};grid-column:span 2;font-size:30px;font-weight:700;line-height:1.15;color:${wxC(c.zhi)}">${c.zhi}</div>`).join('')}
+  </div>`);
+
+  /* 5. 藏干（五行色 + 括号内十神按类着色） */
+  rows.push(`<div style="${rowG};align-items:start">
+    <div style="${lab}"></div>
+    ${cols.map(c => `<div style="${cell};grid-column:span 2;font-size:12px;line-height:1.55;padding:2px 0">${(c.cg || []).map(g => `<div style="white-space:nowrap"><span style="color:${wxC(g)};font-weight:700">${g}</span> <span style="font-size:11px;color:${ssC(css(g))}">${css(g)}</span></div>`).join('')}</div>`).join('')}
+  </div>`);
+
+  /* 6. 长生 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}">长生：</div>
+    ${['year','month','day','hour'].map(k => `<div style="${cell};grid-column:span 2;font-size:12px;color:#333">${(p.changsheng || {})[k] || '—'}</div>`).join('')}
+  </div>`);
+
+  /* 7. 空亡 */
+  rows.push(`<div style="${rowG}">
+    <div style="${lab}">空亡：</div>
+    ${['year','month','day','hour'].map(k => `<div style="${cell};grid-column:span 2;font-size:12px;color:#333">${((p.kongwang_each || {})[k] || []).join('')}</div>`).join('')}
+  </div>`);
+
+  const hasDy = dyCols.length > 0;
 
   return `
     <div class="card" style="margin-bottom:10px">
@@ -221,77 +269,36 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
         <div style="font-size:14px;font-weight:bold">${topLine}</div>
         <div style="font-size:12px;color:#666;margin-top:4px">真太阳时 ${p.zhen} · ${p.shichen}${p.tight ? ' · <span style=\'color:#c62828\'>压线险</span>' : ''} · 排盘 ${nowYearRef}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}</div>
       </div>
-      <div style="overflow-x:auto">
-      <table style="width:100%;border-collapse:collapse;font-size:13px">
-        <tr style="background:var(--bg,#f7f7f7)">
-          <td ${th}>十神</td>
-          ${cols.map(c => `<td ${th}>${c.ss}</td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>天干</td>
-          ${cols.map(c => `<td ${tdC}><span style="font-size:26px;font-weight:bold;color:var(--primary)">${c.gan}</span></td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>地支</td>
-          ${cols.map(c => `<td ${tdC}><span style="font-size:26px;font-weight:bold;color:var(--primary)">${c.zhi}</span><span style="font-size:11px;color:#999;margin-left:2px">${SX[c.zhi]}</span></td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>藏干</td>
-          ${cols.map(c => `<td ${tdC} style="font-size:12px">${c.cg.map(g => g + '<span style=\'color:#999;font-size:10px\'>(' + css(g) + ')</span>').join('<br>')}</td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>纳音</td>
-          ${cols.map((c, i) => `<td ${tdC} style="font-size:11px">${i === 2 ? nyDay : c.ny}</td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>长生</td>
-          ${['year','month','day','hour'].map(k => `<td ${tdC} style="font-size:12px">${(p.changsheng || {})[k] || '—'}</td>`).join('')}
-        </tr>
-        <tr>
-          <td ${th}>空亡</td>
-          ${['year','month','day','hour'].map(k => `<td ${tdC} style="font-size:11px;color:#999">${((p.kongwang_each || {})[k] || []).join('')}</td>`).join('')}
-        </tr>
-        ${dyCols.length ? `
-        <tr style="background:var(--bg,#f7f7f7)">
-          <td ${th} colspan="${dyCols.length + 1}" style="text-align:left;font-size:12px">大运（${DY.forward ? '顺' : '逆'}行）</td>
-        </tr>
-        <tr>
-          <td ${th}>大运</td>
-          ${dyHtml}
-        </tr>
-        <tr>
-          <td ${th}>实岁</td>
-          ${suiHtml}
-        </tr>
-        <tr>
-          <td ${th}>农历</td>
-          ${nyYearHtml}
-        </tr>
-      ` : ''}
-      </table>
+      <div style="overflow-x:auto;padding:8px 10px 10px">
+        <div style="min-width:430px">
+          ${rows.join('')}
+          ${hasDy ? `
+          <div style="${rowG};border-top:1px solid #e6e6e6;margin-top:6px;padding-top:4px">
+            <div style="${lab}">大运：</div>
+            ${dyCols.map(d => `<div style="${cell};font-size:15px;font-weight:700;color:#222">${d.gz}</div>`).join('')}
+          </div>
+          <div style="${rowG}">
+            <div style="${lab}">实岁：</div>
+            ${dyCols.map(d => `<div style="${cell};font-size:11px;color:#444;padding:2px 0">${d.start + 1}</div>`).join('')}
+          </div>
+          <div style="${rowG}">
+            <div style="${lab}">农历：</div>
+            ${dyCols.map(d => `<div style="${cell};font-size:11px;color:#444;padding:2px 0">${d.year || (birthYear + d.start)}</div>`).join('')}
+          </div>
+          ${LJ.length ? `
+          <div style="${rowG};border-top:1px solid #e6e6e6;margin-top:6px;padding-top:4px">
+            <div style="${lab}">流年：</div>
+            ${LJ.map(L => `<div style="${cell};font-size:12px;font-weight:600;color:#222;padding:2px 0;white-space:nowrap">${L.list[0] || ''}</div>`).join('')}
+          </div>
+          ${Array.from({ length: 9 }, (_, r) => `<div style="${rowG}">
+            <div style="${lab};color:#c62828;padding-left:2px">${r + 2}</div>
+            ${LJ.map(L => `<div style="${cell};font-size:12px;color:#222;padding:2px 0;white-space:nowrap">${L.list[r + 1] || ''}</div>`).join('')}
+          </div>`).join('')}
+          ` : ''}
+          ` : ''}
+        </div>
       </div>
     </div>
-    ${LJ.length ? `
-    <div class="card" style="margin-bottom:10px">
-      <h3>流年（每大运10年）</h3>
-      <div style="overflow-x:auto">
-      <table style="border-collapse:collapse;font-size:12px;min-width:100%">
-        <tr>
-          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">#</td>
-          ${LJ.map((L, i) => `<td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666;text-align:center">${i + 1}</td>`).join('')}
-        </tr>
-        <tr>
-          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">起年</td>
-          ${LJ.map(L => `<td style="padding:4px 8px;font-size:11px;color:#999;text-align:center">${L.start_year}</td>`).join('')}
-        </tr>
-        ${LJ.map((L, idx) => `
-        <tr>
-          <td style="padding:4px 8px;font-weight:bold;font-size:11px;color:#666">运${idx + 1}<br><span style="color:var(--primary);font-size:10px">${L.yun}</span></td>
-          ${L.list.map(g => `<td style="padding:4px 8px;text-align:center;font-size:12px">${g}</td>`).join('')}
-        </tr>`).join('')}
-      </table>
-      </div>
-    </div>` : ''}
     ${ssListHtml(SH)}
     <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（夏光明书 p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
 }
