@@ -373,6 +373,7 @@ def build_yunqi(birth_gz, y, m, d, hh, mm, cur_year=None):
     focus = [x for x in weak if x in press]
     if not focus:
         focus = [x for x in weak[:1]] or []
+    cur["pressure_org"] = [WX_ORG[x]["short"] for x in press]
     cur["focus_wx"] = focus
     cur["focus_org"] = [WX_ORG[x]["short"] for x in focus]
     cur["focus_symptoms"] = [WX_SYMPTOMS[x] for x in focus]

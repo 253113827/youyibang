@@ -333,7 +333,7 @@ function yunqiHtml(yq) {
           ${chip('在泉（下半年）', b.zaiquan.qi + ' · ' + b.zaiquan.xing)}
           ${chip('病性', b.bixing)}
         </div>
-        <div style="margin-top:3px"><span style="${label}">六气扶抑：</span>司天${esc(bal.sitian_note)}；在泉${esc(bal.zaiquan_note)} → <b>${esc(bal.level)}</b>${bal.taiyi ? '（太乙天符）' : ''}</div>
+        <div style="margin-top:3px"><span style="${label}">六气扶抑：</span>司天${esc(bal.sitian_note)}；在泉${esc(bal.zaiquan_note)} → <b>${esc(bal.level)}</b></div>
         <div style="margin-top:4px"><span style="${label}">平衡三角（定位）：</span></div>
         ${triBox(b.triangle || [])}
         <div><span style="${label}">体质特点：</span>${esc(b.desc)}</div>
@@ -346,7 +346,7 @@ function yunqiHtml(yq) {
             ${chip('在泉（下半年）', c.zaiquan.qi + ' · ' + c.zaiquan.xing)}
             ${chip('病性', c.bixing)}
           </div>
-          <div style="margin-top:3px"><span style="${label}">流年压力脏腑：</span>${esc((c.triangle || []).map(t => t.org).join('、'))}</div>
+          <div style="margin-top:3px"><span style="${label}">流年压力脏腑：</span>${esc((c.pressure_org || (c.triangle || []).map(t => t.org)).join('、'))}</div>
         </div>
         <div style="margin-top:3px"><span style="${label}">与先天短板交集：</span><b style="color:#c62828">${esc((c.focus_org || []).join('、') || '—')}</b> → 今年重点防护</div>
         <div style="margin-top:3px"><span style="${label}">易见不适：</span>${esc((c.focus_symptoms || []).join('；'))}</div>
