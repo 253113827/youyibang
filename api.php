@@ -934,6 +934,28 @@ case 'bazi_paipan': {
     echo json_encode(['ok' => true, 'pan' => $data], JSON_UNESCAPED_UNICODE); exit;
 }
 
+case 'xiaming_detail': {
+    /* 夏光明「天龙八部」详细测算：一甲子逐年白话披露（含健康/家人），只读不落库 */
+    $solar = trim($_REQUEST['solar'] ?? '');
+    $time = trim($_REQUEST['time'] ?? '');
+    $lon = floatval($_REQUEST['lon'] ?? 120);
+    $sex = ($_REQUEST['sex'] ?? 'male') === 'female' ? 'female' : 'male';
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $solar) || !preg_match('/^\d{2}:\d{2}$/', $time)) {
+        echo json_encode(['ok' => false, 'error' => '日期或时间格式不正确'], JSON_UNESCAPED_UNICODE); exit;
+    }
+    $cmd = sprintf('python3 %s/xiaming_json.py %s %s %s %s 2>&1',
+        escapeshellarg(__DIR__ . '/api'),
+        escapeshellarg($solar), escapeshellarg($time),
+        escapeshellarg((string)$lon), escapeshellarg($sex));
+    @exec($cmd, $out_lines, $ret_code);
+    $raw = implode("\n", $out_lines);
+    $data = json_decode($raw, true);
+    if (!is_array($data) || empty($data['ok'])) {
+        echo json_encode(['ok' => false, 'error' => $data['error'] ?? '详细测算引擎异常'], JSON_UNESCAPED_UNICODE); exit;
+    }
+    echo json_encode(['ok' => true, 'detail' => $data['detail']], JSON_UNESCAPED_UNICODE); exit;
+}
+
 /* ---------- 五运六气/排盘测算记录：保存 / 列表 / 读取快照 ----------
  * 点击测算即落库（出生信息 + 整份 pan JSON 快照）；再打开同一患者自动读取最近一条；
  * 重新测算新增一条，旧记录不覆盖（历史可回看）。 */

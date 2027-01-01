@@ -99,15 +99,17 @@ function _wyHtml() {
         </div>
         <div id="wyTrue" style="color:#666;margin-top:6px;font-size:12px">真太阳时：填写出生地点后按经度估算（每经度差 1° ≈ 4 分钟）</div>
         <div id="wyLunar" style="color:#888;margin-top:2px;font-size:12px"></div>
-        <div style="margin-top:10px;text-align:center">
-          <button class="btn primary" onclick="wyCalc()" style="padding:8px 32px;font-size:14px">☰ 开始测算</button>
+        <div style="margin-top:10px;text-align:center;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button class="btn primary" onclick="wyCalc()" style="padding:8px 28px;font-size:14px">☰ 开始测算</button>
+          <button class="btn" onclick="wyDetail()" style="padding:8px 20px;font-size:14px;background:#b26a00;color:#fff;border:none">📜 五运六气详细测算</button>
         </div>
         <div class="hint" style="font-size:11px;color:#999;margin-top:6px;text-align:center">点击测算会自动保存出生信息与本次排盘；再次打开直接读取最近一次，重新测算会新增一条历史</div>
       </div>
     </div>
     <div id="wyHist"></div>
     <div id="wyCmp"></div>
-    <div id="wyResult"></div>`;
+    <div id="wyResult"></div>
+    <div id="wyDetail"></div>`;
   return html;
 }
 
@@ -116,49 +118,24 @@ function wySuggest() {
 }
 
 function wyCalc() {
-  const $ = (id) => document.getElementById(id);
-  const birth = $('wyBirth') ? $('wyBirth').value : '';
-  const cal = $('wyCal') ? $('wyCal').value : 'lunar';
-  const hourIdx = $('wyHour') ? $('wyHour').value : '';
-  const place = ($('wyPlace') && $('wyPlace').value.trim()) || '';
-  const sex = CUR.patient && CUR.patient.gender === '女' ? 'female' : 'male';
-  const box = $('wyResult');
-  if (!birth || !box) return;
-
-  /* 农历 → 公历 */
-  let solarDate = birth;
-  if (cal === 'lunar') {
-    const parts = birth.split('-').map(Number);
-    const s = solarLunar.lunar2solar(parts[0], parts[1], parts[2]);
-    if (!s || !s.cYear) { box.innerHTML = '<p class="hint">日期无效</p>'; return; }
-    solarDate = s.cYear + '-' + String(s.cMonth).padStart(2, '0') + '-' + String(s.cDay).padStart(2, '0');
-  }
-  /* 时辰序号 → 该时辰中间点的钟表时间（作为排盘基准）
-   * 0=早子(0-1) 1=丑(1-3) ... 6=午(11-13) ... 12=晚子(23-24) */
-  let clockTime = '12:00';
-  if (hourIdx !== '') {
-    const idx = parseInt(hourIdx, 10);
-    const start = idx === 0 ? 0 : idx === 12 ? 23 : idx * 2 - 1;
-    clockTime = String(start).padStart(2, '0') + ':30';
-  }
-  /* 地点 → 经度 */
-  const lon = _wyLonMap[place] || 120;
-
+  const box = document.getElementById('wyResult');
+  const r = _wyResolve();
+  if (!r || r.error) { if (box) box.innerHTML = '<p class="hint">' + _wyEsc((r && r.error) || '请先填写出生信息') + '</p>'; return; }
+  if (!box) return;
   box.innerHTML = '<p class="hint">☰ 正在排盘…</p>';
-  /* 调后端排盘 API */
   const fd = new FormData();
-  fd.append('solar', solarDate);
-  fd.append('time', clockTime);
-  fd.append('lon', lon);
-  fd.append('sex', sex);
+  fd.append('solar', r.solarDate);
+  fd.append('time', r.clockTime);
+  fd.append('lon', r.lon);
+  fd.append('sex', r.sex);
   fetch(A + 'bazi_paipan', { method: 'POST', body: fd })
-    .then(r => r.json())
+    .then(res => res.json())
     .then(j => {
-      if (!j.ok) { box.innerHTML = '<p class="hint">' + (j.error || '排盘失败') + '</p>'; return; }
-      box.innerHTML = renderPan(j.pan, birth, cal, place, hourIdx, solarDate);
-      wySaveRecord({ birth, cal, hourIdx, place, solarDate, clockTime, lon, sex, pan: j.pan });
+      if (!j.ok) { box.innerHTML = '<p class="hint">' + _wyEsc(j.error || '排盘失败') + '</p>'; return; }
+      box.innerHTML = renderPan(j.pan, r.birth, r.cal, r.place, r.hourIdx, r.solarDate);
+      wySaveRecord({ birth: r.birth, cal: r.cal, hourIdx: r.hourIdx, place: r.place, solarDate: r.solarDate, clockTime: r.clockTime, lon: r.lon, sex: r.sex, pan: j.pan });
     })
-    .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + e.message + '</p>'; });
+    .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + _wyEsc(e.message) + '</p>'; });
 }
 
 function renderPan(p, birth, cal, place, hourIdx, solarDate) {
@@ -655,4 +632,192 @@ function wySaveRecord(rec) {
       else if (window.console) console.warn('测算记录未保存：', (j && j.error) || '未知原因');
     })
     .catch(() => {});
+}
+
+/* ===== 五运六气详细测算（夏光明「天龙八部」· 一甲子逐年白话披露） ===== */
+function _wyResolve() {
+  const $ = id => document.getElementById(id);
+  const birth = $('wyBirth') ? $('wyBirth').value : '';
+  const cal = $('wyCal') ? $('wyCal').value : 'lunar';
+  const hourIdx = $('wyHour') ? $('wyHour').value : '';
+  const place = ($('wyPlace') && $('wyPlace').value.trim()) || '';
+  const sex = CUR.patient && CUR.patient.gender === '女' ? 'female' : 'male';
+  if (!birth) return { error: '请先填写出生日期' };
+  let solarDate = birth;
+  if (cal === 'lunar') {
+    const parts = birth.split('-').map(Number);
+    let s = null;
+    try { s = solarLunar.lunar2solar(parts[0], parts[1], parts[2]); } catch (e) { s = null; }
+    if (!s || !s.cYear) return { error: '农历日期无效，请检查年份/闰月' };
+    solarDate = s.cYear + '-' + String(s.cMonth).padStart(2, '0') + '-' + String(s.cDay).padStart(2, '0');
+  }
+  let clockTime = '12:00';
+  if (hourIdx !== '') {
+    const idx = parseInt(hourIdx, 10);
+    const start = idx === 0 ? 0 : idx === 12 ? 23 : idx * 2 - 1;
+    clockTime = String(start).padStart(2, '0') + ':30';
+  }
+  const lon = _wyLonMap[place] || 120;
+  return { birth, cal, hourIdx, place, sex, solarDate, clockTime, lon };
+}
+
+function wyDetail() {
+  const $ = id => document.getElementById(id);
+  const box = $('wyDetail');
+  const r = _wyResolve();
+  if (!r || r.error) { if (box) box.innerHTML = '<p class="hint">' + _wyEsc((r && r.error) || '请先填写出生信息') + '</p>'; return; }
+  if (!box) return;
+  box.innerHTML = '<div class="card"><div class="body" style="font-size:13px;color:#666">正在按夏光明「天龙八部」做详细测算（含一甲子 60 年逐年披露，约需 1–2 秒）…</div></div>';
+  const fd = new FormData();
+  fd.append('solar', r.solarDate); fd.append('time', r.clockTime);
+  fd.append('lon', r.lon); fd.append('sex', r.sex);
+  fetch(A + 'xiaming_detail', { method: 'POST', body: fd })
+    .then(res => res.json())
+    .then(j => {
+      if (!j || !j.ok) { box.innerHTML = '<p class="hint">' + _wyEsc((j && j.error) || '详细测算失败') + '</p>'; return; }
+      box.innerHTML = renderXiaming(j.detail, r);
+      const boxEl = document.querySelector('#mPtTab .box');
+      if (boxEl) boxEl.style.width = 'min(920px, 96vw)'; /* 详细报告内容多，弹窗加宽便于阅读 */
+      if (box.scrollIntoView) box.scrollIntoView({ block: 'start' });
+    })
+    .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + _wyEsc(e.message) + '</p>'; });
+}
+
+var _WY_JX_COLOR = { '吉': '#2e7d32', '偏吉': '#558b2f', '平': '#757575', '偏慎': '#e65100', '需留意': '#c62828' };
+
+function renderXiaming(d, r) {
+  if (!d || !d.base) return '<p class="hint">详细测算数据为空</p>';
+  const E = _wyEsc;
+  const base = d.base;
+  const P = base.pillars || {}, SS = base.shishen || {}, CC = base.canggan || {}, NY = base.nayin || {};
+  const CS = base.changsheng || {}, KW = (base.kongwang || []).join('/');
+  const cols = [['year', '年柱'], ['month', '月柱'], ['day', '日柱'], ['hour', '时柱']];
+  const cell = (v, ch) => `<td style="padding:3px 4px;border:1px solid #e6ebe5;text-align:center;font-size:12px">${ch ? `<span style="color:${wyWxC(v[0] || '')};font-weight:700">${E(v)}</span>` : E(v)}</td>`;
+  const pillarTable = `
+    <table style="border-collapse:collapse;width:100%;table-layout:fixed">
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">十神</td>${cols.map(([k]) => cell(SS[k] || '—')).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">天干</td>${cols.map(([k]) => cell((P[k] || '')[0] || '—', true)).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">地支</td>${cols.map(([k]) => cell((P[k] || '')[1] || '—', true)).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">藏干</td>${cols.map(([k]) => cell((CC[k] || []).join(' '))).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">纳音</td>${cols.map(([k]) => cell(NY[k] || '—')).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">长生</td>${cols.map(([k]) => cell(CS[k] || '—')).join('')}</tr>
+      <tr><td style="border:1px solid #e6ebe5;background:#f7faf6;font-size:11px;color:#888;padding:3px 4px">空亡</td><td colspan="4" style="border:1px solid #e6ebe5;text-align:center;font-size:12px;padding:3px 4px">${E(KW || '—')}</td></tr>
+    </table>`;
+
+  const eight = (d.eight || []).map(e => `
+    <div style="padding:7px 0;border-bottom:1px dashed #e8e8e8">
+      <div style="font-weight:700;color:#2e7d32;font-size:13px">第${'一二三四五六七八'[e.no - 1] || e.no}部 · ${E(e.title)} <span style="font-weight:400;font-size:11px;color:#aaa">[${E(e.ref || '')}]</span></div>
+      <div style="font-size:12.5px;line-height:1.85;color:#333;margin-top:2px">${E(e.text)}</div>
+    </div>`).join('');
+
+  const health = d.health || {};
+  const healthHtml = `
+    <div style="font-size:12.5px;line-height:1.85;color:#333">${E(health.text || '')}</div>
+    <div style="margin-top:4px">${(health.organ_summary || []).map(x => `<div style="font-size:12px;line-height:1.8">· ${E(x)}</div>`).join('')}</div>
+    <div style="margin-top:5px;background:#f6faf5;border:1px solid #e2ece0;border-radius:5px;padding:5px 8px">
+      <div style="font-size:12px;font-weight:700;color:#2e7d32;margin-bottom:2px">调护参考</div>
+      ${(health.tips || []).map(x => `<div style="font-size:12px;line-height:1.8">· ${E(x)}</div>`).join('')}
+    </div>`;
+
+  const liuqin = (d.liuqin || []).map(l => `
+    <div style="padding:5px 0;border-bottom:1px dashed #eee;font-size:12.5px;line-height:1.8">
+      <b style="color:#37474f">${E(l.role)}</b> <span style="font-size:11px;color:${l.present ? '#2e7d32' : '#999'};border:1px solid ${l.present ? '#c8e0c4' : '#e0e0e0'};border-radius:3px;padding:0 4px">${E(l.star)}${l.present ? ' · ' + l.count + '见' : ' · 不显'}</span>
+      <div style="color:#444">${E(l.text)}</div>
+    </div>`).join('');
+
+  const dayun = (d.dayun || []).map(dy => {
+    const c = _WY_JX_COLOR[dy.jixiong] || '#757575';
+    return `<div style="border:1px solid #e6ebe5;border-radius:5px;padding:6px 8px;margin:5px 0;background:#fff">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <b style="font-size:13px">${E(dy.gz)}大运</b>
+        <span style="font-size:11.5px;color:#888">${dy.start}–${dy.end}岁（${dy.start_year}–${dy.end_year}）· ${E(dy.shishen)}</span>
+        <span style="background:${c};color:#fff;border-radius:3px;padding:0 5px;font-size:11px">${E(dy.jixiong)}</span>
+        ${(dy.tags || []).map(t => `<span style="color:#c62828;border:1px solid #f3c2c2;border-radius:3px;padding:0 4px;font-size:11px">${E(t)}</span>`).join('')}
+      </div>
+      <div style="font-size:12.5px;line-height:1.8;color:#333;margin-top:2px">${E(dy.summary)}</div>
+      <div style="font-size:12px;line-height:1.75;color:#00695c">健康：${E(dy.health)}</div>
+      <div style="font-size:12px;line-height:1.75;color:#6a1b9a">家人：${E(dy.family)}</div>
+    </div>`;
+  }).join('');
+
+  const years = d.years || [];
+  const keyYears = years.filter(y => y.key);
+  const groups = [];
+  let curG = null;
+  years.forEach(y => {
+    if (!curG || curG.idx !== y.dayun_idx) {
+      curG = { idx: y.dayun_idx, rows: [], gz: y.dayun_gz, startAge: y.age, isCur: false };
+      groups.push(curG);
+    }
+    curG.rows.push(y);
+    if (y.is_current) curG.isCur = true;
+  });
+  const yearRow = y => {
+    const c = _WY_JX_COLOR[y.jixiong] || '#757575';
+    const tags = (y.tags || []).map(t => `<span style="color:#c62828;border:1px solid #f3c2c2;border-radius:3px;padding:0 4px;font-size:11px">${E(t)}</span>`).join('');
+    return `<div style="border-left:3px solid ${c};padding:5px 8px;margin:5px 0;background:${y.is_current ? '#fff8e1' : '#fff'};border-radius:4px;font-size:12px;line-height:1.75">
+      <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center">
+        <b>${y.year} ${E(y.gz)}</b>
+        <span style="color:#888;font-size:11.5px">${y.age}岁 · ${E(y.shishen)} · 大运${E(y.dayun_gz)}</span>
+        <span style="background:${c};color:#fff;border-radius:3px;padding:0 5px;font-size:11px">${E(y.jixiong)}</span>
+        ${y.key ? '<span style="background:#c62828;color:#fff;border-radius:3px;padding:0 5px;font-size:11px">关键</span>' : ''}
+        ${y.is_current ? '<span style="background:#f9a825;color:#fff;border-radius:3px;padding:0 5px;font-size:11px">今年</span>' : ''}
+        ${tags}
+      </div>
+      <div><b style="color:#37474f">事件：</b>${E(y.event)}</div>
+      <div><b style="color:#00695c">健康：</b>${E(y.health)}</div>
+      <div><b style="color:#6a1b9a">家人：</b>${E(y.family)}</div>
+    </div>`;
+  };
+  const yearGroups = groups.map(g => {
+    const first = g.rows[0], last = g.rows[g.rows.length - 1];
+    return `<details ${g.isCur ? 'open' : ''} style="margin:6px 0;border:1px solid #e6ebe5;border-radius:5px;padding:4px 8px;background:#fbfdfb">
+      <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#2e7d32;padding:2px 0">${E(g.gz)}大运 · ${first.age}–${last.age}岁（${first.year}–${last.year}）${g.isCur ? ' · 含今年' : ''}</summary>
+      <div style="margin-top:3px">${g.rows.map(yearRow).join('')}</div>
+    </details>`;
+  }).join('');
+
+  const keyHtml = keyYears.length
+    ? `<div style="font-size:12px;line-height:1.85;background:#fff6f6;border:1px solid #f5d5d5;border-radius:5px;padding:5px 8px;margin-bottom:4px">
+        <b style="color:#c62828">关键年份（${keyYears.length} 个，带「关键」标记）</b>：
+        ${keyYears.map(y => `<span style="white-space:nowrap">${y.year}${E(y.gz)}（${y.age}岁·${E((y.tags || []).join('/'))}）</span>`).join('、')}
+      </div>` : '';
+
+  return `
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:15px;padding:10px 10px 0">五运六气详细测算 · 夏光明「天龙八部」</h3>
+      <div style="padding:4px 10px 10px;font-size:12px;color:#555;line-height:1.8">
+        <div>${E(CUR.patient && CUR.patient.name || '')} ${E(base.sex === '女' ? '坤造（女命）' : '乾造（男命）')} · 公历 ${E(r.solarDate)} ${E(r.clockTime)} · 真太阳时 ${E(base.zhen || '')}（${E(base.shichen || '')}）${r.place ? ' · ' + E(r.place) : ''}</div>
+        <div style="margin-top:5px">${pillarTable}</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">天龙八部 · 逐部白话</h3>
+      <div style="padding:2px 10px 10px">${eight}</div>
+    </div>
+
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">健康重点（五行体质 + 先天五运六气）</h3>
+      <div style="padding:4px 10px 10px">${healthHtml}</div>
+    </div>
+
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">家人（六亲）逐位说明</h3>
+      <div style="padding:2px 10px 10px">${liuqin}</div>
+    </div>
+
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">大运走势（8 步，每步 10 年）</h3>
+      <div style="padding:4px 10px 10px">${dayun}</div>
+    </div>
+
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">一甲子逐年披露 <span style="font-weight:400;font-size:11px;color:#999">${base.birth_year}–${base.birth_year + 59} 年 · 共 60 年 · 展开每组查看</span></h3>
+      <div style="padding:4px 10px 10px">
+        ${keyHtml}
+        ${yearGroups}
+        <div class="hint" style="font-size:11px;color:#999;margin-top:6px">${E(d.disclaimer || '')} 本次详细测算为即时计算，不写入「测算历史」；历史只保存「开始测算」的排盘结果。</div>
+      </div>
+    </div>`;
 }

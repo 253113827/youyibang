@@ -2143,7 +2143,7 @@ if grep -qF "case 'wuyun_save'" api.php && grep -qF "case 'wuyun_list'" api.php 
 if grep -A8 "case 'wuyun_save'" api.php | grep -qF "require_perm('patient_edit')"; then ok "保存接口有角色闸（patient_edit）"; else bad "保存接口漏鉴权"; fi
 if grep -qF "strpos(\$v, '<') !== false" api.php && grep -qF '排盘数据含非法字符' api.php; then ok "pan 快照拒绝尖括号（防回填 innerHTML 注入）"; else bad "pan 快照未做字符校验"; fi
 if grep -qF 'function wyLoadHist' assets/wuyunliuqi.js && grep -qF 'function wyOpenHist' assets/wuyunliuqi.js && grep -qF 'function wySaveRecord' assets/wuyunliuqi.js && grep -qF 'function wyRenderHist' assets/wuyunliuqi.js; then ok "前端历史读写/回填/渲染函数齐备"; else bad "前端测算记录函数缺失"; fi
-if grep -qF 'wyLoadHist(true);' assets/wuyunliuqi.js && grep -qF 'wySaveRecord({ birth, cal, hourIdx, place, solarDate, clockTime, lon, sex, pan: j.pan })' assets/wuyunliuqi.js; then ok "弹窗打开自动读最近一条、点击测算自动保存"; else bad "自动读取或自动保存未接线"; fi
+if grep -qF 'wyLoadHist(true);' assets/wuyunliuqi.js && grep -qF 'wySaveRecord({ birth:' assets/wuyunliuqi.js && grep -qF 'pan: j.pan })' assets/wuyunliuqi.js; then ok "弹窗打开自动读最近一条、点击测算自动保存"; else bad "自动读取或自动保存未接线"; fi
 if grep -qF 'id="wyHist"' assets/wuyunliuqi.js && grep -qF "onclick=\"wyOpenHist(" assets/wuyunliuqi.js; then ok "历史列表可点击回看"; else bad "缺历史列表容器或回看入口"; fi
 if grep -qF "case 'wuyun_del'" api.php && grep -A4 "case 'wuyun_del'" api.php | grep -qF "require_perm('patient_edit')" && grep -qF 'DELETE FROM wuyun_records WHERE id=? AND patient_id=?' api.php; then ok "删除接口在位且按患者归属限定 + 有角色闸"; else bad "wuyun_del 缺失或未限定 patient_id"; fi
 if grep -qF 'function wyDelHist' assets/wuyunliuqi.js && grep -qF 'function wyDoCompare' assets/wuyunliuqi.js && grep -qF 'function wyPickCmp' assets/wuyunliuqi.js && grep -qF 'function _wyCmpRows' assets/wuyunliuqi.js; then ok "前端删除/勾选/对比函数齐备"; else bad "前端删除或对比函数缺失"; fi
@@ -2181,6 +2181,46 @@ print("OK")
 ' 2>/dev/null)
             case "$WYG" in OK) ok "线上测算记录可读（列表元数据 + 快照含四柱与五运六气）" ;; *) bad "线上测算记录读取不符（${WYG:-空}）" ;; esac ;;
         *) bad "线上测算记录列表异常（${WY:-空}）" ;;
+    esac
+fi
+
+echo "== 73. 五运六气详细测算（夏光明天龙八部 + 一甲子逐年白话）=="
+# 需求：开始测算旁加「五运六气详细测算」按钮；按夏光明《真传八字基础核心教程》天龙八部推演；
+# 一甲子 60 年逐年披露，全部大白话，标关键年与事件，重点健康与家人。
+if [ -f api/xiaming_json.py ] && grep -qF 'def build_all' api/xiaming_json.py && grep -qF 'def compute_wangshuai' api/xiaming_json.py && grep -qF 'def compute_yongshen' api/xiaming_json.py && grep -qF 'def build_liuqin' api/xiaming_json.py && grep -qF 'def make_year' api/xiaming_json.py; then ok "详细测算引擎模块在位（旺衰数值法/用神/六亲/逐年）"; else bad "缺 api/xiaming_json.py 或其核心函数"; fi
+if grep -qF 'range(60)' api/xiaming_json.py && grep -qF 'YOUTH_SS' api/xiaming_json.py && grep -qF 'if age == 0' api/xiaming_json.py; then ok "一甲子 60 年逐年 + 分龄口吻（幼年/读书/成年/出生当年）"; else bad "缺 60 年逐年或分龄口吻"; fi
+if grep -qF '不构成诊断' api/xiaming_json.py && grep -qF '不绝对化' api/xiaming_json.py && grep -qF '传统术数' api/xiaming_json.py; then ok "免责声明与不绝对化口径在位"; else bad "缺免责声明/不绝对化口径"; fi
+if grep -qF "case 'xiaming_detail'" api.php && grep -qF 'xiaming_json.py' api.php && grep -qF "日期或时间格式不正确" api.php; then ok "后端 xiaming_detail 接口在位（校验日期/时间）"; else bad "缺 xiaming_detail 接口或入参校验"; fi
+if grep -A22 "case 'xiaming_detail'" api.php | grep -qF "xiaming_detail" && ! grep -A22 "case 'xiaming_detail'" api.php | grep -qE 'INSERT|UPDATE|DELETE'; then ok "详细测算只读不落库（保留历史只存排盘快照的口径）"; else bad "xiaming_detail 出现写库或缺失"; fi
+if grep -qF 'function wyDetail' assets/wuyunliuqi.js && grep -qF 'function renderXiaming' assets/wuyunliuqi.js && grep -qF 'function _wyResolve' assets/wuyunliuqi.js; then ok "前端详细测算/渲染/共用入参解析在位"; else bad "前端详细测算函数缺失"; fi
+if grep -qF '五运六气详细测算' assets/wuyunliuqi.js && grep -qF 'id="wyDetail"' assets/wuyunliuqi.js && grep -qF '☰ 开始测算' assets/wuyunliuqi.js; then ok "按钮与容器在位（开始测算旁）"; else bad "缺按钮或详细结果容器"; fi
+if grep -qF '关键</span>' assets/wuyunliuqi.js && grep -qF '关键年份（' assets/wuyunliuqi.js && grep -qF '事件：' assets/wuyunliuqi.js && grep -qF '健康：' assets/wuyunliuqi.js && grep -qF '家人：' assets/wuyunliuqi.js; then ok "逐年行标注关键年/事件/健康/家人"; else bad "逐年行缺标注项"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    if [ ! -f /tmp/yyb_verify_ck.txt ]; then
+        curl -s -k --resolve youyibang.com:443:127.0.0.1 -c /tmp/yyb_verify_ck.txt -o /dev/null \
+            -d "username=admin&password=youyibang2026" "https://youyibang.com/login.php" || true
+    fi
+    XM=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+        --data-urlencode "solar=1985-02-22" --data-urlencode "time=11:30" --data-urlencode "lon=118.1" --data-urlencode "sex=female" \
+        "https://youyibang.com/api.php?act=xiaming_detail" 2>/dev/null | python3 -c '
+import json,sys
+try: j=json.load(sys.stdin)
+except Exception: print("BAD:not-json"); raise SystemExit
+d=j.get("detail") or {}
+if not j.get("ok"): print("BAD:not-ok"); raise SystemExit
+ys=d.get("years") or []
+if len(ys)!=60: print("BAD:years=%d"%len(ys)); raise SystemExit
+if len(d.get("eight") or [])!=8: print("BAD:eight"); raise SystemExit
+for y in ys:
+    if not (y.get("event") and y.get("health") and y.get("family")): print("BAD:empty-%s"%y.get("year")); raise SystemExit
+if not any(y.get("key") for y in ys): print("BAD:nokey"); raise SystemExit
+if not any(y.get("is_current") for y in ys): print("BAD:current"); raise SystemExit
+if not (d.get("wangshuai") and d.get("yongshen") and d.get("liuqin") and d.get("health")): print("BAD:sections"); raise SystemExit
+print("OK")
+' 2>/dev/null)
+    case "$XM" in
+        OK) ok "线上详细测算可跑通（8 部 + 60 年逐年事件/健康/家人 + 关键年 + 今年高亮）" ;;
+        *) bad "线上详细测算异常（${XM:-空}）" ;;
     esac
 fi
 
