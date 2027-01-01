@@ -124,6 +124,270 @@ def dayun_gz(year_gan_idx, year_is_yang, sex_male, day_gz_idx):
     month_gz_idx = day_gz_idx  # placeholder, actual is month pillar
     return forward
 
+# ===================== 五运六气（毛小妹《五运六气体质学》思路）=====================
+WX_ORDER = ["木", "火", "土", "金", "水"]
+WX_ORG = {
+    "木": {"zang": "肝", "fu": "胆", "short": "肝·胆·筋·目", "tip": "疏肝：规律作息、少动怒，散步/八段锦舒展筋脉"},
+    "火": {"zang": "心", "fu": "小肠", "short": "心·小肠·血脉·舌", "tip": "护心：避免过劳熬夜，留意心悸、胸闷、血压波动"},
+    "土": {"zang": "脾", "fu": "胃", "short": "脾·胃·肌肉·口", "tip": "健脾：定时定量、忌过饱生冷，小米/山药/南瓜等温和养胃"},
+    "金": {"zang": "肺", "fu": "大肠", "short": "肺·大肠·皮毛·鼻", "tip": "护肺：防寒保暖、避开烟尘，咽鼻干燥及时润燥"},
+    "水": {"zang": "肾", "fu": "膀胱", "short": "肾·膀胱·骨·耳", "tip": "护肾：早睡不熬夜、腰足保暖，节制劳累"},
+}
+WX_SYMPTOMS = {
+    "木": "眩晕、胁胀、目干涩、筋急、情绪波动",
+    "火": "心悸、胸闷、失眠多梦、血压波动",
+    "土": "腹胀、纳差、便溏或大便黏滞、身重乏力",
+    "金": "咽干干咳、鼻塞、皮肤干、大便偏干",
+    "水": "腰膝酸软、畏寒、夜尿多、易水肿",
+}
+# 天干 → (五行, 太过/不及, 毛氏体质名)
+TG_YUN = {
+    "甲": ("土", "太过", "强土型"), "乙": ("金", "不及", "弱金型"),
+    "丙": ("水", "太过", "强水型"), "丁": ("木", "不及", "弱木型"),
+    "戊": ("火", "太过", "强火型"), "己": ("土", "不及", "弱土型"),
+    "庚": ("金", "太过", "强金型"), "辛": ("水", "不及", "弱水型"),
+    "壬": ("木", "太过", "强木型"), "癸": ("火", "不及", "弱火型"),
+}
+# 地支 → (司天, 在泉)
+ZHI_QI = {
+    "子": ("少阴君火", "阳明燥金"), "午": ("少阴君火", "阳明燥金"),
+    "丑": ("太阴湿土", "太阳寒水"), "未": ("太阴湿土", "太阳寒水"),
+    "寅": ("少阳相火", "厥阴风木"), "申": ("少阳相火", "厥阴风木"),
+    "卯": ("阳明燥金", "少阴君火"), "酉": ("阳明燥金", "少阴君火"),
+    "辰": ("太阳寒水", "太阴湿土"), "戌": ("太阳寒水", "太阴湿土"),
+    "巳": ("厥阴风木", "少阳相火"), "亥": ("厥阴风木", "少阳相火"),
+}
+QI_WX = {"少阴君火": "火", "少阳相火": "火", "阳明燥金": "金",
+         "太阴湿土": "土", "太阳寒水": "水", "厥阴风木": "木"}
+QI_XING = {"少阴君火": "热", "少阳相火": "火", "阳明燥金": "燥",
+           "太阴湿土": "湿", "太阳寒水": "寒", "厥阴风木": "风"}
+# 客气先后次序：厥阴→少阴→太阴→少阳→阳明→太阳（循环）
+QI_SEQ = ["厥阴风木", "少阴君火", "太阴湿土", "少阳相火", "阳明燥金", "太阳寒水"]
+# 主气：初之气→终之气
+ZHU_QI = ["厥阴风木", "少阴君火", "少阳相火", "太阴湿土", "阳明燥金", "太阳寒水"]
+# 病性（毛氏归纳：子午卯酉燥热，寅申巳亥风火，辰戌丑未寒湿）
+BING_XING = {
+    "子": "燥热", "午": "燥热", "卯": "燥热", "酉": "燥热",
+    "寅": "风火", "申": "风火", "巳": "风火", "亥": "风火",
+    "辰": "寒湿", "戌": "寒湿", "丑": "寒湿", "未": "寒湿",
+}
+# 太乙天符（运与司天同气、年支又与运同气）：同气极盛，实际近于太过
+TAIYI = {"戊午": "火", "乙酉": "金", "己丑": "土", "己未": "土"}
+TYPE_DESC = {
+    "强土型": "湿气偏重：易困倦身重、腹胀、痰湿、体重易增；土克水，肾水受制，也需留意水湿代谢。",
+    "弱土型": "脾胃运化偏弱：易纳差、腹胀、便溏、乏力、肌肉松软，气血生化不足。",
+    "弱金型": "肺·大肠·皮毛偏弱：皮肤易干燥、易感冒咳喘鼻塞、津液不足则便干，又易被火所伤而“上火”。",
+    "强金型": "燥气偏盛：皮肤干燥、干咳少痰、大便偏干；金克木，肝木易受制（胁胀、筋急、目干）。",
+    "弱水型": "肾气偏弱：腰膝酸软、畏寒、耳鸣、易疲劳；水不制火则易见虚火上浮。",
+    "强水型": "寒水偏盛：畏寒、易水肿、腰痛；水克火，心阳易受抑（心悸、胸闷）。",
+    "强木型": "肝气偏旺：易眩晕、胁胀、情绪急躁；木克土，脾胃是其短板（纳差、腹胀）。",
+    "弱木型": "肝血偏弱：筋脉拘紧、目干涩、易疲劳或情绪低落；木弱则金气易乘（呼吸系统、皮肤）。",
+    "弱火型": "心阳偏弱：心悸气短、畏寒肢冷、易胸闷胸痛、循环不畅；遇寒湿之年更需当心。",
+    "强火型": "火气偏盛：怕热喜冷饮、口干、大便偏干、易头痛、血压易波动；火克金，肺金受灼则干咳咽干。",
+}
+ADVICE_XING = {
+    "寒湿": ["忌生冷寒凉：少喝冷饮、少吃瓜果生食",
+            "温运脾阳：生姜、陈皮、山药、小米粥等温和饮食",
+            "腰腹与足部保暖，少处湿冷环境",
+            "适度运动出微汗，助阳化湿"],
+    "燥热": ["少辛辣煎炸烧烤，戒烟酒",
+            "润燥养阴：梨、百合、银耳等日常饮食",
+            "室内保持湿度，少量多次温水",
+            "早睡养阴，防咽干、便秘、皮肤干"],
+    "风火": ["少熬夜、少动怒，情绪平和",
+            "少酒少辛辣，饮食清淡",
+            "留意血压波动、头痛眩晕、失眠",
+            "规律作息，散步/八段锦等舒缓运动"],
+}
+JQ_STEP = {2: 1, 6: 2, 10: 3, 14: 4, 18: 5, 22: 6}  # 大寒/春分/小满/大暑/秋分/小雪 → 初~终之气
+QI_STEP_NAME = ["初之气", "二之气", "三之气", "四之气", "五之气", "终之气"]
+
+
+def wx_rel(a, b):
+    """以 a 为参照看 b：同气 / 生我 / 我生 / 我克 / 克我"""
+    ia, ib = WX_ORDER.index(a), WX_ORDER.index(b)
+    if ia == ib:
+        return "同气"
+    if (ia + 1) % 5 == ib:
+        return "我生"
+    if (ia - 1) % 5 == ib:
+        return "生我"
+    if (ia + 2) % 5 == ib:
+        return "我克"
+    return "克我"
+
+
+def qi_effect(state, rel):
+    """六气对岁运的扶抑：返回 (分值, 说明)。正=助其偏/扶其弱，负=抑其偏/伤其弱"""
+    if state == "太过":
+        m = {
+            "同气": (2.0, "同气相扶，偏性更盛"),
+            "生我": (1.5, "母气相生，偏性更盛"),
+            "我生": (-1.5, "我生泄气，略减其盛"),
+            "我克": (-0.5, "所克者当其锐，本气仍盛"),
+            "克我": (-2.0, "得气之抑，趋于平气"),
+        }
+    else:
+        m = {
+            "同气": (2.0, "同气相助，成平气"),
+            "生我": (1.5, "母气相生，得扶"),
+            "我生": (1.0, "子气泄我，但能制克我者"),
+            "我克": (-1.5, "所胜反侮，雪上加霜"),
+            "克我": (-2.0, "克上加克，最为受害"),
+        }
+    return m[rel]
+
+
+def yunqi_one(gz):
+    """单个干支年的五运六气格局（不含个人叠加）"""
+    gan, zhi = gz[0], gz[1]
+    wx, state, typ = TG_YUN[gan]
+    sitian, zaiquan = ZHI_QI[zhi]
+    s_wx, q_wx = QI_WX[sitian], QI_WX[zaiquan]
+    i = WX_ORDER.index(wx)
+    wo_ke, ke_wo = WX_ORDER[(i + 2) % 5], WX_ORDER[(i + 3) % 5]
+
+    if state == "太过":
+        tri = [
+            {"role": "本脏", "wx": wx, "tag": "偏盛", "org": WX_ORG[wx]["short"]},
+            {"role": "所胜", "wx": wo_ke, "tag": "被乘（短板）", "org": WX_ORG[wo_ke]["short"]},
+            {"role": "所不胜", "wx": ke_wo, "tag": "被薄", "org": WX_ORG[ke_wo]["short"]},
+        ]
+        weak_wx = [wo_ke, ke_wo]
+    else:
+        tri = [
+            {"role": "本脏", "wx": wx, "tag": "偏弱（短板）", "org": WX_ORG[wx]["short"]},
+            {"role": "所不胜", "wx": ke_wo, "tag": "来乘", "org": WX_ORG[ke_wo]["short"]},
+            {"role": "所胜", "wx": wo_ke, "tag": "反侮", "org": WX_ORG[wo_ke]["short"]},
+        ]
+        weak_wx = [wx, ke_wo, wo_ke]
+
+    # 六气扶抑：司天权重 1.0（上半年），在泉权重 0.5（下半年）
+    d_s, t_s = qi_effect(state, wx_rel(wx, s_wx))
+    d_q, t_q = qi_effect(state, wx_rel(wx, q_wx))
+    score = (2.0 if state == "太过" else -2.0) + d_s + 0.5 * d_q
+    score = max(-5.0, min(5.0, score))
+
+    taiyi = gz in TAIYI
+    if taiyi:
+        if state == "不及":
+            level = "同气极盛（太乙天符），实际近于太过"
+            score = abs(score)
+        else:
+            level = "同气极盛（太乙天符），偏性更甚"
+    elif state == "太过":
+        if score <= 0.5:
+            level = "近平气（得六气之抑）"
+        elif score <= 2.0:
+            level = "偏盛"
+        else:
+            level = "明显偏盛"
+    else:
+        if score >= -1.0:
+            level = "近平气（六气扶助，短板较轻）"
+        elif score >= -3.0:
+            level = "偏弱（中等）"
+        else:
+            level = "明显偏弱（受害较重）"
+
+    # 流年压力脏腑（岁运 + 司天在泉 所主）
+    if state == "太过":
+        press_wx = [wo_ke, ke_wo]
+    else:
+        press_wx = [wx, ke_wo, wo_ke]
+    for x in (s_wx, q_wx):
+        if x not in press_wx:
+            press_wx.append(x)
+
+    return {
+        "gz": gz,
+        "suiyun": {"wx": wx, "state": state, "label": wx + "运" + state,
+                   "type": typ, "gen": gan, "zhi": zhi},
+        "sitian": {"qi": sitian, "wx": s_wx, "xing": QI_XING[sitian]},
+        "zaiquan": {"qi": zaiquan, "wx": q_wx, "xing": QI_XING[zaiquan]},
+        "bixing": BING_XING[zhi],
+        "triangle": tri,
+        "weak_wx": weak_wx,
+        "balance": {"score": round(score, 1), "level": level,
+                    "sitian_note": t_s, "zaiquan_note": t_q, "taiyi": taiyi},
+        "pressure_wx": press_wx,
+        "desc": TYPE_DESC[typ],
+    }
+
+
+def year_gz_of(year):
+    k = (year - 4) % 60
+    return Gan[k % 10] + Zhi[k % 12]
+
+
+def sheng_qiwei(y, m, d, hh, mm, sitian_qi):
+    """出生时刻所处气位：主气/客气加临（以节气为界，边界日按钟表时间近似）"""
+    try:
+        t = sxtwl.Time()
+        t.Y, t.M, t.D, t.h, t.m, t.s = y, m, d, hh, mm, 0
+        jd = sxtwl.toJD(t)
+        items = []
+        for yy in (y - 1, y, y + 1):
+            for q in sxtwl.getJieQiByYear(yy):
+                items.append((q.jd, q.jqIndex))
+        items.sort()
+        prev = None
+        for j, idx in items:
+            if j <= jd:
+                if idx in JQ_STEP:
+                    prev = idx
+            else:
+                break
+        if prev is None:
+            return None
+        step = JQ_STEP[prev]
+        zhu = ZHU_QI[step - 1]
+        s = QI_SEQ.index(sitian_qi)
+        ke = QI_SEQ[(s + step - 3) % 6]
+        rel = wx_rel(QI_WX[ke], QI_WX[zhu])
+        rel_txt = {
+            "同气": "同气相得",
+            "我克": "客胜主（顺）",
+            "克我": "主胜客（逆）",
+            "我生": "客生主（相得）",
+            "生我": "主生客（相得）",
+        }[rel]
+        return {"step": step, "name": QI_STEP_NAME[step - 1], "zhu": zhu,
+                "ke": ke, "relation": rel_txt}
+    except Exception:
+        return None
+
+
+def build_yunqi(birth_gz, y, m, d, hh, mm, cur_year=None):
+    """个人五运六气分析：先天禀赋（出生年）+ 出生气位 + 当年（流年）叠加"""
+    birth = yunqi_one(birth_gz)
+    b_birth = birth["balance"]
+    birth["qiwei"] = sheng_qiwei(y, m, d, hh, mm, birth["sitian"]["qi"])
+
+    cy = cur_year or datetime.now().year
+    cur_gz = year_gz_of(cy)
+    cur = yunqi_one(cur_gz)
+    # 先天短板 ∩ 流年压力 → 今年重点
+    weak = birth["weak_wx"]
+    press = cur["pressure_wx"]
+    focus = [x for x in weak if x in press]
+    if not focus:
+        focus = [x for x in weak[:1]] or []
+    cur["focus_wx"] = focus
+    cur["focus_org"] = [WX_ORG[x]["short"] for x in focus]
+    cur["focus_symptoms"] = [WX_SYMPTOMS[x] for x in focus]
+
+    # 调护建议：当年病性为主 + 重点脏腑各一条（去重限量）
+    adv = list(ADVICE_XING[cur["bixing"]])
+    for x in focus:
+        tip = WX_ORG[x]["tip"]
+        if tip not in adv and len(adv) < 6:
+            adv.append(tip)
+    cur["advice"] = adv
+    return {"birth": birth, "current": cur, "cur_year": cy,
+            "cur_year_gz": cur_gz}
+
+
 def main():
     if len(sys.argv) < 5:
         print(json.dumps({"error": "用法: bazi_json.py YYYY-MM-DD HH:MM 经度 sex"}))
@@ -131,6 +395,7 @@ def main():
     solar_str, clock_str, lon, sex = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
     y, m, d = [int(x) for x in solar_str.split("-")]
     hh, mm = [int(x) for x in clock_str.split(":")]
+    by, bm, bd, bhh, bmm = y, m, d, hh, mm  # 出生时刻快照（后面循环变量 d 会被覆盖）
     sex_male = sex == "male"
 
     N = date(y, m, d).timetuple().tm_yday
@@ -277,6 +542,9 @@ def main():
     # 华盖
     hg = HUAGAI.get(yc[1]) or HUAGAI.get(dc[1])
     out["shensha"]["huagai"] = hg if hg in zhis else None
+
+    # 五运六气（毛小妹思路）：先天体质 + 流年叠加
+    out["yunqi"] = build_yunqi(yc, by, bm, bd, bhh, bmm)
 
     print(json.dumps(out, ensure_ascii=False))
 

@@ -299,8 +299,62 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
         </div>
       </div>
     </div>
+    ${yunqiHtml(p.yunqi)}
     ${ssListHtml(SH)}
     <p class="hint" style="font-size:11px;color:#999;margin-top:8px">按真太阳时校正（夏光明书 p18–21）；大运起运岁数为简化口径（每10年一运），传统术数仅供参考。</p>`;
+}
+
+function wyWxC(ch) {
+  if ('甲乙寅卯'.indexOf(ch) >= 0) return '#2e7d32';
+  if ('丙丁巳午'.indexOf(ch) >= 0) return '#c62828';
+  if ('庚辛申酉'.indexOf(ch) >= 0) return '#1e5aa8';
+  if ('壬癸亥子'.indexOf(ch) >= 0) return '#222222';
+  return '#8d6e3a';
+}
+
+function yunqiHtml(yq) {
+  if (!yq || !yq.birth || !yq.current) return '';
+  const b = yq.birth, c = yq.current;
+  const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
+  const chip = (k, v) => `<span style="display:inline-block;background:#f6f8f5;border:1px solid #e3e9e0;border-radius:4px;padding:1px 6px;margin:2px 4px 2px 0;font-size:12px;white-space:nowrap"><span style="color:#888">${k}</span> <b style="color:#222">${esc(v)}</b></span>`;
+  const secH = 'font-weight:700;font-size:13px;color:#2e7d32;margin:8px 0 3px;padding-left:6px;border-left:3px solid #2e7d32';
+  const label = 'color:#777;font-weight:600';
+  const triBox = tri => `<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:4px 0">${tri.map(t => `<div style="border:1px solid #e3e9e0;border-radius:5px;padding:3px 4px;text-align:center;background:#fafcfa"><div style="font-size:11px;color:#888">${esc(t.role)} · ${esc(t.tag)}</div><div style="font-size:12px;font-weight:700;color:${wyWxC(t.wx)}">${esc(t.wx)} — ${esc(t.org)}</div></div>`).join('')}</div>`;
+  const bq = b.qiwei ? `<div><span style="${label}">出生气位：</span>${esc(b.qiwei.name)} · 主气 <b>${esc(b.qiwei.zhu)}</b> · 客气 <b>${esc(b.qiwei.ke)}</b>（${esc(b.qiwei.relation)}）</div>` : '';
+  const bal = b.balance || {};
+  return `
+    <div class="card" style="margin-bottom:10px">
+      <h3 style="font-size:14px;padding:8px 10px 0">五运六气 · 体质与身体情况 <span style="font-weight:400;font-size:11px;color:#999">（毛小妹思路）</span></h3>
+      <div style="padding:4px 10px 10px;font-size:12px;line-height:1.75;color:#333">
+        <div style="${secH}">一、先天运气（出生年 ${esc(b.gz)}）· ${esc(b.suiyun.type)}</div>
+        <div>
+          ${chip('岁运', b.suiyun.label)}
+          ${chip('司天（上半年）', b.sitian.qi + ' · ' + b.sitian.xing)}
+          ${chip('在泉（下半年）', b.zaiquan.qi + ' · ' + b.zaiquan.xing)}
+          ${chip('病性', b.bixing)}
+        </div>
+        <div style="margin-top:3px"><span style="${label}">六气扶抑：</span>司天${esc(bal.sitian_note)}；在泉${esc(bal.zaiquan_note)} → <b>${esc(bal.level)}</b>${bal.taiyi ? '（太乙天符）' : ''}</div>
+        <div style="margin-top:4px"><span style="${label}">平衡三角（定位）：</span></div>
+        ${triBox(b.triangle || [])}
+        <div><span style="${label}">体质特点：</span>${esc(b.desc)}</div>
+        ${bq}
+        <div style="margin-top:8px;padding-top:6px;border-top:1px dashed #e5e5e5">
+          <div style="${secH}">二、${esc(yq.cur_year)} 年流年运气 <span style="font-weight:400;font-size:11px;color:#999">${esc(c.gz)}年 · 岁首以立春为界</span></div>
+          <div>
+            ${chip('岁运', c.suiyun.label)}
+            ${chip('司天（上半年）', c.sitian.qi + ' · ' + c.sitian.xing)}
+            ${chip('在泉（下半年）', c.zaiquan.qi + ' · ' + c.zaiquan.xing)}
+            ${chip('病性', c.bixing)}
+          </div>
+          <div style="margin-top:3px"><span style="${label}">流年压力脏腑：</span>${esc((c.triangle || []).map(t => t.org).join('、'))}</div>
+        </div>
+        <div style="margin-top:3px"><span style="${label}">与先天短板交集：</span><b style="color:#c62828">${esc((c.focus_org || []).join('、') || '—')}</b> → 今年重点防护</div>
+        <div style="margin-top:3px"><span style="${label}">易见不适：</span>${esc((c.focus_symptoms || []).join('；'))}</div>
+        <div style="margin-top:4px"><span style="${label}">调护参考：</span></div>
+        <ul style="margin:2px 0 0 16px;padding:0">${(c.advice || []).map(a => `<li style="margin:1px 0">${esc(a)}</li>`).join('')}</ul>
+        <div class="hint" style="font-size:11px;color:#999;margin-top:6px">按毛小妹《五运六气体质学》“出生年运气禀赋（定位/定性）+ 当年运气叠加”推演；仅供体质调护参考，不构成诊断，须四诊合参。</div>
+      </div>
+    </div>`;
 }
 
 function ssListHtml(SH) {

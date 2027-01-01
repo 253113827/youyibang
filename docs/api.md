@@ -3537,3 +3537,12 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 | `ai_endpoint_test` | `id?` | `rows[]{ok,ms,sample,err}` `all_ok` | 测连通：发真实 5-token 请求；传 `id` 测单条、不传测全部 |
 
 端点数据读 `ai_endpoints` 表（`sort,id` 排序、`enabled=1` 参与切换）；表空回退 `config.php` 的 `$LLM_ENDPOINTS`。`llm_chat()` 经 `llm_endpoints()` 取清单，切换顺序即 `sort` 升序——**排在前面的先被打爆，也先被依赖**。
+
+## 第八十三章　五运六气体质分析（毛小妹思路）
+
+`act=bazi_paipan` 的返回 `pan.yunqi`：先天禀赋 + 出生气位 + 流年叠加，供排盘弹窗的「五运六气 · 体质与身体情况」卡片渲染。
+
+- `yunqi.birth`：`gz` 出生年干支（立春分界，同八字年柱）；`suiyun`（`wx`/`state` 太过不及/`label`/`type` 毛氏十型）；`sitian`/`zaiquan`（六气名+五行+性）；`bixing` 病性（子午卯酉燥热、寅申巳亥风火、辰戌丑未寒湿）；`triangle` 平衡三角（本脏/所胜/所不胜，按太过不及标 偏盛/偏弱/被乘/被薄/来乘/反侮）；`balance`（`score` 六气扶抑分、`level` 分级、`sitian_note`/`zaiquan_note`、`taiyi` 太乙天符标记）；`qiwei` 出生时刻气位（`name` 初~终之气、`zhu` 主气、`ke` 客气、`relation` 客主加临）。
+- `yunqi.current`：当年（流年）同结构，另加 `focus_wx`/`focus_org`（先天短板 ∩ 流年压力脏腑）、`focus_symptoms`、`advice` 调护条目。
+- 规则来源：岁运按天干五合化运定太过不及；司天在泉按地支；六气对岁运的扶抑按「同者盛之、异者衰之」打分（司天权重 1、在泉 0.5）；乙酉/戊午/己丑/己未为太乙天符按同气极盛处理；出生气位由 sxtwl 节气（大寒/春分/小满/大暑/秋分/小雪）定位。
+- 边界：运气推演只作体质调护参考，不构成诊断；分数与分级是经验模型，非经典原文定量。

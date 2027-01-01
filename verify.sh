@@ -2092,5 +2092,48 @@ if [ "${YYB_REMOTE:-0}" = "1" ]; then
     if [ "$TS" = "{" ]; then ok "线上测连通接口可达（端点通不通由网络决定，接口在就行）"; else bad "线上测连通接口无响应"; fi
 fi
 
+echo "== 71. 五运六气（毛小妹思路）：先天禀赋 + 出生气位 + 流年叠加 =="
+# 毛小妹《五运六气体质学》三步：① 出生年天干定岁运太过/不及（定位：强/弱脏 + 平衡三角）
+# ② 出生年地支定司天在泉（定性：燥热/风火/寒湿），并按"同者盛之、异者衰之"用六气扶抑校正体质轻重
+# ③ 出生时刻主气客气定气位；再把当年岁运/司天在泉叠上去，与先天短板取交集得"今年重点"。
+# 数据全部由后端 python 算（sxtwl 取节气），前端只渲染，避免两端口径漂移。
+if grep -qF 'def yunqi_one' api/bazi_json.py && grep -qF 'def sheng_qiwei' api/bazi_json.py && grep -qF 'def build_yunqi' api/bazi_json.py && grep -qF 'out["yunqi"] = build_yunqi(yc, by, bm, bd, bhh, bmm)' api/bazi_json.py; then ok "后端五运六气引擎在位（岁运/司天在泉/平衡三角/六气扶抑/出生气位/流年叠加）"; else bad "后端五运六气引擎缺失"; fi
+if grep -qF "TAIYI = {\"戊午\": \"火\", \"乙酉\": \"金\", \"己丑\": \"土\", \"己未\": \"土\"}" api/bazi_json.py; then ok "太乙天符特例在位（乙酉等四年同气极盛，按近于太过处理）"; else bad "太乙天符特例缺失（乙酉会被误判为弱金）"; fi
+if grep -qF 'by, bm, bd, bhh, bmm = y, m, d, hh, mm' api/bazi_json.py; then ok "出生时刻先快照再传（后面循环变量 d 会覆盖日期）"; else bad "出生时刻未快照（d 被覆盖会让气位静默变空）"; fi
+if grep -qF 'function yunqiHtml' assets/wuyunliuqi.js && grep -qF '${yunqiHtml(p.yunqi)}' assets/wuyunliuqi.js; then ok "前端渲染五运六气身体分析卡片并接入排盘"; else bad "前端未接入五运六气卡片"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    YQ=$(cd /www/wwwroot/youyibang.com/api && python3 - <<'PY' 2>/dev/null
+import json, subprocess, sys
+import bazi_json as B
+def run(date, tm, lon, sex):
+    out = subprocess.check_output([sys.executable, 'bazi_json.py', date, tm, lon, sex])
+    return json.loads(out)['yunqi']
+a = run('1985-02-22', '11:30', '118', 'female')
+b = a['birth']
+checks = []
+if b['gz'] != '乙丑': checks.append('gz=' + b['gz'])
+if b['suiyun']['label'] != '金运不及' or b['suiyun']['type'] != '弱金型': checks.append('suiyun')
+if b['sitian']['qi'] != '太阴湿土' or b['zaiquan']['qi'] != '太阳寒水': checks.append('sitian')
+if b['bixing'] != '寒湿': checks.append('bixing')
+if '近平气' not in b['balance']['level']: checks.append('balance=' + b['balance']['level'])
+if not b.get('qiwei') or b['qiwei']['name'] != '初之气': checks.append('qiwei')
+c = a['current']
+if c['gz'] != '丁未' or c['suiyun']['label'] != '木运不及': checks.append('current')
+if not any('肺' in o for o in c['focus_org']) or not any('肝' in o for o in c['focus_org']): checks.append('focus')
+# 规则锚点：1965 乙巳金运不及遇风木司天为六乙中最受害；2005 乙酉太乙天符近太过；1975 乙卯为平气
+r65 = B.yunqi_one('乙巳'); r05 = B.yunqi_one('乙酉'); r75 = B.yunqi_one('乙卯')
+if '明显偏弱' not in r65['balance']['level']: checks.append('1965')
+if not r05['balance']['taiyi']: checks.append('2005')
+if not r75['balance']['level'].startswith('近平气'): checks.append('1975')
+if not B.sheng_qiwei(1985, 2, 22, 11, 30, '太阴湿土'): checks.append('qiwei-null')
+print('OK' if not checks else 'BAD:' + ','.join(checks))
+PY
+)
+    case "${YQ:-x}" in
+        OK) ok "线上引擎输出成立（1985 乙丑弱金平和/初之气/2027 丁未重点肺肝；1965 乙巳最受害、2005 乙酉太乙天符、1975 乙卯平气）" ;;
+        *) bad "线上五运六气引擎输出不符（${YQ:-空}）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

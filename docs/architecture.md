@@ -3789,3 +3789,7 @@ llm_chat() —— 按 sort 顺序故障切换
 PHP 的函数声明在 `switch` 的 case 块之间时，**只有执行流经过声明处才生效**：helper 函数放在 `case 'ai_endpoint_list'` 前面、`case 'report_export'` 后面，当请求直接命中 `ai_endpoint_list` 时声明还没被解析，报 `Call to undefined function`。`php -l` 语法全绿、行为脚本也测不出来，只有真实请求才炸。修法是把函数挪到 `switch` 之前——函数声明要么在文件顶层，要么保证在调用点之前被执行到。
 
 verify.sh 第 70 组：接口在位、权限门、审计、走表与兜底、导航入口、线上清单口径与测连通可达。
+
+## 第八十三章　五运六气体质分析（毛小妹思路）
+
+排盘引擎 `api/bazi_json.py` 在四柱之外输出 `yunqi`：`yunqi_one()` 算单年格局（岁运太过/不及 → 强弱型与平衡三角；地支 → 司天在泉与病性；六气扶抑打分；太乙天符特例），`sheng_qiwei()` 用 sxtwl 节气定出生气位（主气/客气加临），`build_yunqi()` 把出生年禀赋与当年（流年）叠加取交集得「今年重点脏腑」与调护条目。前端 `assets/wuyunliuqi.js` 的 `yunqiHtml()` 只渲染不计算，避免两端口径漂移；排盘卡片之后、神煞之前展示。坑：`main()` 里 `for i, d in enumerate(dayun_list)` 会覆盖日期变量 `d`，出生时刻必须先快照为 `by/bm/bd/bhh/bmm` 再传给 `build_yunqi`，否则气位因异常被吞而静默为 `null`。verify.sh 第 71 组。
