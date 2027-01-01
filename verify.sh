@@ -2135,5 +2135,45 @@ PY
     esac
 fi
 
+echo "== 72. 五运六气测算记录：测算即保存 / 复开自动读取 / 历史留档 =="
+# 需求：点击测算保存出生信息与排盘结果；同一患者再打开直接读取上次测算内容；重新测算新增一条并保留历史。
+# 口径：pan 整份 JSON 快照落库（wuyun_records），读取只渲染快照不重算；save 走 patient_edit 权限，pan 拒绝尖括号防回填 XSS。
+if grep -qF 'CREATE TABLE IF NOT EXISTS `wuyun_records`' sql/migrate_wuyun.sql && grep -qF 'CREATE TABLE IF NOT EXISTS `wuyun_records`' db.sql; then ok "迁移脚本与 db.sql 均含 wuyun_records 表"; else bad "缺 wuyun_records 建表（迁移或 db.sql）"; fi
+if grep -qF "case 'wuyun_save'" api.php && grep -qF "case 'wuyun_list'" api.php && grep -qF "case 'wuyun_get'" api.php; then ok "后端三接口在位（保存 / 历史列表 / 读取快照）"; else bad "缺 wuyun_save/list/get 接口"; fi
+if grep -A8 "case 'wuyun_save'" api.php | grep -qF "require_perm('patient_edit')"; then ok "保存接口有角色闸（patient_edit）"; else bad "保存接口漏鉴权"; fi
+if grep -qF "strpos(\$v, '<') !== false" api.php && grep -qF '排盘数据含非法字符' api.php; then ok "pan 快照拒绝尖括号（防回填 innerHTML 注入）"; else bad "pan 快照未做字符校验"; fi
+if grep -qF 'function wyLoadHist' assets/wuyunliuqi.js && grep -qF 'function wyOpenHist' assets/wuyunliuqi.js && grep -qF 'function wySaveRecord' assets/wuyunliuqi.js && grep -qF 'function wyRenderHist' assets/wuyunliuqi.js; then ok "前端历史读写/回填/渲染函数齐备"; else bad "前端测算记录函数缺失"; fi
+if grep -qF 'wyLoadHist(true);' assets/wuyunliuqi.js && grep -qF 'wySaveRecord({ birth, cal, hourIdx, place, solarDate, clockTime, lon, sex, pan: j.pan })' assets/wuyunliuqi.js; then ok "弹窗打开自动读最近一条、点击测算自动保存"; else bad "自动读取或自动保存未接线"; fi
+if grep -qF 'id="wyHist"' assets/wuyunliuqi.js && grep -qF "onclick=\"wyOpenHist(" assets/wuyunliuqi.js; then ok "历史列表可点击回看"; else bad "缺历史列表容器或回看入口"; fi
+if [ "${YYB_REMOTE:-0}" = "1" ]; then
+    WY=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+        "https://youyibang.com/api.php?act=wuyun_list&patient_id=51" 2>/dev/null | python3 -c '
+import json,sys
+try: j=json.load(sys.stdin)
+except Exception: print("BAD:not-json"); raise SystemExit
+rs=j.get("records") or []
+if not j.get("ok") or len(rs) < 1: print("BAD:list"); raise SystemExit
+r=rs[0]
+for k in ("id","birth","cal","hour_idx","place","solar","clock","created_at"):
+    if k not in r: print("BAD:meta-"+k); raise SystemExit
+print("OK:%s:%s" % (r["id"], r["birth"]))
+' 2>/dev/null)
+    case "$WY" in
+        OK:*)
+            RID=${WY#OK:}; RID=${RID%%:*}
+            WYG=$(curl -s -k --resolve youyibang.com:443:127.0.0.1 -b /tmp/yyb_verify_ck.txt \
+                "https://youyibang.com/api.php?act=wuyun_get&id=${RID}&patient_id=51" 2>/dev/null | python3 -c '
+import json,sys
+try: j=json.load(sys.stdin)
+except Exception: print("BAD:not-json"); raise SystemExit
+p=j.get("pan") or {}
+if not j.get("ok") or not p.get("pillars") or not p.get("yunqi"): print("BAD:pan"); raise SystemExit
+print("OK")
+' 2>/dev/null)
+            case "$WYG" in OK) ok "线上测算记录可读（列表 + 快照含四柱与五运六气）" ;; *) bad "线上测算记录读取不符（${WYG:-空}）" ;; esac ;;
+        *) bad "线上测算记录列表异常（${WY:-空}）" ;;
+    esac
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "RESULT: PASS（0 项失败）"; exit 0; else echo "RESULT: ISSUES（$FAIL 项失败）"; exit 1; fi

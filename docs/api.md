@@ -3546,3 +3546,12 @@ php scripts/audit_anchor.php --write-if-stale  # 只在"锚落后"时补写（cr
 - `yunqi.current`：当年（流年）同结构，另加 `focus_wx`/`focus_org`（先天短板 ∩ 流年压力脏腑）、`focus_symptoms`、`advice` 调护条目。
 - 规则来源：岁运按天干五合化运定太过不及；司天在泉按地支；六气对岁运的扶抑按「同者盛之、异者衰之」打分（司天权重 1、在泉 0.5）；乙酉/戊午/己丑/己未为太乙天符按同气极盛处理；出生气位由 sxtwl 节气（大寒/春分/小满/大暑/秋分/小雪）定位。
 - 边界：运气推演只作体质调护参考，不构成诊断；分数与分级是经验模型，非经典原文定量。
+
+## 第八十四章　五运六气测算记录（保存 / 自动读取 / 历史）
+
+排盘弹窗的出生信息与测算结果按患者留档，`wuyun_records` 表（`sql/migrate_wuyun.sql`、`db.sql` v14）。
+
+- `act=wuyun_save`（POST，`require_perm('patient_edit')`）：入参 `patient_id`、`birth`（YYYY-MM-DD，按 `cal` 历法）、`cal`（`lunar`/`solar`）、`hour_idx`（0~12，空=未知）、`place`、`solar`（换算后公历日）、`clock`（HH:MM）、`lon`、`sex`、`pan`（排盘结果 JSON 字符串）。成功返回 `{ok:true,id}`。校验：日期/时间格式、患者存在、`pan.pillars` 存在、递归拒绝含 `<`/`>` 的字符串（快照会回填 innerHTML，防注入）、体积 ≤ 256KB。
+- `act=wuyun_list&patient_id=`：返回该患者测算记录元数据（按 id 倒序，最多 60 条），不含 `pan` 大字段（`id,birth,cal,hour_idx,place,solar,clock,lon,sex,uid,uname,created_at`）。
+- `act=wuyun_get&id=&patient_id=`：返回 `record`（同列表字段）与 `pan`（入库快照，原样回渲染，不重算——流年盘以测算当日为准）。
+- 前端：点击「开始测算」成功后 `wySaveRecord()` 落库并刷新历史；`openWuyun()` 打开即 `wyLoadHist(true)`，有历史则自动回填出生信息并渲染最近一条；历史卡片点击 `wyOpenHist(id)` 回看旧记录（未绑定患者 id 时不保存）。

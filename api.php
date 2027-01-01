@@ -934,6 +934,68 @@ case 'bazi_paipan': {
     echo json_encode(['ok' => true, 'pan' => $data], JSON_UNESCAPED_UNICODE); exit;
 }
 
+/* ---------- 五运六气/排盘测算记录：保存 / 列表 / 读取快照 ----------
+ * 点击测算即落库（出生信息 + 整份 pan JSON 快照）；再打开同一患者自动读取最近一条；
+ * 重新测算新增一条，旧记录不覆盖（历史可回看）。 */
+case 'wuyun_list': {
+    $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
+    if ($pid <= 0) { ok(['records' => []]); }
+    $st = $pdo->prepare('SELECT id, patient_id, birth, cal, hour_idx, place, solar, clock, lon, sex, uid, uname, created_at
+        FROM wuyun_records WHERE patient_id=? ORDER BY id DESC LIMIT 60');
+    $st->execute([$pid]);
+    ok(['records' => $st->fetchAll(PDO::FETCH_ASSOC)]);
+}
+case 'wuyun_get': {
+    $id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
+    $pid = (int)($_GET['patient_id'] ?? $_POST['patient_id'] ?? 0);
+    if ($id <= 0) fail('缺少记录 ID');
+    $st = $pdo->prepare('SELECT * FROM wuyun_records WHERE id=?');
+    $st->execute([$id]);
+    $r = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$r || ($pid > 0 && (int)$r['patient_id'] !== $pid)) fail('测算记录不存在', 404);
+    $pan = json_decode((string)$r['pan_json'], true);
+    if (!is_array($pan)) fail('测算记录已损坏', 500);
+    unset($r['pan_json']);
+    ok(['record' => $r, 'pan' => $pan]);
+}
+case 'wuyun_save': {
+    require_perm('patient_edit');
+    $pid = (int)($_POST['patient_id'] ?? 0);
+    $birth = trim((string)($_POST['birth'] ?? ''));
+    $cal = ($_POST['cal'] ?? 'lunar') === 'solar' ? 'solar' : 'lunar';
+    $hourIdx = trim((string)($_POST['hour_idx'] ?? ''));
+    $place = trim((string)($_POST['place'] ?? ''));
+    $solar = trim((string)($_POST['solar'] ?? ''));
+    $clock = trim((string)($_POST['clock'] ?? ''));
+    $sex = ($_POST['sex'] ?? 'male') === 'female' ? 'female' : 'male';
+    $lon = (float)($_POST['lon'] ?? 120);
+    $pan = json_decode((string)($_POST['pan'] ?? ''), true);
+    if ($pid <= 0) fail('缺少患者 ID');
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $birth) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $solar) || !preg_match('/^\d{2}:\d{2}$/', $clock)) {
+        fail('出生信息格式不正确');
+    }
+    if ($hourIdx !== '' && !preg_match('/^([0-9]|1[0-2])$/', $hourIdx)) fail('出生时辰不正确');
+    if (mb_strlen($place) > 50) fail('出生地点过长');
+    if (!is_array($pan) || !isset($pan['pillars']) || !is_array($pan['pillars'])) fail('排盘数据不完整');
+    /* 快照会原样回填到 HTML 渲染，拒绝含尖括号的字符串（合法排盘数据只有干支/五行/脏腑等汉字与数字） */
+    $bad = false;
+    array_walk_recursive($pan, function ($v) use (&$bad) {
+        if (is_string($v) && (strpos($v, '<') !== false || strpos($v, '>') !== false)) $bad = true;
+    });
+    if ($bad) fail('排盘数据含非法字符');
+    $raw = json_encode($pan, JSON_UNESCAPED_UNICODE);
+    if ($raw === false || strlen($raw) > 262144) fail('排盘数据过大');
+    $chk = $pdo->prepare('SELECT 1 FROM patients WHERE id=?');
+    $chk->execute([$pid]);
+    if (!$chk->fetchColumn()) fail('患者不存在', 404);
+    $u = current_user();
+    $st = $pdo->prepare('INSERT INTO wuyun_records
+        (patient_id, birth, cal, hour_idx, place, solar, clock, lon, sex, pan_json, uid, uname)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+    $st->execute([$pid, $birth, $cal, $hourIdx, $place, $solar, $clock, $lon, $sex, $raw, (int)$u['uid'], (string)$u['username']]);
+    ok(['id' => (int)$pdo->lastInsertId()]);
+}
+
 /* ---------- 拉取增量（轮询同步） ---------- */
 case 'poll': {
     $cid = (int)($_GET['case_id'] ?? 0);

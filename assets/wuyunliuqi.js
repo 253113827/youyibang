@@ -60,8 +60,11 @@ function _wyTrueSolar(d, place) {
 
 function openWuyun() {
   if (!CUR.patient) { _ptModal('☯ 五运六气', '<p class="hint">请先选择患者</p>'); return; }
+  WY_HIST = []; WY_CUR_ID = 0;
   const html = _wyHtml();
   _ptModal('☯ 五运六气 - ' + (CUR.patient.name || ''), html);
+  wyPreview();
+  wyLoadHist(true);
 }
 
 function _wyHtml() {
@@ -83,14 +86,14 @@ function _wyHtml() {
       <h3>出生信息（用于排盘）</h3>
       <div class="body" style="font-size:13px">
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <label>出生日期 <input id="wyBirth" type="date" value="${idBirth}" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
-          <label>历法 <select id="wyCal" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生日期 <input id="wyBirth" type="date" value="${idBirth}" onchange="wyPreview()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit"></label>
+          <label>历法 <select id="wyCal" onchange="wyPreview()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <option value="lunar" selected>农历</option><option value="solar">公历</option></select></label>
-          <label>出生时辰 <select id="wyHour" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生时辰 <select id="wyHour" onchange="wyPreview()" style="padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <option value="">未知</option>
             ${['早子(0-1)','丑(1-3)','寅(3-5)','卯(5-7)','辰(7-9)','巳(9-11)','午(11-13)','未(13-15)','申(15-17)','酉(17-19)','戌(19-21)','亥(21-23)','晚子(23-24)'].map((t,i)=>`<option value="${i}">${t}时</option>`).join('')}
           </select></label>
-          <label>出生地点 <input id="wyPlace" placeholder="如：厦门" list="wyCities" oninput="wySuggest()" style="width:80px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
+          <label>出生地点 <input id="wyPlace" placeholder="如：厦门" list="wyCities" oninput="wyPreview()" style="width:80px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;font:inherit">
             <datalist id="wyCities">${Object.keys(_wyLonMap).map(c=>`<option value="${c}">`).join('')}</datalist>
           </label>
         </div>
@@ -99,8 +102,10 @@ function _wyHtml() {
         <div style="margin-top:10px;text-align:center">
           <button class="btn primary" onclick="wyCalc()" style="padding:8px 32px;font-size:14px">☰ 开始测算</button>
         </div>
+        <div class="hint" style="font-size:11px;color:#999;margin-top:6px;text-align:center">点击测算会自动保存出生信息与本次排盘；再次打开直接读取最近一次，重新测算会新增一条历史</div>
       </div>
     </div>
+    <div id="wyHist"></div>
     <div id="wyResult"></div>`;
   return html;
 }
@@ -150,6 +155,7 @@ function wyCalc() {
     .then(j => {
       if (!j.ok) { box.innerHTML = '<p class="hint">' + (j.error || '排盘失败') + '</p>'; return; }
       box.innerHTML = renderPan(j.pan, birth, cal, place, hourIdx, solarDate);
+      wySaveRecord({ birth, cal, hourIdx, place, solarDate, clockTime, lon, sex, pan: j.pan });
     })
     .catch(e => { box.innerHTML = '<p class="hint">网络异常：' + e.message + '</p>'; });
 }
@@ -371,4 +377,153 @@ function ssListHtml(SH) {
       ${ssList.length ? ssList.map(s => '<div>· ' + s + '</div>').join('') : '<div class="hint">四柱未见明显神煞</div>'}
     </div>
   </div>`;
+}
+
+/* ===== 测算记录：点击测算即保存；复开自动读取最近一次；历史保留可回看 ===== */
+var WY_HIST = [];    /* 当前患者历史列表（元数据，不含 pan） */
+var WY_CUR_ID = 0;   /* 正在查看的记录 id */
+var _wyHourNames = ['早子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥', '晚子'];
+
+function _wyEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function _wyHourText(v) {
+  if (v === '' || v == null) return '时辰未知';
+  const i = parseInt(v, 10);
+  if (isNaN(i) || i < 0 || i > 12) return '时辰未知';
+  const seg = i === 0 ? '0-1' : (i === 12 ? '23-24' : (i * 2 - 1) + '-' + (i * 2 + 1));
+  return _wyHourNames[i] + '时(' + seg + ')';
+}
+function _wyHourClock(h) {
+  if (h === '' || h == null) return '12:00';
+  const idx = parseInt(h, 10);
+  if (isNaN(idx)) return '12:00';
+  const start = idx === 0 ? 0 : idx === 12 ? 23 : idx * 2 - 1;
+  return String(start).padStart(2, '0') + ':30';
+}
+
+/* 出生信息预览：农历↔公历 + 真太阳时（只提示，不改输入） */
+function wyPreview() {
+  const $ = id => document.getElementById(id);
+  const birth = $('wyBirth') ? $('wyBirth').value : '';
+  const cal = $('wyCal') ? $('wyCal').value : 'lunar';
+  const h = $('wyHour') ? $('wyHour').value : '';
+  const place = ($('wyPlace') && $('wyPlace').value.trim()) || '';
+  const tEl = $('wyTrue'), lEl = $('wyLunar');
+  if (lEl) {
+    if (!birth) lEl.textContent = '';
+    else if (cal === 'lunar') {
+      const parts = birth.split('-').map(Number);
+      let s = null;
+      try { s = solarLunar.lunar2solar(parts[0], parts[1], parts[2]); } catch (e) { s = null; }
+      lEl.textContent = (s && s.cYear)
+        ? ('农历 ' + birth + ' → 公历 ' + s.cYear + '-' + String(s.cMonth).padStart(2, '0') + '-' + String(s.cDay).padStart(2, '0') + ' · ' + _wyHourText(h))
+        : '农历日期无效，请检查年份/闰月';
+    } else {
+      lEl.textContent = '公历 ' + birth + ' · ' + _wyHourText(h);
+    }
+  }
+  if (tEl) {
+    const base = '真太阳时：';
+    const clock = _wyHourClock(h);
+    if (!place) { tEl.textContent = base + '未填出生地点，按北京时间 ' + clock + ' 计算'; return; }
+    const lon = _wyLonMap[place];
+    if (!lon) { tEl.textContent = base + '未收录「' + place + '」经度，按东经 120°（北京时间 ' + clock + '）计算'; return; }
+    const corr = Math.round((lon - 120) * 4);
+    const total = parseInt(clock.slice(0, 2), 10) * 60 + parseInt(clock.slice(3), 10) + corr;
+    const t = ((total % 1440) + 1440) % 1440;
+    const trueClock = String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+    tEl.textContent = base + '北京时间 ' + clock + ' → ' + trueClock + '（' + place + ' 东经 ' + lon + '°：' + (corr >= 0 ? '+' : '') + corr + ' 分钟）';
+  }
+}
+
+function _wyPid() { return (CUR.patient && Number(CUR.patient.id)) || 0; }
+
+/* 拉取历史列表；autoRender=true 时自动打开最近一条（复开直接看到上次结果） */
+function wyLoadHist(autoRender) {
+  const pid = _wyPid();
+  if (!pid) {
+    const box = document.getElementById('wyHist');
+    if (box) box.innerHTML = '';
+    return;
+  }
+  fetch(A + 'wuyun_list&patient_id=' + pid)
+    .then(r => r.json())
+    .then(j => {
+      WY_HIST = (j && j.records) || [];
+      wyRenderHist();
+      const res = document.getElementById('wyResult');
+      if (autoRender && WY_HIST.length && res && !res.innerHTML.trim()) {
+        wyOpenHist(WY_HIST[0].id, true);
+      }
+    })
+    .catch(() => {});
+}
+
+function wyRenderHist() {
+  const box = document.getElementById('wyHist');
+  if (!box) return;
+  if (!WY_HIST.length) { box.innerHTML = ''; return; }
+  const rows = WY_HIST.map(r => {
+    const act = Number(r.id) === Number(WY_CUR_ID);
+    const calTxt = (r.cal === 'solar' ? '公历 ' : '农历 ') + r.birth;
+    const meta = [calTxt, _wyHourText(r.hour_idx), r.place || ''].filter(Boolean).join(' · ');
+    return `<div onclick="wyOpenHist(${Number(r.id)})" title="点击查看这次测算" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;margin:3px 0;border:1px solid ${act ? '#2e7d32' : '#e6e6e6'};background:${act ? '#f2f8f2' : '#fff'};font-size:12px">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${_wyEsc(String(r.created_at || '').slice(0, 16))}</b> · ${_wyEsc(meta)}${r.uname ? ' · ' + _wyEsc(r.uname) : ''}</span>
+      <span style="flex:none;color:${act ? '#2e7d32' : '#888'};font-weight:${act ? 700 : 400}">${act ? '当前' : '查看'}</span></div>`;
+  }).join('');
+  box.innerHTML = `<div class="card" style="margin-bottom:10px">
+    <h3 style="font-size:14px;padding:8px 10px 0">测算历史 <span style="font-weight:400;font-size:11px;color:#999">共 ${WY_HIST.length} 次 · 点击回看，重新测算会新增一条</span></h3>
+    <div style="padding:6px 10px 10px;max-height:140px;overflow:auto">${rows}</div></div>`;
+}
+
+/* 把记录里的出生信息回填到表单 */
+function wyFillForm(rec) {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v == null ? '' : String(v); };
+  set('wyBirth', rec.birth);
+  set('wyCal', rec.cal === 'solar' ? 'solar' : 'lunar');
+  set('wyHour', rec.hour_idx == null ? '' : rec.hour_idx);
+  set('wyPlace', rec.place || '');
+  wyPreview();
+}
+
+/* 打开某一条历史测算（silent=true 时不弹错，用于自动读取最近一条） */
+function wyOpenHist(id, silent) {
+  const pid = _wyPid();
+  fetch(A + 'wuyun_get&id=' + id + '&patient_id=' + pid)
+    .then(r => r.json())
+    .then(j => {
+      if (!j || !j.ok) { if (!silent) alert((j && j.error) || '读取测算记录失败'); return; }
+      const r = j.record;
+      WY_CUR_ID = Number(r.id) || 0;
+      wyFillForm(r);
+      const box = document.getElementById('wyResult');
+      if (box) box.innerHTML = renderPan(j.pan, r.birth, r.cal === 'solar' ? 'solar' : 'lunar', r.place || '', r.hour_idx == null ? '' : String(r.hour_idx), r.solar);
+      wyRenderHist();
+    })
+    .catch(() => { if (!silent) alert('网络异常，读取测算记录失败'); });
+}
+
+/* 保存一次测算（失败不打断排盘展示） */
+function wySaveRecord(rec) {
+  const pid = _wyPid();
+  if (!pid) return;
+  const fd = new FormData();
+  fd.append('patient_id', pid);
+  fd.append('birth', rec.birth);
+  fd.append('cal', rec.cal);
+  fd.append('hour_idx', rec.hourIdx);
+  fd.append('place', rec.place);
+  fd.append('solar', rec.solarDate);
+  fd.append('clock', rec.clockTime);
+  fd.append('lon', rec.lon);
+  fd.append('sex', rec.sex);
+  fd.append('pan', JSON.stringify(rec.pan));
+  fetch(A + 'wuyun_save', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(j => {
+      if (j && j.ok) { WY_CUR_ID = Number(j.id) || 0; wyLoadHist(false); }
+      else if (window.console) console.warn('测算记录未保存：', (j && j.error) || '未知原因');
+    })
+    .catch(() => {});
 }

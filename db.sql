@@ -1854,3 +1854,25 @@ CREATE TABLE IF NOT EXISTS `member_pkg_uses` (
 
 ALTER TABLE member_logs MODIFY `kind`
   enum('open','recharge','consume','points_earn','points_redeem','adjust','freeze','unfreeze','close','refund','pkg_refund','pkg_extend','reissue') NOT NULL;
+
+-- ========== v14: 五运六气/排盘测算记录（2027-01-01） ==========
+-- 测算过的出生信息与排盘结果留档：同一患者再打开自动读取最近一次，重新测算新增一条、旧记录保留可回看。
+-- 口径见 lib/ 无（api.php 的 wuyun_save/wuyun_list/wuyun_get 三接口）与 docs/architecture.md 第八十四章。
+CREATE TABLE IF NOT EXISTS `wuyun_records` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `patient_id` int(11) NOT NULL DEFAULT '0',
+  `birth` char(10) NOT NULL DEFAULT '' COMMENT '出生日期（按 cal 指定历法）',
+  `cal` enum('lunar','solar') NOT NULL DEFAULT 'lunar' COMMENT '历法：lunar 农历 / solar 公历',
+  `hour_idx` varchar(3) NOT NULL DEFAULT '' COMMENT '时辰序号 0~12（空=时辰未知）',
+  `place` varchar(50) NOT NULL DEFAULT '' COMMENT '出生地点（城市名）',
+  `solar` char(10) NOT NULL DEFAULT '' COMMENT '换算后公历日期',
+  `clock` char(5) NOT NULL DEFAULT '' COMMENT '排盘钟表时间 HH:MM',
+  `lon` decimal(6,2) NOT NULL DEFAULT '120.00' COMMENT '经度（真太阳时）',
+  `sex` enum('male','female') NOT NULL DEFAULT 'male',
+  `pan_json` longtext NOT NULL COMMENT '排盘完整结果（四柱/大运/流年/五运六气），历史快照不再重算',
+  `uid` int(11) NOT NULL DEFAULT '0',
+  `uname` varchar(50) NOT NULL DEFAULT '',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_patient` (`patient_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='五运六气/八字排盘测算记录';

@@ -30,6 +30,7 @@ $checks = [
     'charge_items' => ['unit_price'],
     'patients' => ['tags', 'member_card'],
     'followup_tasks' => ['open_key', 'kind', 'status'],
+    'wuyun_records' => ['patient_id', 'pan_json', 'cal', 'hour_idx'],
 ];
 foreach ($checks as $t => $cols) {
     $have = array_map(fn($r) => $r['Field'], $p->query("DESC `$t`")->fetchAll());

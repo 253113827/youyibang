@@ -3793,3 +3793,7 @@ verify.sh 第 70 组：接口在位、权限门、审计、走表与兜底、导
 ## 第八十三章　五运六气体质分析（毛小妹思路）
 
 排盘引擎 `api/bazi_json.py` 在四柱之外输出 `yunqi`：`yunqi_one()` 算单年格局（岁运太过/不及 → 强弱型与平衡三角；地支 → 司天在泉与病性；六气扶抑打分；太乙天符特例），`sheng_qiwei()` 用 sxtwl 节气定出生气位（主气/客气加临），`build_yunqi()` 把出生年禀赋与当年（流年）叠加取交集得「今年重点脏腑」与调护条目。前端 `assets/wuyunliuqi.js` 的 `yunqiHtml()` 只渲染不计算，避免两端口径漂移；排盘卡片之后、神煞之前展示。坑：`main()` 里 `for i, d in enumerate(dayun_list)` 会覆盖日期变量 `d`，出生时刻必须先快照为 `by/bm/bd/bhh/bmm` 再传给 `build_yunqi`，否则气位因异常被吞而静默为 `null`。verify.sh 第 71 组。
+
+## 第八十四章　五运六气测算记录（保存 / 自动读取 / 历史）
+
+`wuyun_records` 存整份排盘快照（`pan_json`），不做重算：流年/岁运随年份变化，重算会让历史记录变成另一份结论；快照回放才能保证「上次测算的内容」原样可见。写入走 `api.php` 的 `wuyun_save`（`patient_edit` 权限），读走 `wuyun_list`（轻量元数据，列表最多 60 条）与 `wuyun_get`（单条完整快照，带 `patient_id` 归属校验）。前端 `assets/wuyunliuqi.js`：`openWuyun()` → `wyLoadHist(true)` 自动读取最近一条并回填 `wyFillForm`；`wyCalc()` 成功后 `wySaveRecord()` 新增记录；历史卡片 `wyOpenHist(id)` 回看。安全注意：`renderPan` 用 innerHTML 拼 HTML，而快照来自库内，故 `wuyun_save` 递归拒绝含尖括号的字符串。verify.sh 第 72 组。
