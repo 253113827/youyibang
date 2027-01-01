@@ -192,6 +192,8 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     { label: '时柱', gan: P.hour[0], zhi: P.hour[1], ss: SS.hour, cg: CG.hour, ny: NY.hour }
   ];
 
+  const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
+  const tdC = 'style="padding:5px 4px;text-align:center"';
   const dyCols = DY.list || [];
   const birthYear = parseInt(p.solar.slice(0, 4), 10);
   /* 大运行：干支（下带对应农历年起始年） */
@@ -218,8 +220,6 @@ function renderPan(p, birth, cal, place, hourIdx, solarDate) {
     `<td style="padding:2px 4px;text-align:center;font-size:10px;color:#999">${L.start_year}</td>`).join('');
 
   const now = new Date();
-  const th = 'style="padding:5px;text-align:center;font-weight:bold;font-size:12px;white-space:nowrap;color:#666"';
-  const tdC = 'style="padding:5px 4px;text-align:center"';
 
   return `
     <div class="card" style="margin-bottom:10px">
